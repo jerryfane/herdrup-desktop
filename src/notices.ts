@@ -1,6 +1,7 @@
 import { Desk, type Access } from "./mygo";
 import { motionMode, motionSeconds } from "./motion";
 import { CLOSE_GLYPH } from "./overlay";
+import { errorText } from "./errors";
 
 /** The window's notices, the Topics switch's (agentActions.ts) and a browser asking to be approved
  *  (webAccess.ts), as a stack of toasts (showToast; components/overlays.css .toast): one region
@@ -171,6 +172,12 @@ export function showToast(o: ToastOptions): Toast {
   return handle;
 }
 
+/** Opens url in the browser; a toast says why when it did not open. For links with no error line
+ *  of their own. */
+export function openLink(url: string): void {
+  void Desk.openExternalURL(url).catch(error => { showToast({ title: errorText(error), tone: "died", urgent: true }); });
+}
+
 /** What a bound grant's account write says (Access.accountShare, #596). Only "confirmed" says the
  *  share is in the account; "queued" says it goes with the next sync; "refused", the problem as
  *  the desk words it. A plain share, or one bound with no write known (accountBound alone says only
@@ -198,7 +205,7 @@ let accountNotice: Toast | null = null;
 export function showAccountShareNotice(agentName: string): HTMLElement {
   return showAccountNotice(accountShareNotice(agentName), "done", {
     detail: ACCOUNT_SHARE_NEXT,
-    action: { label: "Download HerdrUp", run: () => { void Desk.openExternalURL(DOWNLOAD_URL).catch(() => {}); } },
+    action: { label: "Download HerdrUp", run: () => openLink(DOWNLOAD_URL) },
   });
 }
 

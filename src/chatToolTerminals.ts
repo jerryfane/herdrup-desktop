@@ -37,7 +37,6 @@ export interface ChatToolTerminalsOptions {
  expandAgent(): void;
  onActiveChange(opts?: { focus?: boolean }): void;
  onSelectionChange?(terminalID: string | undefined): void;
- onOpenExternalURL?(uri: string): void;
 }
 
 type ShellStreamState = "idle" | "opening" | "ready" | "reconnectScheduled" | "disconnected";
@@ -708,8 +707,7 @@ export class ChatToolTerminals {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon((_event, uri) => {
-   if (this.options.onOpenExternalURL) this.options.onOpenExternalURL(uri);
-   else void Desk.openExternalURL(uri).catch(() => undefined);
+   void Desk.openExternalURL(uri).catch(error => this.setShellStatus(runtime, errorText(error), true));
   }));
   term.open(runtime.canvas);
   term.onData(text => this.enqueueShellInput(runtime, text));

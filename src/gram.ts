@@ -739,6 +739,11 @@ function renderBanner() {
   banner.textContent = text;
 }
 
+function showError(error: unknown) {
+  banner.hidden = false;
+  banner.textContent = errorText(error);
+}
+
 // ---- Content ----
 
 function renderAll(arrivedUnread: readonly string[] = []) {
@@ -1931,7 +1936,7 @@ function prose(id: string, block: Extract<GramMarkdownBlock, { kind: "markdown" 
   const box = el("div", "gprose");
   box.dataset.fold = `${id}:${index}`;
   const open = expanded.get(id)?.has(index) ?? false;
-  const body = renderGramMarkdown(block);
+  const body = renderGramMarkdown(block, showError);
   if (!open) body.classList.add("clamp");
   const toggle = button("gfold", foldToggleLabel(open), () => {
     const set = expanded.get(id) ?? new Set<number>();
@@ -2232,7 +2237,7 @@ function buildComposer(): HTMLElement {
     if (picking || posting || snap?.sending || !shown) return Promise.reject(new Error("Wait for the current attachment operation to finish."));
     if (guest && !guestCanWrite()) return Promise.reject(new Error("Choose who the message goes to"));
     return fixRecipient().then(() => Desk.gramPasteClipboard());
-  }, error => { banner.hidden = false; banner.textContent = errorText(error); });
+  }, showError);
   mentionHost = el("div", "gmentions");
   mentionHost.hidden = true;
   input.setAttribute("role", "combobox");
@@ -2247,7 +2252,7 @@ function buildComposer(): HTMLElement {
     if (posting || picking || snap?.sending || dictation?.busy || (guest && !guestCanWrite())) return;
     setDraft(text, text.length);
     void send();
-  }, error => { banner.hidden = false; banner.textContent = errorText(error); });
+  }, showError);
   prompts.mount(card);
   c.append(mentionHost, hintEl, replyBannerEl, card);
 
