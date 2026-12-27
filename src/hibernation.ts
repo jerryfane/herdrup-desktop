@@ -10,6 +10,9 @@ export interface HibernationState {
   sinceUnixMs?: number;
   error?: string;
   attempts?: number;
+  /** The board's wakeError as last synced. The board keeps it until the agent runs again, so a
+   *  wake started after it isn't ended by that old failure. */
+  seenError?: string;
 }
 
 export interface DecodedAgentHibernation {
@@ -109,7 +112,7 @@ export function initialHibernationState(hibernated?: boolean, sinceUnixMs?: numb
   if (!hibernated) return { phase: "awake" };
   const since = validUnixMs(sinceUnixMs);
   const err = typeof wakeError === "string" && wakeError.trim() !== "" ? wakeError.trim() : undefined;
-  if (err) return { phase: "wake_failed", ...(since !== undefined ? { sinceUnixMs: since } : {}), error: err };
+  if (err) return { phase: "wake_failed", ...(since !== undefined ? { sinceUnixMs: since } : {}), error: err, seenError: err };
   return { phase: "sleeping", ...(since !== undefined ? { sinceUnixMs: since } : {}) };
 }
 
@@ -120,11 +123,11 @@ export function reduceHibernation(state: HibernationState, action: HibernationAc
       if (!action.hibernated) return { phase: "awake" };
       const since = validUnixMs(action.sinceUnixMs) ?? state.sinceUnixMs;
       const err = typeof action.wakeError === "string" && action.wakeError.trim() !== "" ? action.wakeError.trim() : undefined;
-      if (err) {
-        return { phase: "wake_failed", ...(since !== undefined ? { sinceUnixMs: since } : {}), error: err };
+      if (state.phase === "waking" && (!err || err === state.seenError)) {
+        return { phase: "waking", ...(since !== undefined ? { sinceUnixMs: since } : {}), ...(err ? { seenError: err } : {}) };
       }
-      if (state.phase === "waking") {
-        return { phase: "waking", ...(since !== undefined ? { sinceUnixMs: since } : {}) };
+      if (err) {
+        return { phase: "wake_failed", ...(since !== undefined ? { sinceUnixMs: since } : {}), error: err, seenError: err };
       }
       if (state.phase === "wake_failed") {
         return {
@@ -138,7 +141,11 @@ export function reduceHibernation(state: HibernationState, action: HibernationAc
     }
     case "wake_start": {
       if (state.phase === "awake") return state;
-      return { phase: "waking", ...(state.sinceUnixMs !== undefined ? { sinceUnixMs: state.sinceUnixMs } : {}) };
+      return {
+        phase: "waking",
+        ...(state.sinceUnixMs !== undefined ? { sinceUnixMs: state.sinceUnixMs } : {}),
+        ...(state.seenError ? { seenError: state.seenError } : {}),
+      };
     }
     case "wake_failed": {
       const error = action.error.trim() || "Wake failed";
@@ -147,6 +154,7 @@ export function reduceHibernation(state: HibernationState, action: HibernationAc
         ...(state.sinceUnixMs !== undefined ? { sinceUnixMs: state.sinceUnixMs } : {}),
         error,
         ...(action.attempts !== undefined ? { attempts: action.attempts } : {}),
+        ...(state.seenError ? { seenError: state.seenError } : {}),
       };
     }
     case "woke":

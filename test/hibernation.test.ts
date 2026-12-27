@@ -127,7 +127,25 @@ describe("hibernation state transitions", () => {
   test("board sync carrying wakeError transitions waking to wake_failed", () => {
     let state = reduceHibernation(initialHibernationState(true, since), { type: "wake_start" });
     state = reduceHibernation(state, { type: "sync", hibernated: true, sinceUnixMs: since, wakeError: "disk full" });
-    expect(state).toEqual({ phase: "wake_failed", sinceUnixMs: since, error: "disk full" });
+    expect(state).toMatchObject({ phase: "wake_failed", sinceUnixMs: since, error: "disk full" });
+  });
+
+  // #1189: the board repeats the last failure until the agent runs again.
+  test("a retry is not ended by the failure it retries, but by a new one", () => {
+    const failed = { type: "sync", hibernated: true, sinceUnixMs: since, wakeError: "disk full" } as const;
+    for (const before of [initialHibernationState(true, since, "disk full"), reduceHibernation(initialHibernationState(true, since), failed)]) {
+      // The wake call's own refusal words the failure differently from the board.
+      const refused = reduceHibernation(before, { type: "wake_failed", error: "herdr: pane_wake_failed: disk full" });
+      let state = reduceHibernation(refused, { type: "wake_start" });
+      state = reduceHibernation(state, failed);
+      expect(state.phase).toBe("waking");
+      expect(state.error).toBeUndefined();
+      expect(reduceHibernation(state, { ...failed, wakeError: "resume timed out" })).toMatchObject({ phase: "wake_failed", error: "resume timed out" });
+      expect(reduceHibernation(state, { type: "wake_failed", error: "disk full" })).toMatchObject({ phase: "wake_failed", error: "disk full" });
+      // Once the board dropped it, the same text is a new failure.
+      state = reduceHibernation(state, { type: "sync", hibernated: true, sinceUnixMs: since });
+      expect(reduceHibernation(state, failed)).toMatchObject({ phase: "wake_failed", error: "disk full" });
+    }
   });
 });
 

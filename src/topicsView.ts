@@ -1110,6 +1110,8 @@ class TopicChat {
  private setPaging(before: string | undefined, restart: boolean) { this.before = before; this.restart = restart; this.earlier.hidden = !this.paging; }
  private active = false;
  private readFailed = false;
+ /** The rows wait for a redraw until the topic is on screen again (redraw). */
+ private stale = false;
  private coldCiBudget = new ColdCiPollBudget();
  private coldCiDeadlineTimer: number | undefined;
  private liveNotice = "";
@@ -1223,7 +1225,8 @@ class TopicChat {
   this.clearColdCiDeadlineTimer();
   this.host.composer(active ? this.composer : null);
   if (active) {
-   if (this.page) {
+   if (this.stale) this.draw(false);
+   else if (this.page) {
     const snap = this.coldCiSnapshot();
     this.host.patchMountedCiChecks?.(this.page.ci_checks ?? [], this.messages, this.topic.topic_id, snap.checkingIds);
     this.syncColdCiDeadlineTimer(snap.nextDeadlineAtMs);
@@ -1249,7 +1252,7 @@ class TopicChat {
   // The composer's prompt and whether it takes a message follow the topic (closed, its title).
   if (this.active) this.host.composer(this.composer);
   // Its state decides the working dots (topicWorking): a change shows or hides them at once.
-  if (this.page) this.draw(false);
+  this.redraw();
  }
 
  /** The open topic changed (an owner's agent.topics.changed): read its tail now; startOver
@@ -1283,7 +1286,14 @@ class TopicChat {
  }
  /** Redraws retained rows and footer after a host liveness change (e.g. guest pause/resume). */
  refreshLiveness() {
-  if (!this.disposed && this.page) this.draw(false);
+  if (!this.disposed) this.redraw();
+ }
+
+ /** Draws the rows held again. Every topics update reaches every topic kept open, and only one of
+  *  them is on screen: the others draw once, when they come back to it (setActive). */
+ private redraw() {
+  if (!this.page) return;
+  if (this.active) this.draw(false); else this.stale = true;
  }
 
  private hasOwnerDetails(): boolean {
@@ -1446,6 +1456,7 @@ class TopicChat {
  /** The topic's rows, then what the Inbox draws under its own (interaction.ts drawChat): the
   *  to-do and subagents cards, the working dots, the recap and the model line. */
  private draw(follow: boolean) {
+  this.stale = false;
   const page = this.page;
   const expanded = new Set([...this.messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
   // An unchanged row stays attached, as the Inbox's do (interaction.ts drawChat): a handover's

@@ -1253,6 +1253,85 @@ test("the subagent sheet whose older cursor herdr expired hides Earlier messages
  expect(earlier.hidden).toBe(true);
 });
 
+// #805: a failed first read ends the subagent sheet's loading rows, as in the review sheet.
+test("the subagent sheet whose first read fails shows the error alone", async () => {
+ await openPage("chat", topicPage(), (_token: unknown, _after: unknown, _before: unknown, subagent: unknown) => {
+  if (subagent) throw new Error("the host did not answer");
+  return topicPage({ session_id: "s-sub", subagents: [{ id: "Scout", status: "running", started_ms: Date.now(), has_transcript: true }] });
+ });
+ withClass(inboxTranscript(), "chat-subagent-row")[0]!.click();
+ const sheet = withClass(doc.body, "subagent-sheet")[0]!;
+ expect(withClass(sheet, "sk-region")).toHaveLength(1);
+ await settle();
+ expect(sheet.text()).toContain("the host did not answer");
+ expect(withClass(sheet, "sk-region")).toHaveLength(0);
+});
+
+/** The sleeping agent's strip: its phase and its button's label ("" without one). */
+function sleepingStrip() {
+ const strip = doc.body.all().find(n => n.dataset.testid === "sleeping-banner")!;
+ return { phase: strip.dataset.phase, button: withClass(strip, "sleeping-wake-btn")[0]?.textContent ?? "" };
+}
+/** Go's board with the open agent asleep, and the last wake's error while Go keeps it. */
+function asleepBoard(wakeError?: string) {
+ page.interactionBoard({ machineID: "m1", session: "", board: { sections: [{ key: "idle", label: "Idle", rows: [{ id: "p1", hibernated: true, wakeError }] }] } } as unknown as Parameters<typeof page.interactionBoard>[0]);
+}
+
+// #1189: the board carries the last wake's error until the agent runs again.
+test("Retry on an agent that failed to wake stays waking while the board repeats the old error", async () => {
+ const wake = Promise.withResolvers<void>();
+ await openPage("chat", topicPage(), topicPage(), { hibernated: true }, { "Desk.WakeAgent": () => wake.promise });
+ asleepBoard("disk full");
+ expect(sleepingStrip()).toEqual({ phase: "wake_failed", button: "Retry" });
+ withClass(doc.body, "sleeping-wake-btn")[0]!.click();
+ expect(sleepingStrip()).toEqual({ phase: "waking", button: "" });
+ asleepBoard("disk full");
+ expect(sleepingStrip()).toEqual({ phase: "waking", button: "" });
+ // The retry failed with the same error: its own answer says so.
+ wake.reject(new Error("disk full"));
+ await settle();
+ expect(sleepingStrip()).toEqual({ phase: "wake_failed", button: "Retry" });
+});
+
+// #1190: a message to a sleeping agent wakes it; one that didn't go out leaves nothing waking it.
+test("a message that didn't go out to a sleeping agent brings its Wake button back", async () => {
+ const send = async (text: string) => {
+  const input = doc.body.all().find(n => n.tagName === "textarea")!;
+  input.value = text; input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  const phase = sleepingStrip().phase;
+  await settle();
+  return phase;
+ };
+ let answer: Answer = () => { throw new Error("the machine is not reachable"); };
+ await openPage("chat", topicPage(), topicPage(), { hibernated: true }, { "Desk.ChatPrompt": () => answer() });
+ expect(await send("hello")).toBe("waking");
+ expect(sleepingStrip()).toEqual({ phase: "sleeping", button: "Wake" });
+ // After a failed wake: that failure is back, with its Retry.
+ asleepBoard("disk full");
+ expect(await send("hello again")).toBe("waking");
+ expect(sleepingStrip()).toEqual({ phase: "wake_failed", button: "Retry" });
+ // herdr's wait for the wake ran out while the agent still comes back: the wake goes on.
+ answer = () => { throw new Error("herdr: pane_waking: the pane's agent is waking from hibernation; retry"); };
+ await send("and again");
+ expect(sleepingStrip()).toEqual({ phase: "waking", button: "" });
+ expect(calls.filter(c => c.method === "Desk.WakeAgent")).toHaveLength(1);
+});
+
+test("a message the draft store refuses wakes nothing", async () => {
+ await openPage("chat", topicPage(), topicPage(), { hibernated: true });
+ const store = G.localStorage as { setItem: (k: string, v: string) => void }, setItem = store.setItem;
+ try {
+  const input = doc.body.all().find(n => n.tagName === "textarea")!;
+  input.value = "hello"; input.dispatchEvent(new Event("input"));
+  store.setItem = () => { throw new Error("quota"); };
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+ } finally { store.setItem = setItem; }
+ expect(calls.some(c => c.method === "Desk.ChatPrompt")).toBe(false);
+ expect(sleepingStrip()).toEqual({ phase: "sleeping", button: "Wake" });
+});
+
 // #560 review: the read that started over owns the restart. A newest page that failed leaves the
 // next read starting over too, never resending the expired cursor, and the error it showed goes
 // once a page lands. A poll Refresh took over reads nothing more when its cursor expires.
@@ -1648,6 +1727,25 @@ async function openRow(title: string) {
  await settle();
 }
 const type = (input: FakeElement, text: string) => { input.value = text; input.dispatchEvent(new Event("input")); };
+
+// #1389: every topics update drew the rows of all the topics kept open, up to 16, for one on screen.
+test("a topics update draws the topic on screen; one kept open draws its change when it is back", async () => {
+ const { chat, transcript, token } = await openTopic();
+ twoTopics(token);
+ await openRow("Beta");
+ const ms = Date.now() - 60_000;
+ const info = (topic_id: string, title: string) => ({ topic_id, title, state: "running", turns: 1, queued: 0, created_unix_ms: ms, last_activity_unix_ms: ms });
+ emit("topics:changed", { token, topics: [info("t1", TOPIC.title), info("t2", "Beta")], offered: true, loaded: true, suggestions: [], suggestionsServed: false, requestedMs: Date.now() });
+ const beta = doc.body.all().find(n => n.className === "topic-chat")!;
+ expect(beta).not.toBe(chat);
+ expect(withClass(beta, "chat-working")).toHaveLength(1);
+ expect(withClass(transcript, "chat-working")).toHaveLength(0);
+ // Shown at once on the way back, before its conversation is read.
+ answers["Desk.TopicTranscript"] = () => new Promise(() => {});
+ await openRow(TOPIC.title);
+ expect(doc.body.contains(chat)).toBe(true);
+ expect(withClass(transcript, "chat-working")).toHaveLength(1);
+});
 
 // #532: with Board pack's send (a file and its caption) out, the owner opens Beta and types the same
 // caption. The send's reply clears the caption from Board pack's draft, not Beta's, and its receipt
