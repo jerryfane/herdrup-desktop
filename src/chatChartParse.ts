@@ -50,27 +50,27 @@ export type ChartParseResult =
 export const MAX_CHART_ROWS = 400;
 export const MAX_CHART_SERIES = 8;
 
-const TYPE_ALIASES: Record<string, ChartType> = {
-  line: "line",
-  area: "line",
-  bars: "bars",
-  bar: "bars",
-  column: "bars",
-  stacked: "stacked",
-  ranking: "ranking",
-  hbar: "ranking",
-  parts: "parts",
-  pie: "parts",
-  donut: "parts",
-  change: "change",
-  beforeafter: "change",
-  dumbbell: "change",
-  timeline: "timeline",
-  gantt: "timeline",
-  plan: "timeline",
-  heatmap: "heatmap",
-  scatter: "scatter",
-};
+const TYPE_ALIASES = new Map<string, ChartType>([
+  ["line", "line"],
+  ["area", "line"],
+  ["bars", "bars"],
+  ["bar", "bars"],
+  ["column", "bars"],
+  ["stacked", "stacked"],
+  ["ranking", "ranking"],
+  ["hbar", "ranking"],
+  ["parts", "parts"],
+  ["pie", "parts"],
+  ["donut", "parts"],
+  ["change", "change"],
+  ["beforeafter", "change"],
+  ["dumbbell", "change"],
+  ["timeline", "timeline"],
+  ["gantt", "timeline"],
+  ["plan", "timeline"],
+  ["heatmap", "heatmap"],
+  ["scatter", "scatter"],
+]);
 
 const KNOWN_OPTION_KEYS = new Set(["type", "unit", "highlight", "note"]);
 
@@ -191,20 +191,20 @@ export function parseChartNumber(raw: string): number | null | undefined {
   return negative ? (num === 0 ? 0 : -num) : num;
 }
 
-const MONTHS: Record<string, number> = {
-  jan: 1, january: 1,
-  feb: 2, february: 2,
-  mar: 3, march: 3,
-  apr: 4, april: 4,
-  may: 5,
-  jun: 6, june: 6,
-  jul: 7, july: 7,
-  aug: 8, august: 8,
-  sep: 9, sept: 9, september: 9,
-  oct: 10, october: 10,
-  nov: 11, november: 11,
-  dec: 12, december: 12,
-};
+const MONTHS = new Map<string, number>([
+  ["jan", 1], ["january", 1],
+  ["feb", 2], ["february", 2],
+  ["mar", 3], ["march", 3],
+  ["apr", 4], ["april", 4],
+  ["may", 5],
+  ["jun", 6], ["june", 6],
+  ["jul", 7], ["july", 7],
+  ["aug", 8], ["august", 8],
+  ["sep", 9], ["sept", 9], ["september", 9],
+  ["oct", 10], ["october", 10],
+  ["nov", 11], ["november", 11],
+  ["dec", 12], ["december", 12],
+]);
 
 function validYMD(year: number, month: number, day: number): string | null {
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
@@ -227,7 +227,7 @@ export function parseChartDate(raw: string): string | null | undefined {
   }
   const dmy = /^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/.exec(s);
   if (dmy) {
-    const month = MONTHS[dmy[2]!.toLowerCase()];
+    const month = MONTHS.get(dmy[2]!.toLowerCase());
     if (!month) return undefined;
     const out = validYMD(Number(dmy[3]), month, Number(dmy[1]));
     return out ?? undefined;
@@ -243,13 +243,13 @@ export function isDateOrMonthLabel(raw: string): boolean {
   if (/^\d{4}-\d{2}(?:-\d{2})?$/.test(s)) return true;
   // Month name alone or with year (e.g. "Jan", "January", "Jan 2026", "Dec '26")
   const monthOnly = /^([A-Za-z]+)(?:\s+(?:'?\d{2}|\d{4}))?$/.exec(s);
-  if (monthOnly && MONTHS[monthOnly[1]!.toLowerCase()]) return true;
+  if (monthOnly && MONTHS.has(monthOnly[1]!.toLowerCase())) return true;
   // Day + Month (+ optional year), e.g. "4 Jan", "4 Jan 2027"
   const dayMonth = /^(\d{1,2})\s+([A-Za-z]+)(?:\s+\d{4})?$/.exec(s);
-  if (dayMonth && MONTHS[dayMonth[2]!.toLowerCase()]) return true;
+  if (dayMonth && MONTHS.has(dayMonth[2]!.toLowerCase())) return true;
   // Month + Day (+ optional year), e.g. "Jan 4", "Jan 4, 2027"
   const monthDay = /^([A-Za-z]+)\s+(\d{1,2})(?:,?\s+\d{4})?$/.exec(s);
-  if (monthDay && MONTHS[monthDay[1]!.toLowerCase()]) return true;
+  if (monthDay && MONTHS.has(monthDay[1]!.toLowerCase())) return true;
   return false;
 }
 
@@ -327,7 +327,7 @@ export function parseChartDirective(token: DirectiveToken): ChartParseResult {
   // Resolve chart type (explicit or inferred).
   let chartType: ChartType;
   if (opts?.type !== undefined) {
-    const resolved = TYPE_ALIASES[opts.type.trim().toLowerCase()];
+    const resolved = TYPE_ALIASES.get(opts.type.trim().toLowerCase());
     if (!resolved) return { kind: "table" };
     chartType = resolved;
   } else {
@@ -350,7 +350,7 @@ export function parseChartDirective(token: DirectiveToken): ChartParseResult {
       series.push({ name: seriesNames[s]!, values });
     }
     // Every timeline row must have at least a start date.
-    if (!anyDate || series[0]!.values.every((v) => v === null)) return { kind: "table" };
+    if (!anyDate || series[0]!.values.some((v) => v === null)) return { kind: "table" };
   } else {
     if (chartType === "stacked" && seriesCount < 2) return { kind: "table" };
     if (chartType === "ranking" && seriesCount !== 1) return { kind: "table" };
@@ -368,7 +368,9 @@ export function parseChartDirective(token: DirectiveToken): ChartParseResult {
         if (parsed === undefined) return { kind: "table" };
         if (parsed !== null) {
           anyNumber = true;
-          if ((chartType === "parts" || chartType === "heatmap") && parsed < 0) return { kind: "table" };
+          if ((chartType === "parts" || chartType === "heatmap" || chartType === "stacked") && parsed < 0) {
+            return { kind: "table" };
+          }
           if (chartType === "parts") partsSum += parsed;
         }
         values.push(parsed);

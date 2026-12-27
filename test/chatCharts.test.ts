@@ -1,11 +1,19 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { Marked } from "marked";
 import { chatDirectiveExtension, withChartCollector } from "../src/chatDirectives";
 import { chatMathExtension } from "../src/chatMath";
 import { chatReplyImageExtension } from "../src/chatReplyImage";
-import { findFirstChartDirective, parseChartDirective, parseChartNumber } from "../src/chatChartParse";
+import {
+  findFirstChartDirective,
+  isDateOrMonthLabel,
+  parseChartDate,
+  parseChartDirective,
+  parseChartNumber,
+} from "../src/chatChartParse";
 import { layoutChart } from "../src/chatChartLayout";
-import { parseStatItem, parseStepPrefix } from "../src/chatVisualBlocks";
+import { hydrateVisualDirectives, parseStatItem, parseStepPrefix } from "../src/chatVisualBlocks";
 import corpus from "./fixtures/chat-visuals-cases.json";
 
 const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension);
@@ -194,5 +202,306 @@ describe("stats and steps parsers", () => {
     expect(parseStepPrefix("✗ Failed step")).toEqual({ status: "failed", rest: "Failed step" });
     expect(parseStepPrefix("○ Pending step")).toEqual({ status: "pending", rest: "Pending step" });
     expect(parseStepPrefix("1. Numbered step")).toBeNull();
+  });
+});
+
+describe("review findings regressions (#1425-#1432)", () => {
+  test("#1425 hover readout is positioned out of flow so it never shifts the chart", () => {
+    const css = readFileSync(resolve(import.meta.dir, "../src/interaction.css"), "utf8");
+    const match = /\.chat-markdown\s+\.chat-chart-readout\s*\{([^}]+)\}/.exec(css);
+    expect(match).not.toBeNull();
+    const decls = match![1]!;
+    expect(decls).toContain("position: absolute");
+    expect(decls).toContain("pointer-events: none");
+    expect(decls).not.toContain("margin-bottom:");
+  });
+
+  test("#1426 values and ticks with 3+ decimals keep source and step precision", () => {
+    const barMd = [
+      ":::chart Small costs",
+      "type: bars",
+      "| Item | Cost |",
+      "|---|---:|",
+      "| A | $0.003 |",
+      "| B | $0.015 |",
+      "| C | $0.001 |",
+      ":::",
+    ].join("\n");
+    const parsedBar = parseChartDirective(findFirstChartDirective(marked.lexer(barMd))!);
+    expect(parsedBar.kind).toBe("chart");
+    if (parsedBar.kind !== "chart") return;
+    const barLayout = layoutChart(parsedBar.chart, 560);
+    const barTexts = barLayout.primitives.filter((p) => p.kind === "text").map((p) => p.text);
+    expect(barTexts).toContain("$0.003");
+    expect(barTexts).toContain("$0.015");
+    expect(barTexts).toContain("$0.001");
+    expect(barLayout.hits.map((h) => h.items[0]!.value)).toEqual(["$0.003", "$0.015", "$0.001"]);
+    expect(barLayout.summary).toContain("$0.015");
+
+    const lineMd = [
+      ":::chart Tiny line",
+      "type: line",
+      "| Step | Val |",
+      "|---|---:|",
+      "| S1 | 0.001 |",
+      "| S2 | 0.002 |",
+      "| S3 | 0.004 |",
+      ":::",
+    ].join("\n");
+    const parsedLine = parseChartDirective(findFirstChartDirective(marked.lexer(lineMd))!);
+    expect(parsedLine.kind).toBe("chart");
+    if (parsedLine.kind !== "chart") return;
+    const lineLayout = layoutChart(parsedLine.chart, 560);
+    const lineTexts = lineLayout.primitives.filter((p) => p.kind === "text").map((p) => p.text);
+    expect(lineTexts).toContain("0.004");
+    expect(lineTexts.some((t) => t === "0.002" || t === "0.001")).toBe(true);
+    expect(lineLayout.hits.map((h) => h.items[0]!.value)).toEqual(["0.001", "0.002", "0.004"]);
+  });
+
+  test("#1427 prototype keys in type, date month, and directive layout do not throw or leak", () => {
+    for (const badType of ["constructor", "__proto__", "toString", "valueOf"]) {
+      const md = `:::chart Proto\ntype: ${badType}\n| X | Y |\n|---|---:|\n| A | 1 |\n:::`;
+      const directive = findFirstChartDirective(marked.lexer(md));
+      expect(directive).not.toBeNull();
+      expect(parseChartDirective(directive!).kind).toBe("table");
+    }
+    expect(isDateOrMonthLabel("constructor")).toBe(false);
+    expect(isDateOrMonthLabel("toString")).toBe(false);
+    expect(parseChartDate("4 constructor 2027")).toBeUndefined();
+    const dirHtml = marked.parse(":::constructor\nBody.\n:::", { async: false }) as string;
+    expect(dirHtml).toContain('class="chat-directive"');
+    expect(dirHtml).not.toContain("function Object");
+  });
+
+  test("#1428 timeline row without a start date falls back to table instead of disappearing", () => {
+    const md = [
+      ":::chart Launch plan",
+      "type: timeline",
+      "| Task | Start | End |",
+      "|---|---|---|",
+      "| Design | 2027-01-04 | 2027-01-16 |",
+      "| Launch | - | 2027-02-01 |",
+      ":::",
+    ].join("\n");
+    const directive = findFirstChartDirective(marked.lexer(md));
+    expect(directive).not.toBeNull();
+    expect(parseChartDirective(directive!).kind).toBe("table");
+  });
+
+  test("#1429 stacked chart with negative values falls back to table instead of dropping negatives", () => {
+    const md = [
+      ":::chart Net sales",
+      "type: stacked",
+      "| Quarter | Sales | Refunds |",
+      "|---|---:|---:|",
+      "| Q1 | 100 | -30 |",
+      "| Q2 | 120 | -10 |",
+      ":::",
+    ].join("\n");
+    const directive = findFirstChartDirective(marked.lexer(md));
+    expect(directive).not.toBeNull();
+    expect(parseChartDirective(directive!).kind).toBe("table");
+  });
+
+  test("#1430 huge scatter values and wide timeline spans terminate with bounded ticks", () => {
+    const scatterMd = [
+      ":::chart Huge scatter",
+      "type: scatter",
+      "| Point | X | Y |",
+      "|---|---:|---:|",
+      "| Peak | 9007199254740992 | 10 |",
+      ":::",
+    ].join("\n");
+    const parsedScatter = parseChartDirective(findFirstChartDirective(marked.lexer(scatterMd))!);
+    expect(parsedScatter.kind).toBe("chart");
+    if (parsedScatter.kind !== "chart") return;
+    const scatterLayout = layoutChart(parsedScatter.chart, 560);
+    expect(scatterLayout.hits.length).toBe(1);
+    expect(scatterLayout.primitives.length).toBeLessThan(80);
+
+    // Adjacent values near float precision limit (ULP = 2 at 2^53).
+    const twoHugeLayout = layoutChart(
+      {
+        ...parsedScatter.chart,
+        labels: ["A", "B"],
+        series: [
+          { name: "X", values: [9007199254740992, 9007199254740994] },
+          { name: "Y", values: [1, 2] },
+        ],
+        rawCells: [["9007199254740992", "9007199254740994"], ["1", "2"]],
+      },
+      560,
+    );
+    expect(twoHugeLayout.primitives.length).toBeLessThan(100);
+
+    // Wide timeline span (0001..9999) stays bounded instead of emitting 10,000 ticks.
+    const wideTimelineMd = [
+      ":::chart Millennia",
+      "type: timeline",
+      "| Era | Start | End |",
+      "|---|---|---|",
+      "| Ancient | 1000-01-01 | 2000-01-01 |",
+      "| Far | 9000-01-01 | 9999-12-31 |",
+      ":::",
+    ].join("\n");
+    const parsedTimeline = parseChartDirective(findFirstChartDirective(marked.lexer(wideTimelineMd))!);
+    expect(parsedTimeline.kind).toBe("chart");
+    if (parsedTimeline.kind !== "chart") return;
+    const timelineLayout = layoutChart(parsedTimeline.chart, 560);
+    expect(timelineLayout.primitives.length).toBeLessThan(120);
+  });
+
+  test("#1431 hydrateStats preserves inline links and code nodes in stat labels", () => {
+    class MiniNode {
+      nodeType: number;
+      tagName: string;
+      nodeValue: string | null = null;
+      childNodes: MiniNode[] = [];
+      parentNode: MiniNode | null = null;
+      className = "";
+      attrs = new Map<string, string>();
+      style = { setProperty: (_k: string, _v: string) => {} };
+      constructor(tagOrText: string, isText = false) {
+        this.nodeType = isText ? 3 : 1;
+        this.tagName = isText ? "#text" : tagOrText.toUpperCase();
+        if (isText) this.nodeValue = tagOrText;
+      }
+      get textContent(): string {
+        if (this.nodeType === 3) return this.nodeValue ?? "";
+        return this.childNodes.map((c) => c.textContent).join("");
+      }
+      set textContent(v: string) {
+        if (this.nodeType === 3) {
+          this.nodeValue = v;
+        } else {
+          this.childNodes = v ? [new MiniNode(v, true)] : [];
+        }
+      }
+      get firstChild(): MiniNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      append(...nodes: Array<MiniNode | string>) {
+        for (const n of nodes) {
+          const child = typeof n === "string" ? new MiniNode(n, true) : n;
+          if (child.parentNode) {
+            const idx = child.parentNode.childNodes.indexOf(child);
+            if (idx >= 0) child.parentNode.childNodes.splice(idx, 1);
+          }
+          child.parentNode = this;
+          this.childNodes.push(child);
+        }
+      }
+      cloneNode(deep = false): MiniNode {
+        const copy = new MiniNode(this.nodeType === 3 ? (this.nodeValue ?? "") : this.tagName.toLowerCase(), this.nodeType === 3);
+        copy.className = this.className;
+        for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+        if (deep) {
+          for (const c of this.childNodes) copy.append(c.cloneNode(true));
+        }
+        return copy;
+      }
+      setAttribute(k: string, v: string) {
+        this.attrs.set(k, v);
+      }
+      getAttribute(k: string) {
+        return this.attrs.get(k) ?? null;
+      }
+      replaceWith(other: MiniNode) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        if (idx >= 0) {
+          other.parentNode = this.parentNode;
+          this.parentNode.childNodes.splice(idx, 1, other);
+          this.parentNode = null;
+        }
+      }
+      matchesSimple(sel: string): boolean {
+        if (sel === 'section[data-directive="stats"]') return this.tagName === "SECTION" && this.attrs.get("data-directive") === "stats";
+        if (sel === 'section[data-directive="steps"]') return this.tagName === "SECTION" && this.attrs.get("data-directive") === "steps";
+        if (sel === 'section[data-directive="tree"]') return this.tagName === "SECTION" && this.attrs.get("data-directive") === "tree";
+        if (sel === "a") return this.tagName === "A";
+        if (sel === "code") return this.tagName === "CODE";
+        if (sel === ".chat-stat-label") return this.className.split(/\s+/).includes("chat-stat-label");
+        return this.tagName === sel.toUpperCase();
+      }
+      querySelectorAll(sel: string): MiniNode[] {
+        if (sel.startsWith(":scope > ")) {
+          const tag = sel.slice(":scope > ".length).toUpperCase();
+          return this.childNodes.filter((c) => c.nodeType === 1 && c.tagName === tag);
+        }
+        const out: MiniNode[] = [];
+        const walk = (n: MiniNode) => {
+          for (const c of n.childNodes) {
+            if (c.nodeType === 1) {
+              if (c.matchesSimple(sel)) out.push(c);
+              walk(c);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel: string): MiniNode | null {
+        return this.querySelectorAll(sel)[0] ?? null;
+      }
+    }
+
+    const prevDoc = globalThis.document;
+    const prevNode = globalThis.Node;
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: (tag: string) => new MiniNode(tag),
+      createTextNode: (t: string) => new MiniNode(t, true),
+    };
+    (globalThis as unknown as { Node: unknown }).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+    try {
+      const root = new MiniNode("div");
+      const sec = new MiniNode("section");
+      sec.setAttribute("data-directive", "stats");
+      const ul = new MiniNode("ul");
+      const li = new MiniNode("li");
+      const link = new MiniNode("a");
+      link.setAttribute("href", "https://a.b");
+      link.textContent = "Docs";
+      const code = new MiniNode("code");
+      code.textContent = "c";
+      li.append("12 · ", link, " ", code);
+      ul.append(li);
+      sec.append(ul);
+      root.append(sec);
+
+      hydrateVisualDirectives(root as unknown as HTMLElement);
+
+      const labelEl = root.querySelector(".chat-stat-label");
+      expect(labelEl).not.toBeNull();
+      const keptLink = labelEl!.querySelector("a");
+      expect(keptLink).not.toBeNull();
+      expect(keptLink!.getAttribute("href")).toBe("https://a.b");
+      expect(keptLink!.textContent).toBe("Docs");
+      const keptCode = labelEl!.querySelector("code");
+      expect(keptCode).not.toBeNull();
+      expect(keptCode!.textContent).toBe("c");
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = prevDoc;
+      (globalThis as unknown as { Node: unknown }).Node = prevNode;
+    }
+  });
+
+  test("#1432 text directly above the options line keeps inline Markdown formatting", () => {
+    const md = [
+      ":::chart Quarterly revenue",
+      "See **bold** and [link](https://a.b)",
+      "type: line; unit: euros",
+      "| Month | Revenue |",
+      "|---|---:|",
+      "| Jan | 10 |",
+      "| Feb | 15 |",
+      ":::",
+    ].join("\n");
+    const { result, charts } = withChartCollector(() => marked.parse(md, { async: false }) as string);
+    expect(charts.length).toBe(1);
+    expect(result).toContain("<strong>bold</strong>");
+    expect(result).toContain('<a href="https://a.b">link</a>');
+    expect(result).not.toContain("**bold**");
+    expect(result).not.toContain("type: line");
   });
 });
