@@ -134,13 +134,14 @@ export async function showPairSheet(req: PairRequestView, machines: readonly Web
   mark.hidden = step !== "machines";
   expiry.hidden = !(step === "code" && ready) && step !== "machines";
   status.hidden = step === "adding" || step === "result";
+  lead.hidden = step === "adding";
   switch (step) {
    case "code":
     lead.textContent = `${platformLine(req.platform)} wants to add its key to your machines. Enter the code shown on ${name}.`;
     if (ready) statusText.textContent = "Step 1 of 2 ·"; else statusText.textContent = `Waiting for ${name} to show its code…`;
     break;
    case "machines": lead.textContent = `Tick the machines that get ${name}'s key.`; statusText.textContent = "The code matches"; break;
-   case "adding": lead.textContent = `Adding ${name}'s key, one machine at a time.`; break;
+   case "adding": lead.textContent = ""; break;
    case "result": lead.textContent = resultLead(name, views()); break;
    case "ended": lead.textContent = `${platformLine(req.platform)} wants to add its key to your machines.`; break;
   }

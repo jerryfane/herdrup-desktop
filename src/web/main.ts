@@ -133,7 +133,7 @@ let ownerExit: "leaving" | "stays" | null = null;
 let guestChosen = false;
 const signInScreen = new AccountWelcome(() => {}, {
  label: "Use a guest invitation instead",
- foot: "Sign in with the account your HerdrUp app uses. Got an invite link from someone? Open it instead: it needs no account.",
+ foot: "Have an invite link? Open it. No account needed.",
  take: () => { guestChosen = true; showWelcome(shownWelcome); },
 });
 const showsSignIn = (shown: WelcomeState) => signInFirst({

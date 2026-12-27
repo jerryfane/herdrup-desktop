@@ -244,9 +244,7 @@ export class HerdrUpAccountPanel {
    signOut.onclick = () => { void this.signOut(); };
    nodes.push(who, signOut);
   } else {
-   nodes.push(el("p", "account-lead", this.full
-    ? `Sign in to bring your machines and prompts to every device you use. Keys, passwords and pairing secrets never leave ${thisDeviceNoun()}.`
-    : "Sign in to your HerdrUp account."));
+   if (this.full) nodes.push(el("p", "account-lead", "Syncs machines and prompts. Keys stay on device."));
    const buttons = el("div", "account-providers");
    buttons.append(...providerButtons(this.providers, provider => {
     this.waiting = true; this.returnProblem = ""; this.draw();
@@ -259,7 +257,6 @@ export class HerdrUpAccountPanel {
   if (problem) { const line = el("p", "account-note account-problem", problem); line.setAttribute("role", "status"); nodes.push(line); }
   if (!s?.signedIn && this.deleteNote) { const line = el("p", "account-note account-problem", this.deleteNote); line.setAttribute("role", "status"); nodes.push(line); }
   if (s && !s.persistent) nodes.push(el("p", "account-note", `${ThisDeviceNoun()} has no credential store, so you'll sign in again each time herdrup starts.`));
-  if (!this.full) nodes.push(el("p", "account-note", "Keys and pairing secrets stay on this device."));
   this.root.replaceChildren(...nodes);
  }
 
@@ -281,7 +278,7 @@ export class HerdrUpAccountPanel {
   ]));
   this.synced = { machines, prompts, line };
   this.showSynced(s);
-  nodes.push(footnote("Keys, passwords and host-key pins stay on each device. A machine from your account asks for its key or a pairing the first time you open it here."));
+  nodes.push(footnote("Keys stay on each device; new devices pair once."));
   const deviceRows: HTMLElement[] = [];
   const enrolment = this.devices?.enrolment ?? "";
   if (enrolment) {
@@ -353,7 +350,7 @@ export class HerdrUpAccountPanel {
 
  private async remove(device: AccountDevice) {
   const ok = await confirmAlert(`Remove ${device.name}?`,
-   device.current ? `This signs ${thisDeviceNoun()} out of the account. ${keptText().replace("Your machines", "Its machines")}`
+   device.current ? "Signs this device out; local machines stay."
     : `${device.name} is signed out of the account and can no longer open shares bound to it.`, "Remove device");
   if (ok) {
    const finishSignOut = device.current ? beginAccountSignOutChatClear(true) : null;
@@ -392,7 +389,7 @@ export class HerdrUpAccountPanel {
  }
 
  private async confirmSignOut() {
-  if (await confirmAlert("Sign out of your HerdrUp account?", `${keptText()} Changes stop syncing until you sign in again.`, "Sign out")) await this.signOut();
+  if (await confirmAlert("Sign out of your HerdrUp account?", "Local machines stay; syncing stops.", "Sign out")) await this.signOut();
  }
 
  /** Delete account (Swift confirmDelete): the confirmation, then a fresh sign-in in the browser
@@ -460,7 +457,7 @@ function enrolmentProblem(code: string): string {
  switch (code) {
   case "too_many_devices": return "The account has 20 devices. Remove one, then try again.";
   case "device_in_other_account": return "Its device key belongs to another HerdrUp account.";
-  default: return "Sync works; shares bound to the account need it. It's tried again next time.";
+  default: return "Sync works; shared access waits until added.";
  }
 }
 
@@ -543,7 +540,7 @@ export class AccountWelcome {
   // BASE_URL: the browser build serves public/ under /web/ (vite.web.config.ts runtimeAssets).
   const mark = el("img", "account-welcome-mark"); mark.src = `${import.meta.env.BASE_URL}herdrup/app-logo.png`; mark.alt = "";
   const top = el("div", "account-welcome-top");
-  top.append(mark, el("h1", "", "HerdrUp"), el("p", "account-welcome-lead", "Sign in to your HerdrUp account."));
+  top.append(mark, el("h1", "", "HerdrUp"));
   const actions = el("div", "account-welcome-actions");
   actions.append(...providerButtons(this.providers, provider => {
    this.waiting = true; this.draw("");
@@ -560,7 +557,7 @@ export class AccountWelcome {
   }
   if (this.waiting) actions.append(el("p", "account-note", "Finish signing in in your browser."));
   if (problem) { const line = el("p", "account-note account-problem", problem); line.setAttribute("role", "status"); actions.append(line); }
-  const foot = el("p", "account-welcome-foot", this.other?.foot ?? `Keys and pairing secrets stay on ${thisDeviceNoun()}. You can sign in later in Settings.`);
+  const foot = el("p", "account-welcome-foot", this.other?.foot ?? "Keys stay on this device.");
   this.root.replaceChildren(top, actions, foot);
  }
 }

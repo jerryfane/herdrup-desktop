@@ -828,7 +828,7 @@ function renderContent(arrivedUnread: readonly string[] = []) {
       return;
     case "empty":
       openingTracker.evaluate(openingLanes(), []);
-      showState(stateView({ icon: "tray", title: "No messages yet", body: "Agents you message, and their replies, appear here." }));
+      showState(stateView({ icon: "tray", title: "No messages yet" }));
       return;
     case "noMatches": {
       const t = model.noMatchesText(view.hasOlder, view.loadedCount, search, snap.olderError ?? null);
@@ -2585,7 +2585,7 @@ function renderMentions(query: { query: string } | null, matches: GramAgent[]) {
     empty.setAttribute("role", "status");
     panel.append(empty);
   }
-  panel.append(el("div", "gmention-foot", "No @ and it goes to the shared queue."));
+  panel.append(el("div", "gmention-foot", "Without @: shared queue."));
   mentionHost.replaceChildren(panel);
   highlightMention(mentionIndex);
   void deps.placeInitials(panel);

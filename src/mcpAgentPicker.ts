@@ -197,7 +197,7 @@ export class McpAgentPicker {
           el(
             "div",
             "mcp-connect-empty",
-            m.statusNote || "Machine is offline. Its current agents will be kept unchanged.",
+            m.statusNote || "Offline. Current agents unchanged.",
           ),
         );
       } else if (m.revoked) {

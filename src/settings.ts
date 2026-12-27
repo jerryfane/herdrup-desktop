@@ -200,7 +200,6 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   // Prompt history's guest toggle (herdrup's "Include guest prompts"): off by default, kept on this device.
   const guestPrompts = new SavedSwitch(glyph("person.2", 18), {
     title: "Include guest prompts", fallback: false,
-    subtitle: () => "Show prompts sent by guests in prompt history.",
     load: async () => includeGuestPrompts(), save: async on => changeIncludeGuestPrompts(on),
   });
   void guestPrompts.refresh();
@@ -415,7 +414,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     // glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right") (HerdrApp.swift 8198): outlined.
     chatPreferenceRow.append(glyph("bubble.left.and.bubble.right", 18), chatPreferenceLines, menuPicker(chatChoice));
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
-    typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows what you type at once and checks it against the server."));
+    typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows keystrokes before the server replies."));
     const typingChoice = el("select", "settings-choice"); typingChoice.setAttribute("aria-label", "Instant typing"); typingChoice.id = "settings-instant-typing";
     for (const [value, label] of [["auto", "Auto"], ["always", "Always"], ["off", "Off"]]) {
       const option = el("option", "", label); option.value = value!; typingChoice.append(option);
@@ -431,12 +430,12 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     appUpdatesRow.setAttribute("aria-current", selected === "appUpdates" ? "page" : "false");
     indexRows.appUpdates = appUpdatesRow;
     const footer = el("div", "settings-version");
-    footer.append(el("span", "", `herdrup ${version}`), el("span", "settings-version-stance", "dark only, on purpose"));
+    footer.append(el("span", "", `herdrup ${version}`));
     suggestionsKey = ""; renderSuggestions();
     // A share's Settings: the app's own settings; what needs a machine of your own (its
     // accounts, sharing, notifications and typing measurements) waits for one.
     const herd = share
-      ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.(), parts.federation ? "Pair your computer or add an SSH host" : "Open your approved machines")]) : null
+      ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.())]) : null
       : group("YOUR HERD", [...(served.accounts && administers() ? [accountRow] : []), ...(served.sharedAccess && administers() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
     const herdShown = herd !== null && (share !== null || (served.accounts || served.sharedAccess) && administers() || served.notifications);
     index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, chatPreferenceRow, ...(!share && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
@@ -516,7 +515,6 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (selected === "typingLatency") {
       const results = el("div");
       const instruction = el("p", "settings-latency-hint", "Type normally in a terminal, then come back here.");
-      const explanation = el("p", "settings-latency-hint", "Screen time ends when xterm renders; prediction time ends when the overlay draws. Output after a send is attributed as its echo.");
       const refreshLatency = () => {
         const reports = typingLatency.snapshot();
         results.replaceChildren(...reports.map(item => {
@@ -531,7 +529,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
         void Desk.gramCopyText(`herdrup typing latency — xterm render / overlay draw\n${reportText || "No typing measured yet."}`).then(() => { copy.textContent = "Copied"; }).catch(report);
       }); copy.className = "settings-plain-row action";
       const reset = button("Reset", () => { typingLatency.reset(); copy.textContent = "Copy report"; refreshLatency(); }); reset.className = "settings-plain-row action";
-      body.append(instruction, results, group("REPORT", [copy, reset]), explanation);
+      body.append(instruction, results, group("REPORT", [copy, reset]));
       refreshLatency(); if (visible) latencyTimer = window.setInterval(refreshLatency, 1000);
       return;
     }
@@ -642,7 +640,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       empty.append(el("p", "", "No saved machines yet."), el("p", "settings-row-subtitle", "Save an SSH machine on your home box, then opt it into federation here.")); rows.push(empty);
     }
     if (federationError) rows.push(el("p", "settings-inline-error", federationError));
-    rows.push(row("How to add a machine", "plus.circle", showFederationGuide, "Connect another computer to your home box"));
+    rows.push(row("How to add a machine", "plus.circle", showFederationGuide));
     return group("FEDERATION", rows);
   }
   function peerBadge(peer: PeerSummary) {

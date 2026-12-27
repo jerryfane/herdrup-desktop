@@ -50,7 +50,7 @@ function keyStoreText(store: string): string {
 }
 function voiceEngines() {
   return [
-    { engine: "on_device", title: "On-device", subtitle: `Free and offline. Runs on ${thisDeviceNoun()}.` },
+    { engine: "on_device", title: "On-device", subtitle: "Free and offline." },
     { engine: "openrouter", title: "OpenRouter (BYOK)", subtitle: "Sends voice audio to OpenRouter with your API key and cleans up speech." },
   ] as const;
 }
@@ -148,14 +148,13 @@ export class VoiceSettingsPage {
 
     const openRouterCard = el("div", "settings-group"); openRouterCard.append(keyRow, this.modelRow, this.customRow);
     this.openRouter.append(el("h2", "settings-section-label", "OPENROUTER"), openRouterCard,
-      el("p", "settings-voice-footer", "Your key is never sent to HerdrUp servers. HerdrUp does not save your audio; OpenRouter and its model providers process the upload under their data policies."));
+      el("p", "settings-voice-footer", "Key stays on this device. HerdrUp saves no audio. OpenRouter processes uploaded audio under its own rules."));
 
     // Listen to replies (off by default): toggle, Kokoro voice, playback speed.
     const listenToggleRow = el("label", "settings-row settings-voice-listen-toggle");
     const listenToggleLines = el("span", "settings-row-lines");
     listenToggleLines.append(
       el("span", "settings-row-label", "Listen to replies"),
-      el("span", "settings-row-subtitle", "Show a Listen button under agent replies in Chat."),
     );
     this.listenToggle.type = "checkbox";
     this.listenToggle.id = "voice-listen-enabled";
@@ -168,7 +167,7 @@ export class VoiceSettingsPage {
     const listenSection = section(
       "LISTEN TO REPLIES",
       listenCard,
-      "Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, you can choose the free device voice for a reply.",
+      "About $0.002 per reply via OpenRouter, or free device voice.",
     );
 
     this.dictionary.id = "voice-dictionary"; this.dictionary.rows = 4; this.dictionary.spellcheck = false;
@@ -184,7 +183,7 @@ export class VoiceSettingsPage {
     if (voiceKey) voiceKeyCard.append(voiceKey);
 
     this.root.append(this.error, section("ENGINE", engines), this.openRouter, listenSection,
-      section("VOCABULARY", dictionaryCard, "Comma or newline separated. Agent names and their aliases are added automatically."),
+      section("VOCABULARY", dictionaryCard, "Comma or newline separated. Agent names included."),
       ...(voiceKey ? [section("VOICE KEY", voiceKeyCard)] : []));
     events.voiceSettingsChanged.on(next => this.apply(next));
     this.render();
@@ -406,7 +405,7 @@ export class VoiceSettingsPage {
         this.keyInput.value = "";
         this.keyStatus = { verified: true, text: `Key verified & saved${label}` };
       } else {
-        this.keyStatus = { verified: true, text: `Previous key saved${label}. Press Save & test to verify this edited key.` };
+        this.keyStatus = { verified: true, text: "Save & test to verify the new key." };
       }
       this.testing = false; this.apply(next);
     } catch (error) {

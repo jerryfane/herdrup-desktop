@@ -28,7 +28,7 @@ export class VoiceKeySetting {
   constructor(icon: HTMLElement) {
     const lines = el("span", "settings-row-lines");
     lines.append(el("span", "settings-row-label", "Voice key"),
-      el("span", "settings-row-subtitle", "Press it in any app to give a voice command, and again when you're done."), this.error);
+      el("span", "settings-row-subtitle", "Press to start or stop a voice command."), this.error);
     this.error.setAttribute("role", "alert");
     this.record.type = "button"; this.clear.type = "button";
     this.record.onclick = () => { if (!this.recording) void this.startRecording(); };

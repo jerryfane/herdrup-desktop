@@ -84,7 +84,7 @@ test("Organise is over when new proposals arrive or its wait runs out, not only 
 
 test("when_idle scheduled Topics switch copy matches herdrup #793", () => {
  const busyOn = { paneID: "w1:p2", title: "docs", enable: true, busy: true, whenIdleSupported: true };
- expect(switchMessage(busyOn)).toBe("docs is working. herdr restarts it on the omp build with topics. Its conversation and name stay.\n\nSwitch now: Stops what it's doing");
+ expect(switchMessage(busyOn)).toBe("docs is working. Restarts the agent; conversation and topics stay.\n\nSwitch now: Stops what it's doing");
  expect(switchStatusText({ kind: "scheduled", request: busyOn })).toBe("Topics will turn on when docs finishes");
  expect(switchStatusText({ kind: "scheduled", request: { ...busyOn, enable: false } })).toBe("Topics will turn off when docs finishes");
 });

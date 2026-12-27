@@ -173,7 +173,7 @@ export class McpSettings {
     const intro = el(
       "p",
       "settings-latency-hint",
-      "For apps running on this computer (Claude Code, Codex, omp, or any local MCP client). It can reach all your saved machines and the agents shared with you.",
+      "For local MCP clients. Reaches all machines and shares.",
     );
 
     const codeWrap = el("div", "settings-mcp-snippet");
