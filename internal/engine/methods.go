@@ -31,6 +31,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			PaneShowTool        bool `json:"pane_show_tool"`
 			GuestTools          bool `json:"guest_tools"`
 			FsReadFile          bool `json:"fs_read_file"`
+			FsReadRange         bool `json:"fs_read_range"`
 			PaneHibernation     bool `json:"pane_hibernation"`
 			MCPGrants           bool `json:"mcp_grants"`
 		} `json:"capabilities"`
@@ -49,6 +50,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.paneShowTool = extra.Capabilities.PaneShowTool
 	c.guestTools = extra.Capabilities.GuestTools
 	c.fsReadFile = extra.Capabilities.FsReadFile
+	c.fsReadRange = extra.Capabilities.FsReadRange
 	c.paneHibernation = extra.Capabilities.PaneHibernation
 	c.mcpGrants = extra.Capabilities.MCPGrants
 	c.mu.Unlock()
@@ -860,6 +862,68 @@ func (c *Client) FsReadFile(ctx context.Context, p FsReadFileParams) (FsReadFile
 	}
 	if out.Type != "file_read" {
 		return zero, fmt.Errorf("engine: fs.read_file unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// FsStatFileParams are the parameters for `fs.stat_file` (capability `fs_read_range`).
+type FsStatFileParams struct {
+	Path   string  `json:"path"`
+	Target *string `json:"target,omitempty"`
+}
+
+// FsStatFileResult is the result of `fs.stat_file`.
+type FsStatFileResult struct {
+	Path           string `json:"path"`
+	Name           string `json:"name"`
+	Mime           string `json:"mime"`
+	Size           uint64 `json:"size"`
+	ModifiedUnixMs int64  `json:"modified_unix_ms"`
+	Version        string `json:"version"`
+}
+
+// FsStatFile calls `fs.stat_file` (capability `fs_read_range`).
+func (c *Client) FsStatFile(ctx context.Context, p FsStatFileParams) (FsStatFileResult, error) {
+	var zero FsStatFileResult
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "fs.stat_file", p, &raw); err != nil {
+		return zero, c.mapError("fs.stat_file", err)
+	}
+	var out FsStatFileResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, &DecodeError{Method: "fs.stat_file", Err: err}
+	}
+	return out, nil
+}
+
+// FsReadRangeParams are the parameters for `fs.read_range` (capability `fs_read_range`).
+type FsReadRangeParams struct {
+	Path    string  `json:"path"`
+	Target  *string `json:"target,omitempty"`
+	Offset  uint64  `json:"offset"`
+	Length  uint64  `json:"length"`
+	Version string  `json:"version,omitempty"`
+}
+
+// FsReadRangeResult is the result of `fs.read_range`.
+type FsReadRangeResult struct {
+	Offset      uint64 `json:"offset"`
+	BytesBase64 string `json:"bytes_base64"`
+	EOF         bool   `json:"eof"`
+	Size        uint64 `json:"size"`
+	Version     string `json:"version"`
+}
+
+// FsReadRange calls `fs.read_range` (capability `fs_read_range`).
+func (c *Client) FsReadRange(ctx context.Context, p FsReadRangeParams) (FsReadRangeResult, error) {
+	var zero FsReadRangeResult
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "fs.read_range", p, &raw); err != nil {
+		return zero, c.mapError("fs.read_range", err)
+	}
+	var out FsReadRangeResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, &DecodeError{Method: "fs.read_range", Err: err}
 	}
 	return out, nil
 }

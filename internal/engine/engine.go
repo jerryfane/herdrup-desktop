@@ -105,6 +105,7 @@ type Client struct {
 	paneShowTool        bool // capabilities.pane_show_tool, until the herdr schema pin carries it
 	guestTools          bool // capabilities.guest_tools, until the herdr schema pin carries it
 	fsReadFile          bool // capabilities.fs_read_file, until the herdr schema pin carries it
+	fsReadRange         bool // capabilities.fs_read_range, until the herdr schema pin carries it
 	paneHibernation     bool // capabilities.pane_hibernation, until the herdr schema pin carries it
 	mcpGrants           bool // capabilities.mcp_grants, until the herdr schema pin carries it
 }
@@ -347,6 +348,14 @@ func (c *Client) CachedFsReadFile() bool {
 	return c.probed && c.fsReadFile
 }
 
+// CachedFsReadRange reports whether the last successful Ping advertised
+// capabilities.fs_read_range (not yet in the pinned schema).
+func (c *Client) CachedFsReadRange() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.fsReadRange
+}
+
 // SupportsGuestTools reports whether the server advertises
 // capabilities.guest_tools, probing with Ping once if not yet probed.
 func (c *Client) SupportsGuestTools(ctx context.Context) bool {
@@ -375,6 +384,21 @@ func (c *Client) SupportsFsReadFile(ctx context.Context) bool {
 		return false
 	}
 	return c.CachedFsReadFile()
+}
+
+// SupportsFsReadRange reports whether the server advertises
+// capabilities.fs_read_range, probing with Ping once if not yet probed.
+func (c *Client) SupportsFsReadRange(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.fsReadRange
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedFsReadRange()
 }
 
 // SupportsTranscriptImages reports whether the server advertises

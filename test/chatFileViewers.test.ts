@@ -1,0 +1,326 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { FakeDocument, FakeElement } from "./fakeDom";
+import {
+  attachReplyFileCards,
+  chatFileFromPath,
+  classifyChatFileKind,
+  linkChatFiles,
+  openViewer,
+  renderChatFileCards,
+  setChatFileSource,
+  thumbnail,
+  type ChatFile,
+  type ChatFileByteSource,
+} from "../src/chatFiles";
+import { readFullViaRanges } from "../src/chatFileReader";
+import { openZip } from "../src/chatFileZip";
+import { parseCsv } from "../src/chatFileCsv";
+import { parseDocx, parsePptx, parseXlsx } from "../src/chatFileOffice";
+import { sanitizeSVG } from "../src/svgDiagram";
+
+/** Lightweight XML DOMParser for Bun unit tests (browsers use native DOMParser). */
+class TestXmlElement {
+  readonly localName: string;
+  readonly children: TestXmlElement[] = [];
+  readonly attributes: { name: string; localName: string; value: string }[] = [];
+  private _text = "";
+  constructor(readonly tagName: string) {
+    const colon = tagName.indexOf(":");
+    this.localName = colon >= 0 ? tagName.slice(colon + 1) : tagName;
+  }
+  get firstElementChild(): TestXmlElement | null { return this.children[0] ?? null; }
+  nextElementSibling: TestXmlElement | null = null;
+  get textContent(): string {
+    return this.children.length === 0 ? this._text : this._text + this.children.map(c => c.textContent).join("");
+  }
+  set textContent(v: string) { this._text = v; }
+  getAttribute(name: string): string | null {
+    return this.attributes.find(a => a.name === name)?.value ?? null;
+  }
+  getElementsByTagName(name: string): TestXmlElement[] {
+    const out: TestXmlElement[] = [];
+    const walk = (n: TestXmlElement) => {
+      for (const c of n.children) {
+        if (name === "*" || c.tagName === name) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(): null { return null; }
+}
+
+class TestDOMParser {
+  parseFromString(xml: string): any {
+    const root = new TestXmlElement("#root");
+    const stack: TestXmlElement[] = [root];
+    const tokenRe = /<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<\/([^\s>]+)\s*>|<([^\s/>]+)([^>]*?)(\/?)>|([^<]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = tokenRe.exec(xml))) {
+      if (m[1]) {
+        if (stack.length > 1) stack.pop();
+      } else if (m[2]) {
+        const el = new TestXmlElement(m[2]);
+        const attrStr = m[3] ?? "";
+        const attrRe = /([^\s=]+)\s*=\s*"([^"]*)"/g;
+        let am: RegExpExecArray | null;
+        while ((am = attrRe.exec(attrStr))) {
+          const name = am[1]!;
+          const colon = name.indexOf(":");
+          el.attributes.push({ name, localName: colon >= 0 ? name.slice(colon + 1) : name, value: am[2]! });
+        }
+        const parent = stack[stack.length - 1]!;
+        if (parent.children.length > 0) parent.children[parent.children.length - 1]!.nextElementSibling = el;
+        parent.children.push(el);
+        if (!m[4]) stack.push(el);
+      } else if (m[5]) {
+        const parent = stack[stack.length - 1]!;
+        parent.textContent += m[5]
+          .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+      }
+    }
+    return root;
+  }
+}
+
+/** Build a valid uncompressed (STORED) ZIP archive from name->bytes entries for fixtures. */
+function makeStoredZip(files: Record<string, string | Uint8Array>): Uint8Array {
+  const enc = new TextEncoder();
+  const entries: { name: Uint8Array; data: Uint8Array; offset: number; crc: number }[] = [];
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+
+  const crc32 = (buf: Uint8Array): number => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      c ^= buf[i]!;
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+
+  for (const [name, content] of Object.entries(files)) {
+    const nameBytes = enc.encode(name);
+    const data = typeof content === "string" ? enc.encode(content) : content;
+    const crc = crc32(data);
+    const local = new Uint8Array(30 + nameBytes.length);
+    const v = new DataView(local.buffer);
+    v.setUint32(0, 0x04034b50, true);
+    v.setUint16(4, 20, true);
+    v.setUint16(8, 0, true); // STORED
+    v.setUint32(14, crc, true);
+    v.setUint32(18, data.length, true);
+    v.setUint32(22, data.length, true);
+    v.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    entries.push({ name: nameBytes, data, offset, crc });
+    parts.push(local, data);
+    offset += local.length + data.length;
+  }
+
+  const cdOffset = offset;
+  let cdSize = 0;
+  for (const e of entries) {
+    const cd = new Uint8Array(46 + e.name.length);
+    const v = new DataView(cd.buffer);
+    v.setUint32(0, 0x02014b50, true);
+    v.setUint16(4, 20, true);
+    v.setUint16(6, 20, true);
+    v.setUint16(10, 0, true);
+    v.setUint32(16, e.crc, true);
+    v.setUint32(20, e.data.length, true);
+    v.setUint32(24, e.data.length, true);
+    v.setUint16(28, e.name.length, true);
+    v.setUint32(42, e.offset, true);
+    cd.set(e.name, 46);
+    parts.push(cd);
+    cdSize += cd.length;
+  }
+
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, cdOffset, true);
+  parts.push(eocd);
+
+  const total = parts.reduce((s, p) => s + p.length, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) { out.set(p, pos); pos += p.length; }
+  return out;
+}
+
+const origDocument = globalThis.document;
+const origDOMParser = globalThis.DOMParser;
+
+beforeAll(() => {
+  const doc = new FakeDocument();
+  const origCreate = doc.createElement.bind(doc);
+  doc.createElement = ((tag: string) => {
+    const el = origCreate(tag) as any;
+    el.nodeType = 1;
+    el.removeChild = (n: any) => { n.remove(); return n; };
+    Object.defineProperty(el, "parentNode", { get: () => el.parent, configurable: true });
+    return el;
+  }) as any;
+  const origText = doc.createTextNode.bind(doc);
+  doc.createTextNode = ((text: string) => {
+    const n = origText(text) as any;
+    n.nodeType = 3;
+    Object.defineProperty(n, "parentNode", { get: () => n.parent, configurable: true });
+    return n;
+  }) as any;
+  (globalThis as any).document = doc;
+  (globalThis as any).DOMParser = TestDOMParser;
+});
+
+function textOf(node: any): string {
+  if (!node) return "";
+  if (!node.childNodes || node.childNodes.length === 0) return node.textContent ?? "";
+  return node.childNodes.map((c: any) => textOf(c)).join(" ");
+}
+
+afterAll(() => {
+  (globalThis as any).document = origDocument;
+  (globalThis as any).DOMParser = origDOMParser;
+  setChatFileSource(null);
+});
+
+describe("chatFileViewers seam, cards, links and parsers", () => {
+  test("classifies every ChatFileKind accurately", () => {
+    expect(classifyChatFileKind("report.pdf")).toBe("pdf");
+    expect(classifyChatFileKind("photo.png")).toBe("image");
+    expect(classifyChatFileKind("diagram.svg")).toBe("image");
+    expect(classifyChatFileKind("orders.xlsx")).toBe("sheet");
+    expect(classifyChatFileKind("data.csv")).toBe("sheet");
+    expect(classifyChatFileKind("memo.docx")).toBe("document");
+    expect(classifyChatFileKind("deck.pptx")).toBe("slides");
+    expect(classifyChatFileKind("clip.mp3")).toBe("audio");
+    expect(classifyChatFileKind("demo.mp4")).toBe("video");
+    expect(classifyChatFileKind("index.html")).toBe("page");
+    expect(classifyChatFileKind("bundle.zip")).toBe("archive");
+    expect(classifyChatFileKind("notes.md")).toBe("text");
+    expect(classifyChatFileKind("mystery.bin")).toBe("other");
+  });
+
+  test("linkChatFiles recognizes local PDF/Office/SVG/media links and deduplicates reply cards", () => {
+    const doc = globalThis.document as unknown as FakeDocument;
+    const reply = doc.createElement("div") as unknown as FakeElement;
+    const p = doc.createElement("p") as unknown as FakeElement;
+    p.append(doc.createTextNode("Created reports/shop.pdf and also check reports/shop.pdf plus orders.csv and chart.svg."));
+    reply.append(p);
+
+    const clicked: string[] = [];
+    linkChatFiles(reply as unknown as HTMLElement, path => clicked.push(path));
+    const links = reply.all().filter((n: any) => n.className?.includes("chat-file-link"));
+    expect(links.length).toBe(4); // 4 inline mentions
+    expect(links[0]!.getAttribute("data-file-path")).toBe("reports/shop.pdf");
+
+    const openedCards: ChatFile[] = [];
+    const strip = attachReplyFileCards(reply as unknown as HTMLElement, { paneId: "p1", hostId: "h1" }, f => openedCards.push(f));
+    expect(strip).toBeTruthy();
+    const cards = (strip as unknown as FakeElement).all().filter((n: any) => n.className?.includes("cf-card") && n.tagName === "button");
+    expect(cards.length).toBe(3); // deduplicated: shop.pdf, orders.csv, chart.svg
+    expect(cards[0]!.dataset.filePath).toBe("reports/shop.pdf");
+    expect(cards[1]!.dataset.filePath).toBe("orders.csv");
+    expect(cards[2]!.dataset.filePath).toBe("chart.svg");
+    cards[0]!.click();
+    expect(openedCards.length).toBe(1);
+    expect(openedCards[0]!.kind).toBe("pdf");
+  });
+
+  test("readFullViaRanges reads chunks and retries once on file_changed", async () => {
+    const payload = new TextEncoder().encode("Hello range world!");
+    let calls = 0;
+    const source: ChatFileByteSource = {
+      async stat() {
+        return { size: payload.length, mime: "text/plain", version: calls === 0 ? "v1" : "v2" };
+      },
+      async readRange(_file, offset, length, version) {
+        calls++;
+        if (calls === 1 && version === "v1") {
+          throw new Error("file_changed");
+        }
+        const slice = payload.subarray(offset, Math.min(payload.length, offset + length));
+        return { bytes: slice, size: payload.length, eof: offset + slice.length >= payload.length, version: "v2" };
+      },
+    };
+    const file = chatFileFromPath("hello.txt");
+    const res = await readFullViaRanges(source, file, 1024);
+    expect(new TextDecoder().decode(res.bytes)).toBe("Hello range world!");
+    expect(calls).toBe(2);
+  });
+
+  test("CSV parser handles quotes, commas inside quotes, and TSV", () => {
+    const csv = parseCsv('Name,Notes,Amount\n"Gift box, large","He said ""great""",4320\nCandle set,Plain,1600\n');
+    expect(csv.rows.length).toBe(3);
+    expect(csv.rows[1]).toEqual(["Gift box, large", 'He said "great"', "4320"]);
+
+    const tsv = parseCsv("Date\tItem\tPrice\n1 Dec\tMug\t18\n", "Orders", "text/tab-separated-values");
+    expect(tsv.rows[1]).toEqual(["1 Dec", "Mug", "18"]);
+  });
+
+  test("ZIP reader opens stored archives, filters traversal, and rejects broken bytes", async () => {
+    const zipBytes = makeStoredZip({
+      "hello.txt": "hi there",
+      "../evil.txt": "blocked",
+    });
+    const zip = openZip(zipBytes);
+    expect(zip.entries.map(e => e.name)).toEqual(["hello.txt"]);
+    expect(await zip.readText("hello.txt")).toBe("hi there");
+    expect(() => openZip(new Uint8Array([1, 2, 3]))).toThrow();
+  });
+
+  test("XLSX, DOCX and PPTX parsers read invented Office XML packages", async () => {
+    const xlsxBytes = makeStoredZip({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      "xl/sharedStrings.xml": `<?xml version="1.0"?><sst><si><t>Product</t></si><si><t>Sold</t></si><si><t>Gift box</t></si></sst>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>96</v></c></row></sheetData></worksheet>`,
+    });
+    const sheets = await parseXlsx(xlsxBytes);
+    expect(sheets.length).toBe(1);
+    expect(sheets[0]!.name).toBe("Sales");
+    expect(sheets[0]!.rows).toEqual([["Product", "Sold"], ["Gift box", "96"]]);
+
+    const docxBytes = makeStoredZip({
+      "word/document.xml": `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Shop Report</w:t></w:r></w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>December</w:t></w:r><w:r><w:t> was strong.</w:t></w:r></w:p></w:body></w:document>`,
+    });
+    const docx = await parseDocx(docxBytes);
+    expect(docx.blocks.length).toBe(2);
+    expect(docx.blocks[0]!.kind).toBe("heading");
+
+    const pptxBytes = makeStoredZip({
+      "ppt/presentation.xml": `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+      "ppt/_rels/presentation.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>`,
+      "ppt/slides/slide1.xml": `<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Q4 Overview</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>Revenue up 39%</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+    });
+    const pptx = await parsePptx(pptxBytes);
+    expect(pptx.slides.length).toBe(1);
+    expect(pptx.slides[0]!.title).toBe("Q4 Overview");
+    expect(pptx.slides[0]!.paragraphs).toEqual(["Revenue up 39%"]);
+  });
+
+  test("unsupported, missing, and deduplicated cards work cleanly", () => {
+    const other = chatFileFromPath("model.bin", { size: 4200 });
+    const v1 = openViewer(other);
+    expect(textOf(v1.element)).toContain("can't be viewed here");
+    expect(v1.controls().map(c => c.id)).toEqual(["save", "share"]);
+    v1.dispose();
+
+    const missing = chatFileFromPath("gone.pdf", { exists: false });
+    const v2 = openViewer(missing);
+    expect(textOf(v2.element)).toContain("no longer on the machine");
+    v2.dispose();
+
+    const thumb = thumbnail(chatFileFromPath("report.pdf", { exists: false }));
+    expect(thumb.className).toContain("cf-thumb");
+    const strip = renderChatFileCards([other, other], () => {});
+    expect(strip!.childNodes.length).toBe(1);
+    expect(typeof sanitizeSVG).toBe("function");
+  });
+});

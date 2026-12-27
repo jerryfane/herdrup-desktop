@@ -23,12 +23,14 @@ import (
 )
 
 const (
-	maxChatFilePathBytes  = 4096
-	maxChatTextFileBytes  = 2 << 20                // 2 MiB for text/source/HTML/Markdown
-	maxChatImageFileBytes = 10 << 20               // 10 MiB for PNG/WebP/JPEG/GIF (uncompressed decode limit)
-	maxChatMediaFileBytes = gramstore.MaxFileBytes // 100 MiB for streamed audio/video media playback
-	chatFileTimeout       = 15 * time.Second
-	chatMediaTimeout      = 3 * time.Minute
+	maxChatFilePathBytes     = 4096
+	maxChatTextFileBytes     = 2 << 20                // 2 MiB for text/source/HTML/Markdown/SVG
+	maxChatImageFileBytes    = 10 << 20               // 10 MiB for PNG/WebP/JPEG/GIF (uncompressed decode limit)
+	maxChatOfficeFileBytes   = 25 << 20               // 25 MiB for DOCX/XLSX/PPTX
+	maxChatDocumentFileBytes = 50 << 20               // 50 MiB for PDF
+	maxChatMediaFileBytes    = gramstore.MaxFileBytes // 100 MiB for streamed audio/video media playback and archives
+	chatFileTimeout          = 15 * time.Second
+	chatMediaTimeout         = 3 * time.Minute
 )
 
 // ChatFileProgress carries chunked download progress for a ChatTools file or
@@ -75,6 +77,25 @@ type ChatFile struct {
 	Size       int64  `json:"size"`
 	DataBase64 string `json:"dataBase64"`
 	MediaURL   string `json:"mediaUrl,omitempty"`
+}
+
+// ChatFileStat holds metadata for one regular file without reading its content.
+type ChatFileStat struct {
+	Path           string `json:"path"`
+	Name           string `json:"name"`
+	Mime           string `json:"mime"`
+	Size           int64  `json:"size"`
+	ModifiedUnixMs int64  `json:"modifiedUnixMs"`
+	Version        string `json:"version"`
+}
+
+// ChatFileRange holds one bounded byte range (up to 1 MiB) of a regular file.
+type ChatFileRange struct {
+	Offset     int64  `json:"offset"`
+	Size       int64  `json:"size"`
+	DataBase64 string `json:"dataBase64"`
+	EOF        bool   `json:"eof"`
+	Version    string `json:"version"`
 }
 
 func chatFileTooLargeError(name string, size, limit int64) error {
@@ -158,6 +179,239 @@ func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, 
 		Mime:       realSpec.mime,
 		Size:       int64(len(res.Data)),
 		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+	}, nil
+}
+
+// ChatFileStat returns metadata (size, mime, modified time, version) for one
+// regular file without transferring its bytes.
+func (d *Desk) ChatFileStat(ctx context.Context, token, filePath string) (ChatFileStat, error) {
+	v, l, cwd, err := d.chatFileView(token)
+	if err != nil {
+		return ChatFileStat{}, err
+	}
+	if v.Guest || l.guest != nil {
+		return d.guestChatFileStat(ctx, v, cwd, filePath)
+	}
+	if l.client == nil {
+		return ChatFileStat{}, errors.New("File preview is only available for your own SSH connections.")
+	}
+	if !v.guestShare.own {
+		return ChatFileStat{}, errors.New("File preview is not available for federated peer agents.")
+	}
+	spec, err := validateChatFileRequest(filePath, cwd)
+	if err != nil {
+		return ChatFileStat{}, err
+	}
+	if spec.isRelative && spec.cwd == "" {
+		return ChatFileStat{}, errors.New("Agent working directory is unavailable for relative paths.")
+	}
+	reqCtx, cancelView := viewRequest(ctx, v.ctx)
+	defer cancelView()
+	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+	defer cancelTimeout()
+
+	res, err := l.client.StatFile(reqCtx, spec.cwd, spec.reqPath)
+	if err != nil {
+		return ChatFileStat{}, mapChatFileReadError(err, path.Base(spec.reqPath), spec.maxBytes)
+	}
+	if _, err := d.agentView(token); err != nil {
+		return ChatFileStat{}, err
+	}
+	realSpec, err := validateResolvedChatFile(res.RealPath, res.RealCwd, spec.isRelative)
+	if err != nil {
+		return ChatFileStat{}, err
+	}
+	return ChatFileStat{
+		Path:           res.RealPath,
+		Name:           path.Base(res.RealPath),
+		Mime:           realSpec.mime,
+		Size:           res.Size,
+		ModifiedUnixMs: res.ModTimeNs / int64(time.Millisecond),
+		Version:        res.Version,
+	}, nil
+}
+
+// ChatFileRange reads one bounded byte range (up to 1 MiB) from a regular file.
+func (d *Desk) ChatFileRange(ctx context.Context, token, filePath string, offset, length int64, version string) (ChatFileRange, error) {
+	v, l, cwd, err := d.chatFileView(token)
+	if err != nil {
+		return ChatFileRange{}, err
+	}
+	if v.Guest || l.guest != nil {
+		return d.guestChatFileRange(ctx, v, cwd, filePath, offset, length, version)
+	}
+	if l.client == nil {
+		return ChatFileRange{}, errors.New("File preview is only available for your own SSH connections.")
+	}
+	if !v.guestShare.own {
+		return ChatFileRange{}, errors.New("File preview is not available for federated peer agents.")
+	}
+	spec, err := validateChatFileRequest(filePath, cwd)
+	if err != nil {
+		return ChatFileRange{}, err
+	}
+	if spec.isRelative && spec.cwd == "" {
+		return ChatFileRange{}, errors.New("Agent working directory is unavailable for relative paths.")
+	}
+	if offset < 0 {
+		return ChatFileRange{}, errors.New("Invalid range offset.")
+	}
+	if length <= 0 || length > bridge.MaxReadRangeBytes {
+		length = bridge.MaxReadRangeBytes
+	}
+	reqCtx, cancelView := viewRequest(ctx, v.ctx)
+	defer cancelView()
+	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+	defer cancelTimeout()
+
+	res, err := l.client.ReadFileRange(reqCtx, spec.cwd, spec.reqPath, offset, length, version)
+	if err != nil {
+		if errors.Is(err, bridge.ErrFileChanged) {
+			return ChatFileRange{}, errors.New("file_changed")
+		}
+		return ChatFileRange{}, mapChatFileReadError(err, path.Base(spec.reqPath), spec.maxBytes)
+	}
+	if _, err := d.agentView(token); err != nil {
+		return ChatFileRange{}, err
+	}
+	if _, err := validateResolvedChatFile(res.RealPath, res.RealCwd, spec.isRelative); err != nil {
+		return ChatFileRange{}, err
+	}
+	return ChatFileRange{
+		Offset:     res.Offset,
+		Size:       res.Size,
+		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+		EOF:        res.EOF,
+		Version:    res.Version,
+	}, nil
+}
+
+func (d *Desk) guestChatFileStat(ctx context.Context, v *interaction, cwd, filePath string) (ChatFileStat, error) {
+	reqCtx, cancelView := viewRequest(ctx, v.ctx)
+	defer cancelView()
+	spec, err := validateChatFileRequest(filePath, cwd)
+	if err != nil {
+		return ChatFileStat{}, err
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return ChatFileStat{}, err
+	}
+	if v.client != nil && v.client.SupportsFsReadRange(reqCtx) {
+		readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+		defer cancelTimeout()
+		res, err := v.client.FsStatFile(readCtx, engine.FsStatFileParams{Path: spec.reqPath, Target: &target})
+		if err != nil {
+			return ChatFileStat{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+		}
+		mime := strings.TrimSpace(res.Mime)
+		if mime == "" || mime == "application/octet-stream" {
+			mime = spec.mime
+		}
+		name := strings.TrimSpace(res.Name)
+		if name == "" {
+			name = path.Base(spec.reqPath)
+		}
+		return ChatFileStat{
+			Path:           res.Path,
+			Name:           name,
+			Mime:           mime,
+			Size:           int64(res.Size),
+			ModifiedUnixMs: res.ModifiedUnixMs,
+			Version:        res.Version,
+		}, nil
+	}
+	// Fallback when server lacks fs_read_range: stat via fs.read_file.
+	if v.client == nil || !v.client.SupportsGuestTools(reqCtx) || !v.client.SupportsFsReadFile(reqCtx) {
+		return ChatFileStat{}, errors.New("File preview is only available for your own SSH connections.")
+	}
+	readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+	defer cancelTimeout()
+	maxBytes := uint64(spec.maxBytes)
+	res, err := v.client.FsReadFile(readCtx, engine.FsReadFileParams{Path: spec.reqPath, Target: &target, MaxBytes: &maxBytes})
+	if err != nil {
+		return ChatFileStat{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+	}
+	name := strings.TrimSpace(res.Name)
+	if name == "" {
+		name = path.Base(spec.reqPath)
+	}
+	return ChatFileStat{
+		Path: res.Path,
+		Name: name,
+		Mime: spec.mime,
+		Size: int64(res.Size),
+	}, nil
+}
+
+func (d *Desk) guestChatFileRange(ctx context.Context, v *interaction, cwd, filePath string, offset, length int64, version string) (ChatFileRange, error) {
+	reqCtx, cancelView := viewRequest(ctx, v.ctx)
+	defer cancelView()
+	spec, err := validateChatFileRequest(filePath, cwd)
+	if err != nil {
+		return ChatFileRange{}, err
+	}
+	if offset < 0 {
+		return ChatFileRange{}, errors.New("Invalid range offset.")
+	}
+	if length <= 0 || length > bridge.MaxReadRangeBytes {
+		length = bridge.MaxReadRangeBytes
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return ChatFileRange{}, err
+	}
+	if v.client != nil && v.client.SupportsFsReadRange(reqCtx) {
+		readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+		defer cancelTimeout()
+		res, err := v.client.FsReadRange(readCtx, engine.FsReadRangeParams{
+			Path:    spec.reqPath,
+			Target:  &target,
+			Offset:  uint64(offset),
+			Length:  uint64(length),
+			Version: version,
+		})
+		if err != nil {
+			var api *bridge.APIError
+			if errors.As(err, &api) && api.Code == "file_changed" {
+				return ChatFileRange{}, errors.New("file_changed")
+			}
+			return ChatFileRange{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+		}
+		return ChatFileRange{
+			Offset:     int64(res.Offset),
+			Size:       int64(res.Size),
+			DataBase64: res.BytesBase64,
+			EOF:        res.EOF,
+			Version:    res.Version,
+		}, nil
+	}
+	// Fallback when server lacks fs_read_range: read via fs.read_file and slice.
+	if v.client == nil || !v.client.SupportsGuestTools(reqCtx) || !v.client.SupportsFsReadFile(reqCtx) {
+		return ChatFileRange{}, errors.New("File preview is only available for your own SSH connections.")
+	}
+	readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+	defer cancelTimeout()
+	maxBytes := uint64(spec.maxBytes)
+	res, err := v.client.FsReadFile(readCtx, engine.FsReadFileParams{Path: spec.reqPath, Target: &target, MaxBytes: &maxBytes})
+	if err != nil {
+		return ChatFileRange{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+	}
+	data, err := base64.StdEncoding.DecodeString(res.DataBase64)
+	if err != nil {
+		return ChatFileRange{}, errors.New("Could not decode file payload from server.")
+	}
+	total := int64(len(data))
+	if offset >= total {
+		return ChatFileRange{Offset: offset, Size: total, EOF: true}, nil
+	}
+	end := min(total, offset+length)
+	slice := data[offset:end]
+	return ChatFileRange{
+		Offset:     offset,
+		Size:       total,
+		DataBase64: base64.StdEncoding.EncodeToString(slice),
+		EOF:        end >= total,
 	}, nil
 }
 
@@ -514,9 +768,12 @@ func (d *Desk) guestGramDownloadPreview(ctx context.Context, l *link, token, mes
 type chatFileKind string
 
 const (
-	chatFileKindText  chatFileKind = "text"
-	chatFileKindImage chatFileKind = "image"
-	chatFileKindMedia chatFileKind = "media"
+	chatFileKindText     chatFileKind = "text"
+	chatFileKindImage    chatFileKind = "image"
+	chatFileKindSVG      chatFileKind = "svg"
+	chatFileKindMedia    chatFileKind = "media"
+	chatFileKindDocument chatFileKind = "document"
+	chatFileKindArchive  chatFileKind = "archive"
 )
 
 type chatFileSpec struct {
@@ -880,6 +1137,26 @@ var allowedImageExtensions = map[string]string{
 	".gif":  "image/gif",
 }
 
+var allowedDocumentExtensions = map[string]struct {
+	mime     string
+	maxBytes int64
+}{
+	".pdf":  {mime: "application/pdf", maxBytes: maxChatDocumentFileBytes},
+	".docx": {mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", maxBytes: maxChatOfficeFileBytes},
+	".xlsx": {mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", maxBytes: maxChatOfficeFileBytes},
+	".pptx": {mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", maxBytes: maxChatOfficeFileBytes},
+}
+
+var allowedArchiveExtensions = map[string]string{
+	".zip": "application/zip",
+	".tar": "application/x-tar",
+	".gz":  "application/gzip",
+	".tgz": "application/gzip",
+	".bz2": "application/x-bzip2",
+	".xz":  "application/x-xz",
+	".7z":  "application/x-7z-compressed",
+}
+
 var allowedMediaExtensions = map[string]string{
 	".mp3":  "audio/mpeg",
 	".wav":  "audio/wav",
@@ -902,11 +1179,20 @@ func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, kind c
 		}
 		return "", 0, "", false
 	}
+	if ext == ".svg" {
+		return "image/svg+xml", maxChatTextFileBytes, chatFileKindSVG, true
+	}
 	if imgMime, found := allowedImageExtensions[ext]; found {
 		return imgMime, maxChatImageFileBytes, chatFileKindImage, true
 	}
+	if docInfo, found := allowedDocumentExtensions[ext]; found {
+		return docInfo.mime, docInfo.maxBytes, chatFileKindDocument, true
+	}
 	if mediaMime, found := allowedMediaExtensions[ext]; found {
 		return mediaMime, maxChatMediaFileBytes, chatFileKindMedia, true
+	}
+	if archMime, found := allowedArchiveExtensions[ext]; found {
+		return archMime, maxChatMediaFileBytes, chatFileKindArchive, true
 	}
 	if txtMime, found := allowedTextExtensions[ext]; found {
 		return txtMime, maxChatTextFileBytes, chatFileKindText, true
@@ -916,14 +1202,26 @@ func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, kind c
 
 func validateChatFileContent(data []byte, mime string, kind chatFileKind) error {
 	switch kind {
-	case chatFileKindText:
+	case chatFileKindText, chatFileKindSVG:
 		if bytes.IndexByte(data, 0) >= 0 {
 			return errors.New("Binary files cannot be previewed as text.")
 		}
 		return nil
-	case chatFileKindMedia:
+	case chatFileKindMedia, chatFileKindArchive:
 		if len(data) == 0 {
-			return errors.New("Empty media file cannot be previewed.")
+			return errors.New("Empty file cannot be previewed.")
+		}
+		return nil
+	case chatFileKindDocument:
+		if mime == "application/pdf" {
+			if len(data) < 5 || !bytes.HasPrefix(data, []byte("%PDF-")) {
+				return errors.New("File content does not match PDF format.")
+			}
+			return nil
+		}
+		// Office Open XML (DOCX, XLSX, PPTX) are ZIP containers.
+		if len(data) < 4 || !bytes.HasPrefix(data, []byte("PK\x03\x04")) && !bytes.HasPrefix(data, []byte("PK\x05\x06")) {
+			return errors.New("File content does not match Office document format.")
 		}
 		return nil
 	case chatFileKindImage:
