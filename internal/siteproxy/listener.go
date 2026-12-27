@@ -1108,6 +1108,18 @@ window.addEventListener("message",function(ev){
   }
   return;
  }
+ if(d.type==="herdrup-nav-back"){
+  history.back();
+  return;
+ }
+ if(d.type==="herdrup-nav-reload"){
+  location.reload();
+  return;
+ }
+ if(d.type==="herdrup-nav-goto"&&typeof d.path==="string"&&d.path.startsWith("/")&&!d.path.startsWith("//")){
+  location.assign(d.path);
+  return;
+ }
  if(d.type!=="herdrup-pick-query"||typeof d.nonce!=="string")return;
  const el=document.elementFromPoint(Number(d.x)||0,Number(d.y)||0);
  const r=el?el.getBoundingClientRect():{left:0,top:0,width:0,height:0};
@@ -1126,6 +1138,26 @@ window.addEventListener("message",function(ev){
   rect:[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]
  },ev.origin);
 });
+function reportNav(){
+ try{
+  window.parent.postMessage({
+   type:"herdrup-nav-state",
+   path:String(location.pathname+location.search+location.hash).slice(0,2048),
+   canGoBack:history.length>1
+  },APP_ORIGIN==="*"?"*":APP_ORIGIN);
+ }catch(_){}
+}
+const origPush=history.pushState;
+if(typeof origPush==="function"){
+ history.pushState=function(){const res=origPush.apply(this,arguments);reportNav();return res;};
+}
+const origReplace=history.replaceState;
+if(typeof origReplace==="function"){
+ history.replaceState=function(){const res=origReplace.apply(this,arguments);reportNav();return res;};
+}
+window.addEventListener("popstate",reportNav);
+window.addEventListener("hashchange",reportNav);
+reportNav();
 let scrollPending=false;
 window.addEventListener("scroll",function(){
  if(scrollPending)return;

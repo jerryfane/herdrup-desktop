@@ -304,3 +304,128 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     viewer.dispose();
   });
 });
+
+describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
+  const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+  const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+
+  beforeEach(() => {
+    const doc = new FakeDocument();
+    (doc as unknown as { createElementNS(_ns: string, tag: string): FakeElement }).createElementNS =
+      (_ns: string, tag: string) => doc.createElement(tag);
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+  });
+
+  afterEach(() => {
+    G.document = saved.document;
+    G.window = saved.window;
+    G.HTMLElement = saved.HTMLElement;
+  });
+
+  function flushMicrotasks(): Promise<void> {
+    return new Promise((r) => setTimeout(r, 0));
+  }
+
+  test("tracks in-site path changes and sends postMessage for Reload, Back, and relative goto", async () => {
+    const knownSite: SiteInfo = {
+      id: "site_5173",
+      pane_id: "w1:p1",
+      port: 5173,
+      scheme: "http",
+      host_label: "localhost:5173",
+      started_unix_ms: Date.now(),
+      source: "process_tree",
+    };
+
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites: [knownSite], revision: 1 };
+      },
+      async openPort() {
+        throw new Error("unused");
+      },
+      async openTab(_paneId, siteId) {
+        return {
+          tabId: "t1",
+          paneId: "w1:p1",
+          siteId,
+          host: "127.0.0.1:45123",
+          port: 45123,
+          origin: "http://127.0.0.1:45123",
+          startUrl: "http://127.0.0.1:45123/_herdrup_start?t=abc&next=/",
+        };
+      },
+      async closeTab() {},
+      async openPublicSite() {},
+      openExternalBrowser() {},
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, { backend });
+    await flushMicrotasks();
+
+    const root = viewer.element as unknown as FakeElement;
+    const iframe = root.all().find((n) => n.tagName === "iframe") as unknown as FakeElement & {
+      src: string;
+      contentWindow: unknown;
+    };
+    expect(iframe).toBeDefined();
+    const initialSrc = iframe.src;
+
+    const posted: { data: unknown; origin: string }[] = [];
+    const fakeFrameWin = {
+      postMessage(data: unknown, origin: string) {
+        posted.push({ data, origin });
+      },
+      history: {
+        back() {
+          throw new Error("SecurityError: cross-origin history access denied");
+        },
+      },
+    };
+    iframe.contentWindow = fakeFrameWin;
+
+    // 1. Spoofed origin message must be ignored.
+    const win = G.window as { dispatchEvent(ev: Event): void };
+    const fireMessage = (origin: string, source: unknown, data: unknown) => {
+      win.dispatchEvent(Object.assign(new Event("message"), { origin, source, data }));
+    };
+    fireMessage("https://evil.example", fakeFrameWin, {
+      type: "herdrup-nav-state",
+      path: "/spoofed",
+      canGoBack: true,
+    });
+    const addrInput = root.querySelector(".lb-addr-input") as unknown as { value: string };
+    expect(addrInput.value).toBe("localhost:5173");
+
+    // 2. Real in-site navigation reported by the injected helper updates address bar & Back state.
+    fireMessage("http://127.0.0.1:45123", fakeFrameWin, {
+      type: "herdrup-nav-state",
+      path: "/products/42",
+      canGoBack: true,
+    });
+    expect(addrInput.value).toBe("localhost:5173/products/42");
+
+    // 3. Reload posts herdrup-nav-reload to the iframe instead of resetting iframe.src to "/".
+    const reloadCtrl = viewer.controls().find((c) => c.id === "reload")!;
+    reloadCtrl.run();
+    expect(iframe.src).toBe(initialSrc);
+    expect(posted).toContainEqual({
+      data: { type: "herdrup-nav-reload" },
+      origin: "http://127.0.0.1:45123",
+    });
+
+    // 4. Back posts herdrup-nav-back to the iframe instead of calling cross-origin history.back().
+    const backCtrl = viewer.controls().find((c) => c.id === "back")!;
+    expect(backCtrl.disabled).toBe(false);
+    backCtrl.run();
+    expect(posted).toContainEqual({
+      data: { type: "herdrup-nav-back" },
+      origin: "http://127.0.0.1:45123",
+    });
+
+    viewer.dispose();
+  });
+});
