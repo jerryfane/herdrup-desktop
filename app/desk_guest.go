@@ -375,7 +375,7 @@ func (d *Desk) ForgetGuestConnection(id string) error {
 		label = removedAccess.MachineLabel
 	}
 	if pushClient != nil {
-		d.unregisterMobilePush(pushClient, nil, "guest:"+id, label)
+		d.unregisterMobilePush(pushClient, "guest:"+id, "", label)
 	} else if removedAccess != nil {
 		access := *removedAccess
 		d.unregisterOfflineGuestShare(id, label, func(ctx context.Context) (*engine.Client, func(), error) {

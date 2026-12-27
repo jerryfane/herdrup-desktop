@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -784,7 +785,7 @@ func (d *Desk) load() (machineStore, error) {
 	if queued && !d.undurable {
 		d.retireRelabelQueue()
 	}
-	d.mobilePush.adoptSaved(tagged.Machines)
+	d.mobilePush.reconcileSaved(tagged.Machines)
 	return tagged, nil
 }
 
@@ -1341,9 +1342,9 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 	}
 	d.mu.Unlock()
 	if pushClient != nil {
-		d.unregisterMobilePush(pushClient, &removedMachine, id, pushMachineLabel(removedMachine))
+		d.unregisterMobilePush(pushClient, cmp.Or(removedMachine.LocalID, id), id, pushMachineLabel(removedMachine))
 	} else {
-		d.unregisterOfflineOwnerMachine(id, removedMachine)
+		d.unregisterOfflineOwnerMachine(removedMachine)
 	}
 	if wasActive || connected {
 		d.Disconnect()

@@ -197,7 +197,7 @@ func TestMobilePushEnrollSyncPrefsMutedGuestAndUnregister(t *testing.T) {
 	}
 
 	// Explicit unregister sends notifications.unregister_device with the hex token ID.
-	d.unregisterMobilePush(guestClient, nil, "guest:g1", "g1")
+	d.unregisterMobilePush(guestClient, "guest:g1", "", "g1")
 	guestTr.mu.Lock()
 	afterUnreg := guestTr.calls[len(guestTr.calls)-1]
 	guestTr.mu.Unlock()
@@ -477,7 +477,7 @@ func TestRemoveDisconnectedOwnerMachineUnregistersPush(t *testing.T) {
 	if err := d.onMobilePushToken(context.Background(), "fcm-offline-remove"); err != nil {
 		t.Fatal(err)
 	}
-	d.mobilePush.markRegistered(mid)
+	d.mobilePush.markRegistered(mid, mid)
 
 	unregDone := make(chan string, 1)
 	offlineTr := &fakePushTransport{
@@ -685,7 +685,7 @@ func TestHandleMobilePushOpenedTwoSavedMachinesOneRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	id1, id2 := machineID(m1), machineID(m2)
-	d.mobilePush.markRegistered(id1)
+	d.mobilePush.markRegistered(id1, id1)
 
 	d.mu.Lock()
 	d.link = &link{
@@ -702,7 +702,7 @@ func TestHandleMobilePushOpenedTwoSavedMachinesOneRegistered(t *testing.T) {
 	}
 
 	// Once both machines hold push registrations, plain pane_id is genuinely ambiguous.
-	d.mobilePush.markRegistered(id2)
+	d.mobilePush.markRegistered(id2, id2)
 	if _, ok := d.handleMobilePushOpened([]byte(`{"pane_id":"w1:p1","workspace_id":"w1"}`)); ok {
 		t.Fatal("expected ambiguous tap when both machines hold push registrations to be rejected")
 	}
@@ -754,8 +754,8 @@ func TestRemoveDisconnectedOwnerMachineUnregistersAfterRestart(t *testing.T) {
 	if err := d1.onMobilePushToken(context.Background(), "fcm-restart-tok"); err != nil {
 		t.Fatal(err)
 	}
-	d1.mobilePush.markRegistered(idKey)
-	d1.mobilePush.markRegistered(idPw)
+	d1.mobilePush.markRegistered(idKey, idKey)
+	d1.mobilePush.markRegistered(idPw, idPw)
 
 	// Simulate app restart with a fresh Desk on the same data dir.
 	d2 := newDesk(dir)
@@ -834,7 +834,7 @@ func TestPlainAlertIsNotRoutedWhileAnotherMachineMaySendAlerts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		newDesk(dir).mobilePush.markRegistered(machineID(alpha))
+		newDesk(dir).mobilePush.markRegistered(machineID(alpha), machineID(alpha))
 		// Read back from the new format too.
 		if target, ok := newDesk(dir).handleMobilePushOpened(alert); ok {
 			t.Errorf("%s: alert of unknown origin opened %+v", name, target)
@@ -854,11 +854,11 @@ func TestPlainAlertIsNotRoutedWhileAnotherMachineMaySendAlerts(t *testing.T) {
 	d.mobilePush.mu.Lock()
 	d.mobilePush.deviceToken = "device"
 	d.mobilePush.mu.Unlock()
-	d.mobilePush.markRegistered(machineID(alpha))
+	d.mobilePush.markRegistered(machineID(alpha), machineID(alpha))
 	if target, ok := d.handleMobilePushOpened(alert); !ok || target.MachineID != machineID(alpha) {
 		t.Fatalf("one known registration = (%+v, %v), want alpha", target, ok)
 	}
-	d.mobilePush.markRegistered(machineID(gone))
+	d.mobilePush.markRegistered(machineID(gone), machineID(gone))
 	if err := d.RemoveMachine(machineID(gone)); err != nil {
 		t.Fatal(err)
 	}
@@ -883,13 +883,13 @@ func TestPlainAlertIsNotRoutedWhileAnotherMachineMaySendAlerts(t *testing.T) {
 	if err := d.store(machineStore{Machines: st.Machines[:1]}); err != nil {
 		t.Fatal(err)
 	}
-	d.unregisterMobilePush(engine.New(&fakePushTransport{}), &again, machineID(gone), "gone")
+	d.unregisterMobilePush(engine.New(&fakePushTransport{}), again.LocalID, machineID(gone), "gone")
 	if target, ok := newDesk(dir).handleMobilePushOpened(alert); !ok || target.MachineID != machineID(alpha) {
 		t.Errorf("after a clean removal = (%+v, %v), want alpha", target, ok)
 	}
 
 	// The registrations of an old token send nothing to a new one.
-	d.mobilePush.markRegistered(machineID(gone))
+	d.mobilePush.markRegistered(machineID(gone), machineID(gone))
 	d.mobilePush.init("http://127.0.0.1:1")
 	_ = d.onMobilePushToken(context.Background(), "new-token") // cannot enroll
 	if ids := newDesk(dir).mobilePush.registeredOwners(); len(ids) != 0 {
@@ -904,7 +904,7 @@ func TestPlainAlertStillOpensAfterAMachineChangesAddress(t *testing.T) {
 	if err := d.store(machineStore{Machines: []Machine{old}}); err != nil {
 		t.Fatal(err)
 	}
-	d.mobilePush.markRegistered(machineID(old))
+	d.mobilePush.markRegistered(machineID(old), machineID(old))
 	st, err := d.load()
 	if err != nil {
 		t.Fatal(err)
@@ -919,10 +919,85 @@ func TestPlainAlertStillOpensAfterAMachineChangesAddress(t *testing.T) {
 	d.mu.Lock()
 	d.link = &link{id: machineID(old), profile: profile, watch: &boardWatch{client: engine.New(&fakePushTransport{})}}
 	d.mu.Unlock()
-	d.mobilePush.markRegistered(d.activePushTarget().targetID)
+	d.mobilePush.markRegistered(d.activePushTarget().targetID, machineID(old))
 	target, ok := newDesk(dir).handleMobilePushOpened([]byte(`{"pane_id":"w1:p1"}`))
 	if !ok || target.MachineID != machineID(moved) {
 		t.Errorf("alert = (%+v, %v), want the machine at its new address", target, ok)
+	}
+}
+
+// A machine deleted on another device leaves the list here without RemoveMachine, while a live
+// connection to it registers on.
+func TestAddingAMachineDeletedElsewhereAgainKeepsOneSender(t *testing.T) {
+	dir := t.TempDir()
+	d := newDesk(dir)
+	m := Machine{Host: "pi.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	other := Machine{Host: "other.example", Port: 22, User: "root", KeyPath: "/tmp/k2"}
+	alert := []byte(`{"pane_id":"w1:p1"}`)
+	if err := d.store(machineStore{Machines: []Machine{m, other}}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := d.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := st.Machines[0].LocalID
+	d.mobilePush.markRegistered(profile, machineID(m))
+	if err := d.store(machineStore{Machines: st.Machines[1:]}); err != nil {
+		t.Fatal(err)
+	}
+	d.mobilePush.markRegistered(st.Machines[1].LocalID, machineID(other))
+	d.mobilePush.markRegistered(profile, machineID(m)) // the live connection
+	if target, ok := newDesk(dir).handleMobilePushOpened(alert); ok {
+		t.Errorf("alert opened %+v though the deleted machine may have sent it", target)
+	}
+	if err := d.SaveMachine(m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.load(); err != nil {
+		t.Fatal(err)
+	}
+	d.mobilePush.markRegistered(profile, machineID(m)) // still the old connection
+	d = newDesk(dir)
+	if saved, all := len(d.registeredSavedOwnerMachines()), len(d.mobilePush.registeredOwners()); saved != 2 || all != 2 {
+		t.Errorf("after adding it again: %d saved senders of %d, want 2 of 2", saved, all)
+	}
+	// Turned off cleanly, only the other machine sends.
+	st, err = d.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mobilePush.mu.Lock()
+	d.mobilePush.deviceToken = "device"
+	d.mobilePush.mu.Unlock()
+	again := st.Machines[st.find(machineID(m))]
+	d.unregisterMobilePush(engine.New(&fakePushTransport{}), again.LocalID, machineID(m), "pi")
+	if target, ok := d.handleMobilePushOpened(alert); !ok || target.MachineID != machineID(other) {
+		t.Errorf("after turning it off: (%+v, %v), want the other machine", target, ok)
+	}
+}
+
+// Two machines change address in one account sync, one to the other's old address.
+func TestSwappedAddressesKeepTheirRegistrations(t *testing.T) {
+	dir := t.TempDir()
+	d := newDesk(dir)
+	a := Machine{Host: "a.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	b := Machine{Host: "b.example", Port: 22, User: "root", KeyPath: "/tmp/k2"}
+	if err := d.store(machineStore{Machines: []Machine{a, b}}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := d.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mobilePush.markRegistered(st.Machines[0].LocalID, machineID(a))
+	st.Machines[0].Host, st.Machines[1].Host = "b.example", "c.example"
+	if err := d.store(st); err != nil {
+		t.Fatal(err)
+	}
+	target, ok := newDesk(dir).handleMobilePushOpened([]byte(`{"pane_id":"w1:p1"}`))
+	if !ok || target.MachineID != "root@b.example:22" {
+		t.Errorf("alert = (%+v, %v), want the machine that moved to b", target, ok)
 	}
 }
 
@@ -976,7 +1051,7 @@ func TestRemovingAMachineThatNeverSentAlertsSaysNothing(t *testing.T) {
 	d.mobilePush.mu.Lock()
 	d.mobilePush.deviceToken = "device"
 	d.mobilePush.mu.Unlock()
-	d.unregisterMobilePush(engine.New(&fakePushTransport{err: errors.New("unknown method")}), &Machine{Host: "old.example", Port: 22, User: "root", LocalID: "p"}, "root@old.example:22", "old")
+	d.unregisterMobilePush(engine.New(&fakePushTransport{err: errors.New("unknown method")}), "p", "root@old.example:22", "old")
 	if ids := d.mobilePush.registeredOwners(); len(ids) != 0 {
 		t.Errorf("machines that never registered count as senders: %v", ids)
 	}
@@ -989,7 +1064,7 @@ func TestFailedUnregisterRequestIsReportedAndForgotten(t *testing.T) {
 	d.mobilePush.mu.Lock()
 	d.mobilePush.deviceToken = "device"
 	d.mobilePush.mu.Unlock()
-	d.mobilePush.markRegistered("guest:g1")
+	d.mobilePush.markRegistered("guest:g1", "")
 	offline := &fakePushTransport{err: errors.New("host offline")}
 	d.unregisterOfflineGuestShare("g1", "studio", func(context.Context) (*engine.Client, func(), error) {
 		return engine.New(offline), func() {}, nil
