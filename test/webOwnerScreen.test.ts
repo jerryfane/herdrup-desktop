@@ -296,7 +296,7 @@ const glyphs = { icon: () => (document.createElement("span") as unknown as HTMLE
 function machines(record: OwnerRecord, statuses = new Map<string, MachineStatus>(), opening: string | null = null) {
  fakePage();
  const opened: string[] = [];
- const section = machineSection(record, statuses, glyphs, opening, machine => opened.push(machine.hostID));
+ const section = machineSection(record, statuses, glyphs, opening, machine => opened.push(machine.hostID), () => opened.push("again"));
  const root = section.root as unknown as FakeElement;
  const rows = () => withClass(root.all(), "host-home-row");
  return { section, root, rows, opened };
@@ -345,6 +345,22 @@ test("a machine's new status shows in its row of the section it was drawn on, in
  expect(value(other.rows()[0]).text()).toBe("Checking…");
  first.section.showStatus("h1", { kind: "online", agents: 1 });
  expect([value(row).text(), row.disabled]).toEqual(["Online", false]);
+});
+
+test("Approve again shows under the machines while the access of one has ended, and not while that approval runs", () => {
+ const record = recordOf(approver("Mac", [m("hetzner", "h1", "terminal"), m("mini", "h2", "chat")]));
+ const { section, root, opened } = machines(record, new Map([["h1", { kind: "ended", message: "gone" }]]));
+ const again = buttonNamed(root.all(), "Approve again")!;
+ expect(again.hidden).toBe(false);
+ again.click();
+ expect(opened).toEqual(["again"]);
+ section.showStatus("h2", { kind: "ended", message: "gone" });
+ section.showStatus("h1", { kind: "online", agents: 1 });
+ expect(again.hidden).toBe(false);
+ section.showStatus("h2", { kind: "offline" });
+ expect(again.hidden).toBe(true);
+ const running = machineSection(record, new Map([["h1", { kind: "ended", message: "gone" }]]), glyphs, null, () => {}, null);
+ expect(buttonNamed((running.root as unknown as FakeElement).all(), "Approve again")).toBeUndefined();
 });
 
 test("with no machine approved, the section says so instead of an empty card", () => {
