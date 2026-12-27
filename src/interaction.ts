@@ -46,7 +46,7 @@ import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPill
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { defaultChatMode, type ChatMode } from "./chatPreference";
 import { TopicsPane, type TopicComposer } from "./topicsView";
-import { chatAvailableFor, chatHarness, choiceOf, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
+import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
 import { openModal, sheetShell } from "./overlay";
 import { carriedText, dismissedText, inboxRows, settledLine, suggestionFromEntry, suggestionTitle, yieldSettled, type ChatSuggestion, type Settled, type SuggestionRow } from "./topicSuggestionsModel";
 import chatTextIcon from "../third_party/phosphor/web/chat-text.svg?url";
@@ -346,6 +346,7 @@ export function interactionBoard(board: BoardUpdate | null) {
     current.topics?.setInboxPreview(activity);
     if (prevGroup !== section.key || prevSince !== row.statusSinceUnixMs || prevActivity !== activity || hibChanged) {
      current.wakeChatPoll();
+     current.wakeChatRecovery();
     }
    }
   }
@@ -504,6 +505,13 @@ class Detail {
   *  are what it resolves to on this agent (topicsModel.ts resolvedChoice). */
  asked: PageChoice = { mode: "terminal", sidebar: false };
  chatAvailable = false;
+ private lastGuestChat: GuestChat | null | undefined;
+ private chatRecoveryNeeded = false;
+ private chatRecoveryTimer: number | undefined;
+ private chatRecoveryInFlight = false;
+ private chatRecoveryDirty = false;
+ private lastChatRecoveryAt = 0;
+ private terminalTypedSinceFallback = false;
  /** The chat has the owner's up arrow (acceptChat). */
  jumpMine = false;
  /** The Chat check taken last failed (a ping error, no pong to say Chat is unsupported): the
@@ -1495,7 +1503,7 @@ class Detail {
   if (this.view?.guest) { this.mountMenuKeys(); return; }
   const scroll = el("div", "terminal-key-scroll");
   const cap = (label: string, sequence: string, glyph?: string) => {
-   const key = button(glyph ? "" : label, () => { this.setCtrl(false); if (!this.sending) this.queueTerminalInput(sequence); });
+   const key = button(glyph ? "" : label, () => { this.setCtrl(false); if (!this.sending) { if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true; this.queueTerminalInput(sequence); } });
    key.setAttribute("aria-label", label);
    if (glyph) key.append(composerGlyph(glyph, 14));
    key.onpointerdown = event => event.preventDefault();
@@ -2640,6 +2648,7 @@ class Detail {
   this.modeResize?.disconnect(); this.modeResize = null;
   this.column.dispose();
   clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0;
+  this.clearChatRecoveryTimer(); this.chatRecoveryNeeded = false; this.chatRecoveryInFlight = false; this.chatRecoveryDirty = false;
   this.clearColdCiDeadlineTimer();
   clearInterval(this.subagentTick); this.subagentTick = undefined;
   clearInterval(this.reviewTick); this.reviewTick = undefined;
@@ -2677,6 +2686,7 @@ class Detail {
   this.toolTerminals?.dispose(); this.toolTerminals = undefined;
   this.topics?.dispose();
   clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0;
+  this.clearChatRecoveryTimer(); this.chatRecoveryNeeded = false; this.chatRecoveryInFlight = false; this.chatRecoveryDirty = false;
   this.clearColdCiDeadlineTimer();
   clearInterval(this.subagentTick); this.subagentTick = undefined;
   clearInterval(this.reviewTick); this.reviewTick = undefined;
@@ -3372,6 +3382,7 @@ class Detail {
   });
   term.onData(text => {
    if (generation !== this.generation || term !== this.terminal) return;
+   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
    const isPaste = this.terminalPasteActive;
    this.terminalPasteActive = false;
    if (this.ctrlArmed) { const code = this.controlByte(text); this.setCtrl(false); if (code !== null) text = code; }
@@ -3786,14 +3797,20 @@ class Detail {
   if (!this.disposed && this.mode === "terminal") await this.reconnectTerminal();
  }
  /** The Chat check's answer taken: GuestChat from a web view's one fresh pong, undefined where
-  *  there is none to ask (the desktop's own agents, an agent other than omp), null for a check
+  *  there is none to ask (the desktop's own agents, a non-chat harness), null for a check
   *  that failed. Chat, Topics and the owner's up arrow follow it. The arrow is the desktop's;
   *  on the web only an owner link's to a herdr that records the browser's prompts as the
   *  owner's (GuestChat.ownerOrigin): an older owner gate marks them other, and the arrow would
   *  skip them for an older prompt sent from the app (#575). A failed check has neither. */
  async acceptChat(view: AgentView, chat: GuestChat | null | undefined, modes: HTMLElement) {
   this.chatUnknown = chat === null;
-  const chatAvailable = chatAvailableFor(view.harness, view.guest, view.transcriptAgy, chat);
+  this.lastGuestChat = chat;
+  this.clearChatRecoveryTimer();
+  this.chatRecoveryNeeded = false;
+  this.chatRecoveryInFlight = false;
+  this.chatRecoveryDirty = false;
+  this.terminalTypedSinceFallback = false;
+  const chatAvailable = chatAvailableFor(view.harness, view.guest, view, chat);
   this.chatAvailable = chatAvailable;
   this.guestTools = !!chat?.guestTools;
   this.syncAttachButton();
@@ -3822,6 +3839,117 @@ class Detail {
   // Ask the agent once whether it has topics (#745 .task): in Chat mode switchMode already
   // kicked off a topics read (via topicsFollow / topicsFollowInbox); only Terminal needs topicsRefresh.
   if (this.topicsCapable && this.mode !== "chat") void Desk.topicsRefresh(this.token).catch(() => undefined);
+ }
+ /** An awake Claude Code or Codex agent without a readable session answered
+  *  `transcript_unsupported`: fall back cleanly to the terminal without an error card or fast
+  *  chat polls, and calmly re-check for recovery while the page stays open. Does not overwrite
+  *  `modeChoices` so reopening later can use Chat once a session exists. */
+ private fallbackToTerminalOnTranscriptUnsupported() {
+  this.chatAvailable = false;
+  this.topicsCapable = false;
+  this.chatError = "";
+  this.chatFailed = false;
+  this.chatLanded = false;
+  this.clearColdCiDeadlineTimer();
+  if (!this.chat) this.transcript.querySelector(":scope > .sk-region")?.remove();
+  this.topicsButton.hidden = true;
+  if (this.toolsToggle) this.toolsToggle.hidden = true;
+  if (this.modeSwitch) {
+   this.modeSwitch.hidden = !this.view?.guestGram;
+   if (this.view?.guest) {
+    this.guestChat = false;
+    this.modeSwitch.replaceChildren(this.modeThumb, this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
+   }
+  }
+  void this.syncPromptHistoryControl();
+  this.asked = { mode: "terminal", sidebar: false };
+  this.renderStatus();
+  void this.switchMode({ mode: "terminal", sidebar: false });
+  this.syncToolbarInset();
+  this.positionModeThumb(true);
+  this.chatRecoveryNeeded = true;
+  this.chatRecoveryDirty = false;
+  this.terminalTypedSinceFallback = false;
+  this.lastChatRecoveryAt = Date.now();
+  if (!isDocumentHidden()) this.scheduleChatRecovery(this.generation, CHAT_RECOVERY_INTERVAL_MS);
+ }
+ private clearChatRecoveryTimer() {
+  if (this.chatRecoveryTimer !== undefined) {
+   clearTimeout(this.chatRecoveryTimer);
+   this.chatRecoveryTimer = undefined;
+  }
+ }
+ private scheduleChatRecovery(generation: number, delayMs: number) {
+  this.clearChatRecoveryTimer();
+  if (this.disposed || this.reconnecting || this.guestPaused || !this.chatRecoveryNeeded || isDocumentHidden()) return;
+  const wait = Math.max(0, delayMs);
+  this.chatRecoveryTimer = window.setTimeout(() => {
+   this.chatRecoveryTimer = undefined;
+   void this.probeChatRecovery(generation);
+  }, wait);
+ }
+ /** Wakes calm external-transcript recovery when the agent's status or session changes. */
+ wakeChatRecovery() {
+  if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted || !this.chatRecoveryNeeded) return;
+  if (isDocumentHidden()) { this.chatRecoveryDirty = true; return; }
+  if (this.chatRecoveryInFlight) { this.chatRecoveryDirty = true; return; }
+  this.clearChatRecoveryTimer();
+  void this.probeChatRecovery(this.generation);
+ }
+ private async probeChatRecovery(generation: number) {
+  if (this.disposed || this.reconnecting || this.guestPaused || !this.chatRecoveryNeeded || generation !== this.generation) return;
+  if (isDocumentHidden()) { this.chatRecoveryDirty = true; return; }
+  if (this.chatRecoveryInFlight) return;
+  this.chatRecoveryInFlight = true;
+  this.chatRecoveryDirty = false;
+  this.lastChatRecoveryAt = Date.now();
+  try {
+   const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", "", "", ""));
+   if (this.disposed || this.reconnecting || generation !== this.generation || !this.chatRecoveryNeeded) return;
+   this.chatRecoveryNeeded = false;
+   this.clearChatRecoveryTimer();
+   this.chat = page;
+   this.entries = page.entries ?? [];
+   this.setPaging(page.before, false);
+   this.chatAvailable = true;
+   const view = this.view;
+   if (view && !this.plainTerminal && ((!view.guest && !webGuest) || !!this.lastGuestChat?.paneShowTool || !!this.lastGuestChat?.guestTools)) {
+    this.ensureToolsToggle();
+   }
+   if (this.modeSwitch && view) {
+    this.modeSwitch.hidden = false;
+    if (view.guest) {
+     this.guestChat = true;
+     this.modeSwitch.replaceChildren(this.modeThumb, this.chatButton, this.terminalButton, ...(this.guestGramButton ? [this.guestGramButton] : []));
+    }
+   }
+   void this.syncPromptHistoryControl();
+   const typingInTerminal = this.terminalTypedSinceFallback || this.input.value.trim().length > 0;
+   if (!typingInTerminal) {
+    this.asked = modeChoices.get(JSON.stringify(this.target)) ?? choiceOf(defaultChatMode());
+    await this.switchMode(this.resolvedChoice());
+   }
+   this.syncToolbarInset();
+   this.positionModeThumb(true);
+  } catch (e) {
+   if (this.disposed || this.reconnecting || generation !== this.generation || !this.chatRecoveryNeeded) return;
+   const message = errorText(e);
+   if (!isTranscriptUnsupportedError(message)) {
+    // Permanent refusal (e.g. guest_forbidden): stop recovery polling.
+    this.chatRecoveryNeeded = false;
+    this.clearChatRecoveryTimer();
+   }
+  } finally {
+   this.chatRecoveryInFlight = false;
+   if (!this.disposed && !this.reconnecting && !this.guestPaused && this.chatRecoveryNeeded && generation === this.generation && !isDocumentHidden()) {
+    if (this.chatRecoveryDirty) {
+     this.chatRecoveryDirty = false;
+     void this.probeChatRecovery(generation);
+    } else {
+     this.scheduleChatRecovery(generation, CHAT_RECOVERY_INTERVAL_MS);
+    }
+   }
+  }
  }
  // The latest call owns the poll: an earlier reply still in flight is dropped and schedules nothing.
  // `refusal`: the question's refusal a Refresh was pressed over, dropped once this poll's page
@@ -3965,6 +4093,8 @@ class Detail {
       this.transcript.replaceChildren(note);
      }
      this.chatLanded = false;
+    } else if (this.view && externalChatHarness(this.view.harness) && isTranscriptUnsupportedError(message)) {
+     this.fallbackToTerminalOnTranscriptUnsupported();
     } else {
      this.chatError = this.view?.guest && isRelayRateLimited(message) ? RELAY_RECONNECTING : "Chat: " + message + " You can switch to Terminal.";
      this.renderStatus();
@@ -4092,7 +4222,18 @@ class Detail {
  }
  /** Slows polling when the window is occluded and wakes immediately on return to visible. */
  onVisibilityChange() {
-  if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted || this.mode !== "chat") return;
+  if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted) return;
+  if (this.chatRecoveryNeeded) {
+   if (isDocumentHidden()) {
+    this.clearChatRecoveryTimer();
+   } else if (this.chatRecoveryDirty || Date.now() - this.lastChatRecoveryAt >= CHAT_RECOVERY_INTERVAL_MS) {
+    this.chatRecoveryDirty = false;
+    void this.probeChatRecovery(this.generation);
+   } else {
+    this.scheduleChatRecovery(this.generation, CHAT_RECOVERY_INTERVAL_MS - (Date.now() - this.lastChatRecoveryAt));
+   }
+  }
+  if (this.mode !== "chat") return;
   if (isDocumentHidden()) {
    if (this.refreshTimer !== undefined && this.refreshTimerDelay < CHAT_POLL_IDLE_MS) {
     const generation = this.generation;

@@ -20,6 +20,15 @@ test("the model line words the harness and effort as native does", () => {
   label: "agy · Gemini 4 Neon · high",
   accessibilityLabel: "Model: agy, antigravity, Gemini 4 Neon, effort high",
  });
+ expect(modelLine({ id: "claude-sonnet-4-5", provider: "anthropic", harness: "claude", thinking_level: "medium" })).toEqual({
+  label: "claude · claude-sonnet-4-5 · medium",
+  accessibilityLabel: "Model: claude, anthropic, claude-sonnet-4-5, effort medium",
+ });
+ expect(modelLine({ id: "gpt-5-codex", provider: "openai", harness: "codex", thinking_level: "high" })).toEqual({
+  label: "codex · gpt-5-codex · high",
+  accessibilityLabel: "Model: codex, openai, gpt-5-codex, effort high",
+ });
+ expect(modelLine({ id: "gpt-5-codex", provider: "openai" }, "codex").label).toBe("codex · gpt-5-codex");
  expect(modelLine({ ...m, thinking_level: "high" }, "omp")).toEqual({
   label: "omp · claude-opus-5-5 · high",
   accessibilityLabel: "Model: omp, anthropic, claude-opus-5-5, effort high",

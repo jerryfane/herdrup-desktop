@@ -54,6 +54,12 @@ type AgentView struct {
 	// TranscriptAgy: the host serves Antigravity CLI (agy) transcripts
 	// (capabilities.agent_transcript && capabilities.transcript_agy).
 	TranscriptAgy bool `json:"transcriptAgy,omitempty"`
+	// TranscriptClaude: the host serves Claude Code (claude) transcripts
+	// (capabilities.agent_transcript && capabilities.transcript_claude).
+	TranscriptClaude bool `json:"transcriptClaude,omitempty"`
+	// TranscriptCodex: the host serves Codex (codex) transcripts
+	// (capabilities.agent_transcript && capabilities.transcript_codex).
+	TranscriptCodex bool `json:"transcriptCodex,omitempty"`
 	// TopicTranscriptUnsupported: the host's capabilities are known and do
 	// not advertise agent_transcript_topic, so topic conversations are unavailable.
 	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
@@ -328,6 +334,12 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TranscriptAgy: l.guest == nil &&
 				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
 				l.transcriptAgy,
+			TranscriptClaude: l.guest == nil &&
+				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
+				l.transcriptClaude,
+			TranscriptCodex: l.guest == nil &&
+				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
+				l.transcriptCodex,
 			TopicTranscriptUnsupported: l.guest == nil && l.caps != nil && herdrapi.CapabilityAgentTopics.Supported(l.caps) && !herdrapi.CapabilityAgentTranscriptTopic.Supported(l.caps),
 			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,

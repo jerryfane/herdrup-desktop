@@ -50,6 +50,10 @@ type Update struct {
 	// TranscriptAgy is capabilities.transcript_agy from the same ping
 	// (read from raw JSON until the pinned herdr schema carries it).
 	TranscriptAgy bool
+	// TranscriptClaude is capabilities.transcript_claude from the same ping.
+	TranscriptClaude bool
+	// TranscriptCodex is capabilities.transcript_codex from the same ping.
+	TranscriptCodex bool
 	// TranscriptImages is capabilities.transcript_images from the same ping (herdr#896).
 	TranscriptImages bool
 	// GitmootMessageShow is capabilities.gitmoot_message_show from the same ping (herdr#943).
@@ -83,6 +87,8 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		return err
 	}
 	transcriptAgy := c.CachedTranscriptAgy()
+	transcriptClaude := c.CachedTranscriptClaude()
+	transcriptCodex := c.CachedTranscriptCodex()
 	transcriptImages := c.CachedTranscriptImages()
 	gitmootMessageShow := c.CachedGitmootMessageShow()
 	gramReply := c.CachedGramReply()
@@ -121,6 +127,8 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			WakeFailed:       maps.Clone(wakeFailed),
 			Pong:             pong,
 			TranscriptAgy:    transcriptAgy,
+			TranscriptClaude: transcriptClaude,
+			TranscriptCodex:  transcriptCodex,
 			TranscriptImages:   transcriptImages,
 			GitmootMessageShow: gitmootMessageShow,
 			GramReply:        gramReply,
