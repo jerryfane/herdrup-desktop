@@ -31,7 +31,6 @@ for (const group of GROUPS) {
   }
 }
 
-const SHELL_COMMAND_PREFIXES = new Set<string>(table.shellCommandPrefixes);
 const SHELL_SYNTAX = /[|&;`$><=]/;
 const CLI_FLAG = /(?:^|\s)--?[a-zA-Z0-9]/;
 const FILE_EXT_TOKEN = /^[\w.~/@-]+\.[a-zA-Z0-9]{1,5}$/;
@@ -96,7 +95,8 @@ function matchesStepDetail(intent: string, detail?: string | null): boolean {
 }
 
 /** Returns the agent's own plain-language intent sentence when it is safe to show, or null if
- *  absent or if it looks like a raw command, file path, URL, or tool name. */
+ *  absent or if it looks like a raw command, file path, URL, or tool name. A sentence starts with
+ *  a capital (or a letter without case); commands do not, so what starts small is not shown. */
 export function plainLiveIntent(
   intent?: string | null,
   rawTool?: string | null,
@@ -105,6 +105,7 @@ export function plainLiveIntent(
   const text = (intent ?? "").trim();
   if (!text || /[\r\n]/.test(text)) return null;
   if (matchesStepDetail(text, detail)) return null;
+  if (text[0] !== text[0]!.toUpperCase()) return null;
   const lower = text.toLowerCase();
   const normalizedTool = (rawTool ?? "").trim().toLowerCase();
   if (normalizedTool && lower === normalizedTool) return null;
@@ -118,14 +119,10 @@ export function plainLiveIntent(
   const tokens = text.split(/\s+/);
   if (tokens.length === 1) {
     // Reject raw identifiers (snake_case, kebab-case, camelCase, ns:tool, paths, lowercase commands).
-    if (/[_:/.\-]/.test(text) || /[a-z][A-Z]/.test(text) || text[0] !== text[0]!.toUpperCase()) {
+    if (/[_:/.\-]/.test(text) || /[a-z][A-Z]/.test(text)) {
       return null;
     }
     return text;
-  }
-  const first = tokens[0]!;
-  if (first === first.toLowerCase() && SHELL_COMMAND_PREFIXES.has(first)) {
-    return null;
   }
   for (const rawTok of tokens) {
     const tok = rawTok.replace(/^[("'[]+|[)"'.,:;!?]+$/g, "");

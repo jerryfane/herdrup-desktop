@@ -4667,10 +4667,12 @@ class Detail {
    const newCard = newRow.querySelector<HTMLElement>(".ask-form");
    if (newCard) askSteps.push({ card: newCard, prevHeight: oldCard ? oldCard.getBoundingClientRect().height : null, state });
   };
+  // The working snapshot describes a running step that is drawn: then no other row takes its sentence.
+  const stepRunning = rows.some(row => row.kind === "work" && liveWorkSteps(row, live).length > 0);
   const nodes = rows.slice(start).map(row => {
    const old = existingById.get(row.id) ?? null;
    const rowLive = row.kind === "work" && row.live && live;
-   const rowWorking = rowLive && !showDetails ? (this.chat?.working ?? null) : null;
+   const rowWorking = rowLive && !showDetails && !stepRunning ? (this.chat?.working ?? null) : null;
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]

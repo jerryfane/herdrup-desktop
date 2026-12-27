@@ -431,9 +431,9 @@ test("regression #1474: raw commands matching step detail are rejected while ord
  expect(liveStepLabel("bash", false, "systemctl status nginx", "systemctl status nginx")).toBe("Running a command");
  expect(liveStepLabel("bash", false, "systemctl status", "systemctl status nginx")).toBe("Running a command");
  expect(liveStepLabel("bash", false, "uptime pretty", "uptime")).toBe("Running a command");
- expect(liveStepLabel("bash", false, "find the slow query", "rg slow_query src/")).toBe("find the slow query");
- expect(liveStepLabel("edit", false, "make the header smaller", "src/header.css")).toBe("make the header smaller");
- expect(liveStepLabel("read", false, "go over the release notes", "README.md")).toBe("go over the release notes");
+ expect(liveStepLabel("bash", false, "Find the slow query", "rg slow_query src/")).toBe("Find the slow query");
+ expect(liveStepLabel("edit", false, "Make the header smaller", "src/header.css")).toBe("Make the header smaller");
+ expect(liveStepLabel("read", false, "Go over the release notes", "README.md")).toBe("Go over the release notes");
 
  setupChat(makePage({
   entries: [
@@ -445,4 +445,29 @@ test("regression #1474: raw commands matching step detail are rejected while ord
  await page.selectInteraction(target);
  await settle();
  expect(doc.body.all().find(n => n.className === "chat-work-simple-text")?.text()).toBe("Running a command");
+});
+
+test("a command without a known detail shows as plain words (#1486)", async () => {
+ setupChat(makePage({
+  entries: [{ kind: "user", id: "u1", ts_ms: 1_000, text: "Build it" }],
+  working: { tool: "bash", intent: "make build", since_ms: 1_200 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().some(n => n.text().includes("make build"))).toBe(false);
+});
+
+test("a later work row does not take the sentence of an earlier background command (#1487)", async () => {
+ setupChat(makePage({
+  entries: [
+   { kind: "user", id: "u1", ts_ms: 1_000, text: "Import the orders" },
+   { kind: "step", id: "s1", ts_ms: 1_100, tool: "bash", intent: "Importing all orders", status: "running" },
+   { kind: "reply", id: "r1", ts_ms: 1_200, text: "It runs in the background." },
+   { kind: "thinking", id: "t1", ts_ms: 1_300, text: "What next?" },
+  ],
+  working: { tool: "bash", intent: "Importing all orders", since_ms: 1_100 },
+ }), { group: "working", status: "working" });
+ await page.selectInteraction(target);
+ await settle();
+ expect(doc.body.all().filter(n => n.className === "chat-work-simple-text").map(n => n.text())).toEqual(["Importing all orders", "Thinking"]);
 });
