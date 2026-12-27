@@ -96,7 +96,13 @@ function colRefToIndex(ref: string): number {
   return Math.max(0, col - 1);
 }
 
-export async function parseXlsx(bytes: Uint8Array): Promise<ParsedSheet[]> {
+export async function parseXlsx(
+  bytes: Uint8Array,
+  opts: { maxSheets?: number; maxRows?: number; maxCols?: number } = {},
+): Promise<ParsedSheet[]> {
+  const maxSheets = Math.min(opts.maxSheets ?? MAX_XLSX_SHEETS, MAX_XLSX_SHEETS);
+  const maxRows = Math.min(opts.maxRows ?? MAX_SHEET_ROWS, MAX_SHEET_ROWS);
+  const maxCols = Math.min(opts.maxCols ?? MAX_SHEET_COLS, MAX_SHEET_COLS);
   const zip = openZip(bytes);
   const wbXml = await zip.readText("xl/workbook.xml");
   if (!wbXml) throw new Error("This spreadsheet is missing its workbook data.");
@@ -113,7 +119,7 @@ export async function parseXlsx(bytes: Uint8Array): Promise<ParsedSheet[]> {
     }
   }
 
-  const sheetEls = elementsByLocalName(wbDoc, "sheet").slice(0, MAX_XLSX_SHEETS);
+  const sheetEls = elementsByLocalName(wbDoc, "sheet").slice(0, maxSheets);
   const sheets: ParsedSheet[] = [];
   let totalCells = 0;
 
@@ -131,7 +137,7 @@ export async function parseXlsx(bytes: Uint8Array): Promise<ParsedSheet[]> {
     let truncated = false;
 
     for (const rowEl of rowEls) {
-      if (rows.length >= MAX_SHEET_ROWS || totalCells >= MAX_SHEET_CELLS) {
+      if (rows.length >= maxRows || totalCells >= MAX_SHEET_CELLS) {
         truncated = true;
         break;
       }
@@ -142,7 +148,7 @@ export async function parseXlsx(bytes: Uint8Array): Promise<ParsedSheet[]> {
         const ref = attrAny(c, "r");
         const colIdx = ref ? colRefToIndex(ref) : nextCol;
         nextCol = colIdx + 1;
-        if (colIdx >= MAX_SHEET_COLS) continue;
+        if (colIdx >= maxCols) continue;
 
         const type = attrAny(c, "t");
         let val = "";
@@ -210,7 +216,11 @@ function extractWordRuns(pEl: Element): DocRun[] {
   return runs;
 }
 
-export async function parseDocx(bytes: Uint8Array): Promise<{ blocks: DocBlock[]; truncated: boolean }> {
+export async function parseDocx(
+  bytes: Uint8Array,
+  opts: { maxBlocks?: number } = {},
+): Promise<{ blocks: DocBlock[]; truncated: boolean }> {
+  const maxBlocks = Math.min(opts.maxBlocks ?? MAX_DOCX_BLOCKS, MAX_DOCX_BLOCKS);
   const zip = openZip(bytes);
   const xml = await zip.readText("word/document.xml");
   if (!xml) throw new Error("This Word document is missing its body.");
@@ -222,7 +232,7 @@ export async function parseDocx(bytes: Uint8Array): Promise<{ blocks: DocBlock[]
   let truncated = false;
 
   for (const child of Array.from(body.children)) {
-    if (blocks.length >= MAX_DOCX_BLOCKS) {
+    if (blocks.length >= maxBlocks) {
       truncated = true;
       break;
     }
@@ -274,7 +284,11 @@ export interface SlideData {
   notes: string;
 }
 
-export async function parsePptx(bytes: Uint8Array): Promise<{ slides: SlideData[]; truncated: boolean }> {
+export async function parsePptx(
+  bytes: Uint8Array,
+  opts: { maxSlides?: number } = {},
+): Promise<{ slides: SlideData[]; truncated: boolean }> {
+  const maxSlides = Math.min(opts.maxSlides ?? MAX_PPTX_SLIDES, MAX_PPTX_SLIDES);
   const zip = openZip(bytes);
   const presXml = await zip.readText("ppt/presentation.xml");
   if (!presXml) throw new Error("This presentation is missing its slide list.");
@@ -296,8 +310,8 @@ export async function parsePptx(bytes: Uint8Array): Promise<{ slides: SlideData[
     slideTargets.push(...found);
   }
 
-  const truncated = slideTargets.length > MAX_PPTX_SLIDES;
-  const limited = slideTargets.slice(0, MAX_PPTX_SLIDES);
+  const truncated = slideTargets.length > maxSlides;
+  const limited = slideTargets.slice(0, maxSlides);
   const slides: SlideData[] = [];
 
   for (let i = 0; i < limited.length; i++) {

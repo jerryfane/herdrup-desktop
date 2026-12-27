@@ -181,7 +181,7 @@ test("ChatTools start page fills from loaded reply messages, opens ChatFile via 
 
  // Only reply files appear; user, thinking, and tool output are excluded.
  const cards = findAll(tools.element, ".panel-file-card");
- expect(cards.map(c => c.querySelector(".panel-file-title")?.textContent)).toEqual(["orders", "Shop report"]);
+ expect(cards.map(c => c.querySelector(".panel-file-title")?.textContent)).toEqual(["Orders", "Shop report"]);
 
  // "Open something else" has Files, Your messages, Terminal (Browser hidden until step 4).
  const otherLabels = findAll(tools.element, ".panel-other-label").map(r => r.textContent);
@@ -250,7 +250,7 @@ test("ChatTools falls back to loaded messages without agent_files capability and
  tools.toggle();
  await Promise.resolve();
  await Promise.resolve();
- expect(findAll(tools.element, ".panel-file-title").map(n => n.textContent)).toEqual(["local"]);
+ expect(findAll(tools.element, ".panel-file-title").map(n => n.textContent)).toEqual(["Local"]);
  expect(findAll(tools.element, ".panel-files-note")[0]?.textContent).toContain("loaded messages");
 
  // When server advertises agent_files and emits agent.files_changed, refreshAgentFiles switches to server list.
@@ -516,4 +516,45 @@ test("ChatTools gates Browser button and browser tool_requested on site_proxy ca
  expect(floatIds).toEqual(["back", "reload", "width", "comment"]);
  expect(floatIds).not.toContain("share");
  toolsOn.dispose();
+});
+
+test("ChatTools hides top Share button when a file viewer is broken or unsupported", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ let broken = false;
+ let notify: (() => void) | null = null;
+
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: () => ({
+   element: document.createElement("div"),
+   controls: () => (broken ? [] : [{ id: "save", label: "Save", icon: "arrow.down.circle", run: () => {} }]),
+   onControlsChanged: cb => { notify = cb; },
+   dispose: () => {},
+  }),
+  read: async () => { throw new Error("unused"); },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ tools.openChatFile(chatFileFromPath("/shop/broken.pdf"));
+ const header = findAll(tools.element, ".panel-header")[0]!;
+ const floatBar = findAll(tools.element, ".panel-float-controls")[0]!;
+ expect(findAll(header, "button[aria-label=\"Share\"]").length).toBe(1);
+ expect(findAll(floatBar, "button[data-control-id=\"share\"]").length).toBe(0);
+ expect(findAll(floatBar, "button[data-control-id=\"save\"]").length).toBe(1);
+
+ broken = true;
+ notify?.();
+ expect(findAll(header, "button[aria-label=\"Share\"]").length).toBe(0);
+ expect(floatBar.hidden).toBe(true);
+
+ tools.dispose();
 });

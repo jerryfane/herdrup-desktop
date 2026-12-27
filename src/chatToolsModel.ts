@@ -1,5 +1,5 @@
 import { parseAttachmentPrompt } from "./chatAttachments";
-import type { ChatFile, ChatFileKind } from "./chatFiles";
+import { formatChatFileTitle, type ChatFile, type ChatFileKind } from "./chatFiles";
 import { isMine } from "./chatJumpMine";
 import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
@@ -427,10 +427,7 @@ function stripFencedCodeBlocks(text: string): string {
 }
 
 function defaultTitleForPath(path: string): string {
- const base = path.slice(path.lastIndexOf("/") + 1);
- const dot = base.lastIndexOf(".");
- if (dot > 0) return base.slice(0, dot).replace(/[-_]+/g, " ").trim() || base;
- return base;
+ return formatChatFileTitle(path);
 }
 
 const MD_LINK_OR_IMG_RE = /(!?)\[([^\]]*)\]\(([^)\n]+)\)/g;

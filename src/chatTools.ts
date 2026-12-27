@@ -94,6 +94,7 @@ function kindIcon(kind: ChatFileKind): string {
   case "sheet": return "sheet";
   case "audio": return "media";
   case "video": return "video";
+  case "archive": return "archive";
   default: return "document";
  }
 }
@@ -353,6 +354,10 @@ export class ChatTools {
   this.renderStartPage();
  }
 
+ findChatFile(path: string): ChatFile | undefined {
+  return this.currentFiles().find(f => f.path === path);
+ }
+
  private currentFiles(): readonly ChatFile[] {
   return this.serverFiles ?? this.fallbackFiles;
  }
@@ -430,7 +435,12 @@ export class ChatTools {
    slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true });
    this.viewerPane.append(slot);
    viewer.onControlsChanged(() => {
-    if (this.activeId === id) this.renderFloatingControls();
+    if (this.activeId === id) {
+     const hasTopShare = !!this.header.querySelector('button[aria-label="Share"]');
+     const wantTopShare = viewer.controls().length > 0;
+     if (hasTopShare !== wantTopShare) this.renderHeader();
+     this.renderFloatingControls();
+    }
    });
    existing = {
     id,
@@ -877,7 +887,11 @@ export class ChatTools {
 
   const right = part("div", "panel-actions");
   const active = this.openTabs.find(t => t.id === this.activeId);
-  if (active && (active.kind === "file" || active.kind === "preview")) {
+  const showTopShare = active && (
+   active.kind === "preview" ||
+   (active.kind === "file" && active.viewer.controls().length > 0)
+  );
+  if (showTopShare) {
    right.append(headerIconBtn("Share", "share", () => this.shareActive(active)));
   }
   const expandBtn = headerIconBtn(

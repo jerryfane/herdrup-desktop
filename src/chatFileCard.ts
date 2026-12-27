@@ -32,6 +32,10 @@ export function cardSubtitle(file: ChatFile, detail?: string): string {
   return parts.join(", ");
 }
 
+function fileBaseName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1) || path;
+}
+
 /** Build one neutral clickable file card matching the approved design (v2-A.png). */
 export function buildChatFileCard(
   file: ChatFile,
@@ -42,6 +46,7 @@ export function buildChatFileCard(
   card.type = "button";
   card.className = "cf-card";
   card.dataset.filePath = file.path;
+  card.title = fileBaseName(file.path);
   card.setAttribute("aria-label", `Open ${file.title}, ${cardSubtitle(file, detail)}`);
 
   const thumbWrap = document.createElement("span");

@@ -330,7 +330,6 @@ export function createPdfViewer(
         run: () => { commentOverlay.toggle(); },
       },
       { id: "save", label: "Save", icon: "arrow.down.circle", run: onSave },
-      { id: "share", label: "Share", icon: "square.and.arrow.up", run: onShare },
     );
     return list;
   };
