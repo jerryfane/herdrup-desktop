@@ -1219,6 +1219,7 @@ func (d *Desk) putMachineLocked(st machineStore, m Machine, index int, fromPage 
 	}
 	if replacing != "" && replacing != id {
 		d.boards.forget(replacing)
+		d.mobilePush.renameRegistered(replacing, id)
 	}
 	d.boards.allow(id)
 	d.syncMachinesSoon()

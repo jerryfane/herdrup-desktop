@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -103,32 +102,32 @@ func androidDeviceTokenID(fcmToken string) string {
 // push relay (push.herdrup.app) and serialized device registration over the
 // active herdr owner or guest connection via notifications.register_device.
 type mobilePush struct {
-	mu                sync.Mutex
-	enrollMu          sync.Mutex
-	syncMu            sync.Mutex
-	originsWriteMu    sync.Mutex
-	relayURL          string
-	httpClient        *http.Client
-	rawToken          string
-	deviceToken       string
-	capability        string
-	activeClient      *engine.Client
-	syncRunning       bool
-	syncDirty         bool
+	mu             sync.Mutex
+	enrollMu       sync.Mutex
+	syncMu         sync.Mutex
+	originsWriteMu sync.Mutex
+	relayURL       string
+	httpClient     *http.Client
+	rawToken       string
+	deviceToken    string
+	capability     string
+	activeClient   *engine.Client
+	syncRunning    bool
+	syncDirty      bool
+	// registeredTargets may send alerts to deviceToken. A removed machine stays until its alerts
+	// are turned off.
 	registeredTargets map[string]bool
 	// registrationsUnknown: a machine outside registeredTargets may still send alerts here, as an
 	// earlier build registered without saving it.
 	registrationsUnknown bool
-	// removedRegistered are the removed machines whose alerts could not be turned off.
-	removedRegistered map[string]bool
-	unregistered      map[*engine.Client]bool
-	originToMachine   map[string]string
-	originsPath       string
-	originsLoaded     bool
-	originsDirty      bool
-	pendingTap        *pushOpenPayload
-	pendingGram       string
-	dialOfflineOwner  func(ctx context.Context, m Machine) (*engine.Client, func(), error)
+	unregistered         map[*engine.Client]bool
+	originToMachine      map[string]string
+	originsPath          string
+	originsLoaded        bool
+	originsDirty         bool
+	pendingTap           *pushOpenPayload
+	pendingGram          string
+	dialOfflineOwner     func(ctx context.Context, m Machine) (*engine.Client, func(), error)
 }
 
 func (p *mobilePush) init(relayURL string) {
@@ -158,9 +157,8 @@ type pushStateFile struct {
 	Origins     map[string]string `json:"origins,omitempty"`
 	Registered  map[string]bool   `json:"registered,omitempty"`
 	DeviceToken string            `json:"device_token,omitempty"`
-	// RegistrationsKnown: Registered and RemovedRegistered name every machine that may send alerts here.
-	RegistrationsKnown bool            `json:"registrations_known,omitempty"`
-	RemovedRegistered  map[string]bool `json:"removed_registered,omitempty"`
+	// RegistrationsKnown: Registered names every machine that may send alerts here.
+	RegistrationsKnown bool `json:"registrations_known,omitempty"`
 }
 
 func (p *mobilePush) loadOriginsLocked() {
@@ -204,7 +202,6 @@ func (p *mobilePush) loadOriginsLocked() {
 			p.deviceToken = structured.DeviceToken
 		}
 		p.registrationsUnknown = !structured.RegistrationsKnown
-		p.removedRegistered = structured.RemovedRegistered
 		return
 	}
 	p.registrationsUnknown = true
@@ -241,14 +238,12 @@ func (p *mobilePush) saveOrigins(path string) {
 	}
 	deviceToken := p.deviceToken
 	unknown := p.registrationsUnknown
-	removed := maps.Clone(p.removedRegistered)
 	p.mu.Unlock()
 	data, err := json.Marshal(pushStateFile{
 		Origins:            origins,
 		Registered:         registered,
 		DeviceToken:        deviceToken,
 		RegistrationsKnown: !unknown,
-		RemovedRegistered:  removed,
 	})
 	if err != nil {
 		log.Printf("mobile push origins marshal: %v", err)
@@ -261,7 +256,7 @@ func (p *mobilePush) saveOrigins(path string) {
 	p.mu.Lock()
 	// Clear dirty only if the in-memory state still matches what we persisted.
 	same := p.deviceToken == deviceToken && p.registrationsUnknown == unknown &&
-		maps.Equal(p.removedRegistered, removed) && len(p.originToMachine) == len(origins)
+		len(p.originToMachine) == len(origins)
 	if same {
 		for k, v := range origins {
 			if p.originToMachine[k] != v {
@@ -338,7 +333,6 @@ func (p *mobilePush) markRegistered(targetID string) {
 		return
 	}
 	p.registeredTargets[targetID] = true
-	delete(p.removedRegistered, targetID) // added again
 	p.originsDirty = true
 	path := p.originsPath
 	p.mu.Unlock()
@@ -362,27 +356,39 @@ func (p *mobilePush) clearRegistered(targetID string) {
 	p.saveOrigins(path)
 }
 
-// forgetStillRegistered drops a removed target whose alerts could not be turned off. A share's
-// alerts name the share; a machine's may name nothing, so the machine is remembered as a sender.
-func (p *mobilePush) forgetStillRegistered(targetID string) {
+// renameRegistered follows a machine whose id changed with its address.
+func (p *mobilePush) renameRegistered(from, to string) {
 	p.mu.Lock()
 	p.loadOriginsLocked()
-	if !strings.HasPrefix(targetID, "guest:") {
-		if p.removedRegistered == nil {
-			p.removedRegistered = map[string]bool{}
-		}
-		p.removedRegistered[targetID] = true
+	if !p.registeredTargets[from] {
+		p.mu.Unlock()
+		return
 	}
+	delete(p.registeredTargets, from)
+	p.registeredTargets[to] = true
 	p.originsDirty = true
+	path := p.originsPath
 	p.mu.Unlock()
-	p.clearRegistered(targetID)
+	p.saveOrigins(path)
 }
 
-func (p *mobilePush) removedMaySend() bool {
+// registeredOwners are the machines, saved or removed, that may send alerts here.
+func (p *mobilePush) registeredOwners() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.loadOriginsLocked()
-	return len(p.removedRegistered) > 0
+	var ids []string
+	for id := range p.registeredTargets {
+		if !strings.HasPrefix(id, "guest:") {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// mayBeRegistered also holds for a machine an earlier build may have registered without saving it.
+func (p *mobilePush) mayBeRegistered(targetID string) bool {
+	return p.wasRegistered(targetID) || !strings.HasPrefix(targetID, "guest:") && !p.allRegistrationsKnown()
 }
 
 func (p *mobilePush) allRegistrationsKnown() bool {
@@ -507,6 +513,11 @@ func (d *Desk) onMobilePushToken(ctx context.Context, rawToken string) error {
 		d.mobilePush.rawToken = rawToken
 		nextDeviceToken := androidDeviceTokenID(rawToken)
 		if d.mobilePush.deviceToken != nextDeviceToken {
+			if d.mobilePush.deviceToken != "" {
+				// The registrations were for the old token, which reaches nobody any more.
+				d.mobilePush.registeredTargets = nil
+				d.mobilePush.registrationsUnknown = false
+			}
 			d.mobilePush.deviceToken = nextDeviceToken
 			d.mobilePush.originsDirty = true
 			tokenChanged = true
@@ -1114,10 +1125,10 @@ func (d *Desk) routeMobilePushPayload(p pushOpenPayload, allowDefer bool) (Agent
 	// pane_id): never guess across multiple hosts that could have sent the
 	// alert. When exactly one saved owner machine holds a push registration,
 	// that machine is unambiguous even if other unregistered machines are saved.
-	if d.mobilePush.removedMaySend() {
-		return AgentTarget{}, false
-	}
 	registered := d.registeredSavedOwnerMachines()
+	if len(d.mobilePush.registeredOwners()) > len(registered) {
+		return AgentTarget{}, false // a removed machine may have sent it
+	}
 	if len(registered) == 1 && (d.savedOwnerMachineCount() == 1 || d.mobilePush.allRegistrationsKnown()) {
 		sole := registered[0]
 		soleID := machineID(sole)
@@ -1225,10 +1236,14 @@ var PushStillRegisteredEvent = mygo.NewEvent[PushStillRegistered]("push:still-re
 
 func (d *Desk) reportPushStillRegistered(targetID, label string, reason error) {
 	log.Printf("mobile push: turning off alerts of removed %s: %v", targetID, reason)
-	if !d.mobilePush.wasRegistered(targetID) {
+	if !d.mobilePush.mayBeRegistered(targetID) {
 		return // it never sent alerts here, as a herdr without them, or no longer does
 	}
-	d.mobilePush.forgetStillRegistered(targetID)
+	if strings.HasPrefix(targetID, "guest:") {
+		d.mobilePush.clearRegistered(targetID) // a share's alerts name the share
+	} else {
+		d.mobilePush.markRegistered(targetID)
+	}
 	d.publishPushStillRegistered(PushStillRegistered{Label: label})
 }
 
@@ -1261,7 +1276,7 @@ func (d *Desk) unregisterOfflineGuestShare(grantID, label string, dial func(ctx 
 // Password-only machines cannot be dialed unattended and surface a visible
 // notice so the user knows alerts could not be turned off automatically.
 func (d *Desk) unregisterOfflineOwnerMachine(machineID string, m Machine) {
-	if !d.mobilePush.wasRegistered(machineID) {
+	if !d.mobilePush.mayBeRegistered(machineID) {
 		return
 	}
 	hasToken := d.mobilePush.persistedDeviceToken() != ""
