@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
 )
@@ -151,5 +152,68 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	}
 	if _, ok := d.lookupPage(p4.Token); ok {
 		t.Fatal("CloseAgentView did not clear registered page token for view")
+	}
+}
+
+func TestP2SiteOpenPublicRegistersNavHandler(t *testing.T) {
+	origSess := newPublicSiteSession
+	origWin := newPublicSiteWindow
+	origReg := registerPublicSiteNav
+	defer func() {
+		newPublicSiteSession = origSess
+		newPublicSiteWindow = origWin
+		registerPublicSiteNav = origReg
+	}()
+
+	var capturedOpts mygo.WindowOptions
+	var registeredNav func(*mygo.NavigateEvent)
+	stubWin := &mygo.Window{}
+	newPublicSiteSession = func() *mygo.Session { return nil }
+	newPublicSiteWindow = func(opts mygo.WindowOptions) *mygo.Window {
+		capturedOpts = opts
+		return stubWin
+	}
+	registerPublicSiteNav = func(win *mygo.Window, fn func(*mygo.NavigateEvent)) {
+		if win != stubWin {
+			t.Fatal("unexpected window passed to registerPublicSiteNav")
+		}
+		registeredNav = fn
+	}
+
+	d := &Desk{}
+	if err := d.SiteOpenPublic("http://example.org"); err != nil {
+		t.Fatalf("SiteOpenPublic: %v", err)
+	}
+	if !capturedOpts.Page.Untrusted {
+		t.Fatal("clean public window must remain Untrusted")
+	}
+	if registeredNav == nil {
+		t.Fatal("SiteOpenPublic did not register OnWillNavigate handler")
+	}
+
+	// Cross-origin redirects (http->https, apex->www) and links to other origins are allowed.
+	for _, allowed := range []string{
+		"https://www.example.org/",
+		"https://other-site.example/docs?q=1",
+		"http://example.net/path",
+	} {
+		ev := &mygo.NavigateEvent{URL: allowed}
+		registeredNav(ev)
+		if !publicSiteNavAllowed(allowed) {
+			t.Fatalf("expected %q to be allowed in clean window", allowed)
+		}
+	}
+
+	// Non-http(s) schemes are blocked.
+	for _, blocked := range []string{
+		"file:///etc/passwd",
+		"mygo://localhost/",
+		"herdrup-page://abc/index.html",
+		"javascript:alert(1)",
+		"data:text/html,<h1>x</h1>",
+	} {
+		if publicSiteNavAllowed(blocked) {
+			t.Fatalf("expected %q to be blocked in clean window", blocked)
+		}
 	}
 }

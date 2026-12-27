@@ -177,6 +177,14 @@ func (d *Desk) closeSitesAndPagesForPane(viewToken, paneID string) {
 	}
 }
 
+var (
+	newPublicSiteSession  = mygo.NewEphemeralSession
+	newPublicSiteWindow   = mygo.NewWindow
+	registerPublicSiteNav = func(win *mygo.Window, fn func(*mygo.NavigateEvent)) {
+		win.Page().OnWillNavigate(fn)
+	}
+)
+
 // SiteOpenPublic opens a public http(s) website in its own clean untrusted
 // ephemeral window on desktop (SPEC-step3-4 §8.5). Android returns an explicit
 // fallback error so the UI offers the system browser.
@@ -188,8 +196,8 @@ func (d *Desk) SiteOpenPublic(rawURL string) error {
 	if runtime.GOOS == "android" {
 		return errors.New("open public sites in your browser on Android")
 	}
-	session := mygo.NewEphemeralSession()
-	win := mygo.NewWindow(mygo.WindowOptions{
+	session := newPublicSiteSession()
+	win := newPublicSiteWindow(mygo.WindowOptions{
 		Title:  u.Host,
 		URL:    u.String(),
 		Width:  1080,
@@ -202,7 +210,26 @@ func (d *Desk) SiteOpenPublic(rawURL string) error {
 	if win == nil {
 		return errors.New("could not open clean browser window")
 	}
+	// Untrusted MyGo windows without an OnWillNavigate handler restrict
+	// main-frame navigation to the initial origin, breaking redirects (e.g.
+	// http->https or apex->www) and links to other origins. Allow http/https
+	// navigations while blocking non-web schemes (file:, mygo:, javascript:, etc.).
+	registerPublicSiteNav(win, handlePublicSiteNavigation)
 	return nil
+}
+
+func publicSiteNavAllowed(rawURL string) bool {
+	_, err := validatePublicSiteURL(rawURL)
+	return err == nil
+}
+
+func handlePublicSiteNavigation(e *mygo.NavigateEvent) {
+	if e == nil {
+		return
+	}
+	if !publicSiteNavAllowed(e.URL) {
+		e.PreventDefault()
+	}
 }
 
 // SiteCaptureCrop captures a native screenshot of the window via CapturePage()
