@@ -90,6 +90,33 @@ function kindIcon(kind: ChatFileKind): string {
  }
 }
 
+function viewerControlIcon(ctrl: ViewerControl): string | null {
+ switch (ctrl.icon) {
+  case "chevron.left": return "back";
+  case "chevron.right": return "next";
+  case "minus": return "zoom-out";
+  case "plus": return "reuse";
+  case "minus.magnifyingglass": return "collapse";
+  case "plus.magnifyingglass": return "expand-panel";
+  case "magnifyingglass": return "zoom";
+  case "arrow.down.circle": return "save";
+  case "square.and.arrow.up": return "share";
+  case "text.alignleft": return "notes";
+  case "chevron.left.forwardslash.chevron.right": return "source";
+  case "desktopcomputer": return "desktop";
+  case "iphone": return "phone";
+  case "arrow.clockwise": return "reload";
+  case "stop.circle": return "stop";
+  case "play.fill": return "play";
+  case "pause.fill": return "pause";
+  case "speaker.slash.fill": return "mute";
+  case "speaker.wave.2.fill": return "media";
+  default:
+   if (ctrl.icon && /^[a-z0-9-]+$/.test(ctrl.icon)) return ctrl.icon;
+   return null;
+ }
+}
+
 function actionBtn(label: string, click: () => void, icon?: string, compact = false) {
  const b = part("button", "tool-action glass glass-control glass-pill");
  b.type = "button";
@@ -898,19 +925,25 @@ export class ChatTools {
  }
 
  private renderViewerControl(ctrl: ViewerControl): HTMLElement {
-  const b = part("button", "panel-float-btn");
+  const icon = viewerControlIcon(ctrl);
+  if (!icon && ctrl.value) {
+   const readout = part("span", "panel-float-value", ctrl.value);
+   readout.dataset.controlId = ctrl.id;
+   readout.setAttribute("aria-label", ctrl.label || ctrl.value);
+   return readout;
+  }
+  const b = part("button", icon ? "panel-float-btn panel-float-icon" : "panel-float-btn");
   b.type = "button";
   b.dataset.controlId = ctrl.id;
   if (ctrl.disabled) b.disabled = true;
-  if (ctrl.icon) b.append(part("span", `tool-icon ti-${ctrl.icon}`));
-  if (ctrl.value) {
-   b.append(part("span", "panel-float-value", ctrl.value));
-   b.setAttribute("aria-label", `${ctrl.label}: ${ctrl.value}`);
-  } else if (ctrl.label && !ctrl.icon) {
-   b.append(part("span", "panel-float-label", ctrl.label));
+  if (icon) {
+   b.append(part("span", `tool-icon ti-${icon}`));
+   if (ctrl.label) {
+    b.title = ctrl.label;
+    b.setAttribute("aria-label", ctrl.label);
+   }
   } else if (ctrl.label) {
-   b.title = ctrl.label;
-   b.setAttribute("aria-label", ctrl.label);
+   b.append(part("span", "panel-float-label", ctrl.label));
   }
   b.onclick = () => ctrl.run();
   return b;

@@ -97,6 +97,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
   const notify = () => { for (const cb of listeners) cb(); };
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let loadedBytes: Uint8Array | undefined;
   let blobUrl: string | null = null;
   let zoomHandle: { zoomed(): boolean; toggle(): boolean; reset(): void } | null = null;
@@ -112,6 +113,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
   let sourcePre: HTMLElement | null = null;
 
   const controls = (): ViewerControl[] => {
+    if (broken) return [];
     const list: ViewerControl[] = [];
     if (zoomHandle && !showingSource) {
       list.push({
@@ -163,6 +165,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
           : {};
         const cleaned = sanitizeSVG(rawSvgText, vars);
         if (!cleaned) {
+          broken = true;
           renderBrokenState(root, "This SVG could not be drawn safely. You can still save it.", onSave, onShare);
           notify();
           return;
@@ -179,6 +182,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
 
       img.onerror = () => {
         if (!disposed) {
+          broken = true;
           renderBrokenState(root, "This image could not be opened. You can still save it.", onSave, onShare);
           notify();
         }
@@ -190,6 +194,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderBrokenState(root, "This image could not be opened. You can still save it.", onSave, onShare);
       notify();
     }
@@ -228,6 +233,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
   const notify = () => { for (const cb of listeners) cb(); };
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let loadedBytes: Uint8Array | undefined;
   let sheets: ParsedSheet[] = [];
   let activeIndex = 0;
@@ -258,6 +264,20 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
       1,
     );
 
+    const numericCols: boolean[] = Array.from({ length: colCount }, () => false);
+    const sampleLimit = Math.min(dataRows.length, 50);
+    for (let c = 0; c < colCount; c++) {
+      let nonEmpty = 0;
+      let numCount = 0;
+      for (let r = 0; r < sampleLimit; r++) {
+        const val = (dataRows[r]?.[c] ?? "").trim();
+        if (!val) continue;
+        nonEmpty++;
+        if (NUMERIC_CELL_RE.test(val)) numCount++;
+      }
+      if (nonEmpty > 0 && numCount / nonEmpty >= 0.7) numericCols[c] = true;
+    }
+
     const table = el("table", "cf-sheet-table");
     const thead = document.createElement("thead");
     const headTr = document.createElement("tr");
@@ -266,6 +286,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
     for (let c = 0; c < colCount; c++) {
       const th = document.createElement("th");
       th.textContent = headerRow[c]?.trim() || colLetter(c);
+      if (numericCols[c]) th.className = "cf-sheet-num";
       headTr.append(th);
     }
     thead.append(headTr);
@@ -381,6 +402,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderBrokenState(root, "This table could not be opened. You can still save it.", onSave, onShare);
       notify();
     }
@@ -388,7 +410,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
 
   return {
     element: root,
-    controls: () => baseSaveShareControls(onSave, onShare),
+    controls: () => (broken ? [] : baseSaveShareControls(onSave, onShare)),
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() {
       disposed = true;
@@ -408,6 +430,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
   const notify = () => { for (const cb of listeners) cb(); };
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let loadedBytes: Uint8Array | undefined;
   let blobUrl: string | null = null;
   let mediaEl: HTMLMediaElement | null = null;
@@ -418,6 +441,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
   renderMessageState(root, "", isVideo ? "Loading video…" : "Loading audio…");
 
   const controls = (): ViewerControl[] => {
+    if (broken) return [];
     const list: ViewerControl[] = [];
     if (mediaEl) {
       list.push(
@@ -466,6 +490,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
       media.addEventListener("volumechange", notify);
       media.addEventListener("error", () => {
         if (!disposed) {
+          broken = true;
           renderBrokenState(root, `This ${isVideo ? "video" : "audio"} file could not be played. You can still save it.`, onSave, onShare);
           notify();
         }
@@ -559,6 +584,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderBrokenState(root, `This ${isVideo ? "video" : "audio"} file could not be opened. You can still save it.`, onSave, onShare);
       notify();
     }
@@ -602,6 +628,7 @@ function createDocxViewer(file: ChatFile): ChatFileViewer {
   const notify = () => { for (const cb of listeners) cb(); };
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let loadedBytes: Uint8Array | undefined;
   let fontSize = 14;
   let pageEl: HTMLElement | null = null;
@@ -611,7 +638,7 @@ function createDocxViewer(file: ChatFile): ChatFileViewer {
 
   renderMessageState(root, "", "Opening document…");
 
-  const controls = (): ViewerControl[] => [
+  const controls = (): ViewerControl[] => (broken ? [] : [
     {
       id: "zoom-out", label: "Smaller text", icon: "minus", disabled: fontSize <= 11,
       run: () => { if (fontSize > 11 && pageEl) { fontSize -= 2; pageEl.style.fontSize = `${fontSize}px`; notify(); } },
@@ -621,7 +648,7 @@ function createDocxViewer(file: ChatFile): ChatFileViewer {
       run: () => { if (fontSize < 22 && pageEl) { fontSize += 2; pageEl.style.fontSize = `${fontSize}px`; notify(); } },
     },
     ...baseSaveShareControls(onSave, onShare),
-  ];
+  ]);
 
   void (async () => {
     try {
@@ -683,6 +710,7 @@ function createDocxViewer(file: ChatFile): ChatFileViewer {
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderBrokenState(root, "This Word document could not be opened. You can still save it.", onSave, onShare);
       notify();
     }
@@ -709,6 +737,7 @@ function createSlidesViewer(file: ChatFile): ChatFileViewer {
   const notify = () => { for (const cb of listeners) cb(); };
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let loadedBytes: Uint8Array | undefined;
   let slides: Awaited<ReturnType<typeof parsePptx>>["slides"] = [];
   let currentIndex = 0;
@@ -758,6 +787,7 @@ function createSlidesViewer(file: ChatFile): ChatFileViewer {
   };
 
   const controls = (): ViewerControl[] => {
+    if (broken) return [];
     const list: ViewerControl[] = [];
     if (slides.length > 0) {
       const cur = slides[currentIndex];
@@ -799,6 +829,7 @@ function createSlidesViewer(file: ChatFile): ChatFileViewer {
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderBrokenState(root, "These slides could not be opened. You can still save them.", onSave, onShare);
       notify();
     }
@@ -834,6 +865,7 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
   const notify = () => { for (const cb of listeners) cb(); };
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let loadedBytes: Uint8Array | undefined;
   const preview = new ChatFilePreview();
 
@@ -857,6 +889,7 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderBrokenState(root, "This file could not be opened. You can still save it.", onSave, onShare);
       notify();
     }
@@ -864,7 +897,7 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
 
   return {
     element: root,
-    controls: () => baseSaveShareControls(onSave, onShare),
+    controls: () => (broken ? [] : baseSaveShareControls(onSave, onShare)),
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() {
       disposed = true;
@@ -884,6 +917,7 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
   const notify = () => { for (const cb of listeners) cb(); };
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let loadedBytes: Uint8Array | undefined;
 
   const onSave = () => { void saveChatFile(file, loadedBytes).catch(() => {}); };
@@ -899,7 +933,7 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
     );
     return {
       element: root,
-      controls: () => baseSaveShareControls(onSave, onShare),
+      controls: () => [],
       onControlsChanged(cb) { listeners.add(cb); },
       dispose() { listeners.clear(); root.replaceChildren(); },
     };
@@ -916,6 +950,7 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
       const list = el("div", "cf-archive-list");
       const filesOnly = zip.entries.filter(e => !e.isDir);
       if (filesOnly.length === 0) {
+        broken = true;
         renderMessageState(root, file.title || "Archive", "This archive is empty.", onSave, onShare);
       } else {
         for (const entry of filesOnly) {
@@ -928,6 +963,7 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderBrokenState(root, "This archive could not be opened. You can still save it.", onSave, onShare);
       notify();
     }
@@ -935,7 +971,7 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
 
   return {
     element: root,
-    controls: () => baseSaveShareControls(onSave, onShare),
+    controls: () => (broken ? [] : baseSaveShareControls(onSave, onShare)),
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() {
       disposed = true;
@@ -960,7 +996,7 @@ function createFallbackViewer(file: ChatFile): ChatFileViewer {
 
   return {
     element: root,
-    controls: () => baseSaveShareControls(onSave, onShare),
+    controls: () => [],
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() { listeners.clear(); root.replaceChildren(); },
   };
@@ -1012,19 +1048,19 @@ export function openViewer(file: ChatFile): ChatFileViewer {
   }
 }
 
-function shortKindBadge(kind: ChatFileKind, path: string): string {
-  const ext = path.includes(".") ? path.slice(path.lastIndexOf(".") + 1).toUpperCase() : "";
-  if (ext && ext.length <= 5) return ext;
+function shortKindBadge(kind: ChatFileKind, _path: string): string {
   switch (kind) {
+    case "image": return "Image";
     case "pdf": return "PDF";
-    case "sheet": return "CSV";
-    case "document": return "DOC";
-    case "slides": return "PPT";
-    case "audio": return "AUDIO";
-    case "video": return "VIDEO";
-    case "page": return "HTML";
-    case "archive": return "ZIP";
-    default: return "FILE";
+    case "sheet": return "Table";
+    case "document": return "Document";
+    case "slides": return "Slides";
+    case "audio": return "Audio";
+    case "video": return "Video";
+    case "page": return "Web page";
+    case "text": return "Text";
+    case "archive": return "Archive";
+    default: return "File";
   }
 }
 

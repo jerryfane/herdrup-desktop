@@ -309,7 +309,10 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     const other = chatFileFromPath("model.bin", { size: 4200 });
     const v1 = openViewer(other);
     expect(textOf(v1.element)).toContain("can't be viewed here");
-    expect(v1.controls().map(c => c.id)).toEqual(["save", "share"]);
+    expect(textOf(v1.element)).toContain("Save");
+    expect(textOf(v1.element)).toContain("Share");
+    // Save and Share live in the page for unsupported files, not duplicated in the floating bar.
+    expect(v1.controls()).toEqual([]);
     v1.dispose();
 
     const missing = chatFileFromPath("gone.pdf", { exists: false });
@@ -322,5 +325,14 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     const strip = renderChatFileCards([other, other], () => {});
     expect(strip!.childNodes.length).toBe(1);
     expect(typeof sanitizeSVG).toBe("function");
+  });
+
+  test("page kind routes to the sandboxed interactive page viewer", () => {
+    const page = chatFileFromPath("/shop/calculator.html", { title: "Price calculator" });
+    expect(page.kind).toBe("page");
+    const viewer = openViewer(page);
+    expect(viewer.element.className).toContain("ipv-root");
+    expect(viewer.controls().map(c => c.id)).toEqual(["width", "reload", "stop"]);
+    viewer.dispose();
   });
 });

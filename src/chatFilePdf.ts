@@ -98,6 +98,7 @@ export function createPdfViewer(
 
   const abort = new AbortController();
   let disposed = false;
+  let broken = false;
   let pdfDoc: PdfDoc | null = null;
   let pdfTask: PdfTask | null = null;
   let loadedBytes: Uint8Array | undefined;
@@ -275,6 +276,7 @@ export function createPdfViewer(
   searchNextBtn.addEventListener("click", () => jumpMatch(1));
 
   const controls = (): ViewerControl[] => {
+    if (broken) return [];
     const list: ViewerControl[] = [];
     if (totalPages > 0) {
       list.push(
@@ -368,6 +370,7 @@ export function createPdfViewer(
       notify();
     } catch {
       if (disposed) return;
+      broken = true;
       renderError(root, "This PDF could not be opened. You can still save it.", onSave, onShare);
       notify();
     }

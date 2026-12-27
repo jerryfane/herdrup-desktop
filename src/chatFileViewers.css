@@ -450,7 +450,48 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  padding-bottom: 64px;
   background: var(--color-ground-machine);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-hairline) transparent;
+}
+
+.cf-sheet-wrap::-webkit-scrollbar,
+.cf-pdf-scroller::-webkit-scrollbar,
+.cf-doc-scroller::-webkit-scrollbar,
+.cf-slides-scroller::-webkit-scrollbar,
+.cf-archive-list::-webkit-scrollbar,
+.cf-image-stage::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.cf-sheet-wrap::-webkit-scrollbar-track,
+.cf-pdf-scroller::-webkit-scrollbar-track,
+.cf-doc-scroller::-webkit-scrollbar-track,
+.cf-slides-scroller::-webkit-scrollbar-track,
+.cf-archive-list::-webkit-scrollbar-track,
+.cf-image-stage::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cf-sheet-wrap::-webkit-scrollbar-thumb,
+.cf-pdf-scroller::-webkit-scrollbar-thumb,
+.cf-doc-scroller::-webkit-scrollbar-thumb,
+.cf-slides-scroller::-webkit-scrollbar-thumb,
+.cf-archive-list::-webkit-scrollbar-thumb,
+.cf-image-stage::-webkit-scrollbar-thumb {
+  background: var(--color-hairline);
+  border-radius: 999px;
+}
+
+.cf-pdf-scroller,
+.cf-doc-scroller,
+.cf-slides-scroller,
+.cf-archive-list,
+.cf-image-stage {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-hairline) transparent;
 }
 
 .cf-sheet-table {
@@ -503,6 +544,10 @@
 .cf-sheet-table thead .cf-sheet-rownum {
   z-index: 3;
   background: var(--color-surface);
+}
+
+.cf-sheet-table thead th.cf-sheet-num {
+  text-align: right;
 }
 
 .cf-sheet-num {
@@ -567,6 +612,11 @@
 
 .cf-audio-el {
   width: 100%;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] .cf-audio-el {
+  color-scheme: light;
 }
 
 .cf-video-el {

@@ -220,6 +220,50 @@ test("ChatTools start page fills from loaded reply messages, opens ChatFile via 
  tools.dispose();
 });
 
+test("ChatTools falls back to loaded messages without agent_files capability and refreshes on event when capable", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = doc.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ doc.body.append(root);
+ const termEl = doc.createElement("div");
+ let capable = false;
+ let serverList = [
+  { id: "s1", title: "Server report", path: "/shop/server.pdf", kind: "pdf" as const, mime: "application/pdf", namedAt: Date.now(), exists: true, paneId: "w1:p1", hostId: "m1" },
+ ];
+ const tools = new ChatTools({
+  changed: () => {},
+  read: async () => ({ name: "a.txt", mime: "text/plain", size: 1, dataBase64: "YQ==" }),
+  listFiles: async () => (capable ? serverList : null),
+  jump: () => {},
+  latest: () => {},
+  reuse: () => {},
+  earlier: async () => false,
+  terminalView: { element: termEl, setVisible: () => {}, refresh: () => {}, dispose: () => {} } as never,
+ }, { token: "t1", paneID: "w1:p1" } as never, root as unknown as HTMLElement);
+ root.append(tools.element as unknown as FakeElement);
+
+ tools.update([
+  { kind: "reply", id: "r1", ts_ms: Date.now() - 500, text: "Saved /shop/local.csv for you." },
+ ], false);
+
+ // Without agent_files capability, falls back to loaded messages and notes it is not complete.
+ tools.toggle();
+ await Promise.resolve();
+ await Promise.resolve();
+ expect(findAll(tools.element, ".panel-file-title").map(n => n.textContent)).toEqual(["local"]);
+ expect(findAll(tools.element, ".panel-files-note")[0]?.textContent).toContain("loaded messages");
+
+ // When server advertises agent_files and emits agent.files_changed, refreshAgentFiles switches to server list.
+ capable = true;
+ tools.refreshAgentFiles();
+ await Promise.resolve();
+ await Promise.resolve();
+ expect(findAll(tools.element, ".panel-file-title").map(n => n.textContent)).toEqual(["Server report"]);
+ expect(findAll(tools.element, ".panel-files-note").length).toBe(0);
+
+ tools.dispose();
+});
+
 test("ChatToolPrompts groups prompts by Today/Yesterday and supports jump + reuse", async () => {
  const { ChatToolPrompts } = await import("../src/chatToolPrompts");
  const jumped: string[] = [];
