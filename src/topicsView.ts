@@ -9,7 +9,7 @@ import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
-import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
+import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
@@ -74,7 +74,7 @@ export interface TopicsHost {
  topicSessions: readonly TopicSession[];
  /** The chat's renderer for one transcript row; a question in it is not answered here (#745
   *  ChatModel.answersQuestions: a topic's question is the Inbox's, in the terminal). */
- renderRow(row: ChatRow, unfolded: Set<string>, live: boolean, topicID?: string): HTMLElement;
+ renderRow(row: ChatRow, unfolded: Set<string>, live: boolean, topicID?: string, working?: TranscriptWorking | null): HTMLElement;
  /** The chat's to-do card, subagents card and Gitmoot review card (interaction.ts), drawn into a
   *  topic's transcript as into the Inbox's; a topic's subagents don't open, its reviews do (herdr
   *  pages a review within the topic it was requested from). */
@@ -1471,11 +1471,12 @@ class TopicChat {
   const showDetails = chatShowDetails();
   const rows = groupTranscript(this.entries, page?.working);
   const nodes = rows.map(row => {
-   const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && working;
-   const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive, showDetails] : rowShown(row, now));
+   const rowLive = row.kind === "work" && row.live && working;
+   const rowWorking = rowLive && !showDetails ? (page?.working ?? null) : null;
+   const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null] : rowShown(row, now));
    const old = kept.get(row.id);
    if (old?.dataset.signature === signature) return old;
-   const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id);
+   const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id, rowWorking);
    node.dataset.id = row.id; node.dataset.signature = signature;
    if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
    node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });

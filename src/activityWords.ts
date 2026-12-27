@@ -1,5 +1,5 @@
 import table from "./activityWords.json";
-import { liveWorkSteps, type ChatRow } from "./interactionModel";
+import { liveWorkSteps, type ChatRow, type TranscriptWorking, type WorkRow } from "./interactionModel";
 
 export interface ActivityStepLike {
   tool?: string | null;
@@ -58,11 +58,53 @@ function capitalize(text: string): string {
   return text ? text[0]!.toUpperCase() + text.slice(1) : text;
 }
 
+function formatFailedCount(failedCount: number): string {
+  return failedCount === 1
+    ? table.failedOne
+    : table.failedMany.replace("{n}", String(failedCount));
+}
+
+function normalizeForCommandMatch(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function isCommandBoundary(ch: string | undefined): boolean {
+  return ch === undefined || /[\s/\-=:;]/.test(ch);
+}
+
+/** Reject an intent that equals or starts the step's own command/detail (or the reverse). */
+function matchesStepDetail(intent: string, detail?: string | null): boolean {
+  const normDetail = normalizeForCommandMatch(detail ?? "");
+  if (!normDetail) return false;
+  const rawIntent = normalizeForCommandMatch(intent);
+  if (!rawIntent) return false;
+  const trimmed = rawIntent.endsWith("...")
+    ? rawIntent.slice(0, -3).trimEnd()
+    : rawIntent.endsWith("…")
+      ? rawIntent.slice(0, -1).trimEnd()
+      : rawIntent;
+  const hadEllipsis = trimmed.length !== rawIntent.length;
+  if (!trimmed) return false;
+  if (trimmed === normDetail) return true;
+  if (normDetail.startsWith(trimmed) && (hadEllipsis || isCommandBoundary(normDetail[trimmed.length]))) {
+    return true;
+  }
+  if (trimmed.startsWith(normDetail) && isCommandBoundary(trimmed[normDetail.length])) {
+    return true;
+  }
+  return false;
+}
+
 /** Returns the agent's own plain-language intent sentence when it is safe to show, or null if
  *  absent or if it looks like a raw command, file path, URL, or tool name. */
-export function plainLiveIntent(intent?: string | null, rawTool?: string | null): string | null {
+export function plainLiveIntent(
+  intent?: string | null,
+  rawTool?: string | null,
+  detail?: string | null,
+): string | null {
   const text = (intent ?? "").trim();
   if (!text || /[\r\n]/.test(text)) return null;
+  if (matchesStepDetail(text, detail)) return null;
   const lower = text.toLowerCase();
   const normalizedTool = (rawTool ?? "").trim().toLowerCase();
   if (normalizedTool && lower === normalizedTool) return null;
@@ -123,9 +165,7 @@ export function summarizeWorkSteps(
     : phrases;
   let text = capitalize(capped.join(", "));
   if (failedCount > 0) {
-    const failedText = failedCount === 1
-      ? table.failedOne
-      : table.failedMany.replace("{n}", String(failedCount));
+    const failedText = formatFailedCount(failedCount);
     text = text ? `${text} · ${failedText}` : capitalize(failedText);
   }
   return { text, failedCount };
@@ -137,14 +177,33 @@ export function liveStepLabel(
   tool?: string | null,
   hasThoughts = false,
   intent?: string | null,
+  detail?: string | null,
 ): string {
-  const sentence = plainLiveIntent(intent, tool);
+  const sentence = plainLiveIntent(intent, tool, detail);
   if (sentence) return sentence;
   const normalized = (tool ?? "").trim();
   if (!normalized) {
     return hasThoughts ? table.thinkingLiveLabel : table.workingLiveLabel;
   }
   return classifyTool(normalized).live;
+}
+
+/** Plain-word label for a live work group: uses the active running step (or the page's working
+ *  snapshot when no step is marked running) and keeps failed step counts visible while live. */
+export function liveWorkLabel(
+  work: WorkRow,
+  working?: TranscriptWorking | null,
+  failedCount?: number,
+): string {
+  const running = liveWorkSteps(work, true);
+  const activeStep = running.at(-1);
+  const hasThoughtsOnly = work.steps.length === 0 && work.thoughts.length > 0;
+  const base = activeStep
+    ? liveStepLabel(activeStep.tool, false, activeStep.intent, activeStep.detail)
+    : liveStepLabel(working?.tool, hasThoughtsOnly, working?.intent);
+  const failed = failedCount ?? work.steps.reduce((n, step) => n + (isStepFailed(step) ? 1 : 0), 0);
+  if (failed <= 0) return base;
+  return `${base} · ${formatFailedCount(failed)}`;
 }
 
 /** Whether the working footer at the tail of a chat would duplicate the final live work row.
