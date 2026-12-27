@@ -308,7 +308,7 @@ func (d *Desk) CreateTerminal(ctx context.Context, token, cwd string) (TerminalC
 		return TerminalCreationResult{Phase: "uncertain", Message: "The new-terminal result is unknown. Inspect the original machine before creating another: " + err.Error()}, nil
 	}
 	label := nextFreeTerminalLabel(existing)
-	if renameErr := v.client.PaneRename(ctx, pane.PaneID, label); renameErr != nil {
+	if renameErr := v.labelPane(ctx, pane.PaneID, label); renameErr != nil {
 		log.Printf("create terminal: rename pane %s to %q: %v", pane.PaneID, label, renameErr)
 	} else {
 		pane.Label = &label

@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 )
@@ -88,6 +90,49 @@ func TestANamedAgentStartsUnderItsNameAndLabelsItsPane(t *testing.T) {
 	}
 	if labels := creationState(t, fixture)["labels"].(map[string]string); labels[result.PaneID] != "Board Pack" {
 		t.Fatalf("pane label: %+v", labels)
+	}
+}
+
+// #1389: the label is the pane's only; refused or unanswered, the agent runs and the dialog hears it.
+func TestANamedAgentWhoseLabelFailsStartsAndSaysSo(t *testing.T) {
+	previousWait := paneLabelWait
+	paneLabelWait = 200 * time.Millisecond
+	t.Cleanup(func() { paneLabelWait = previousWait })
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%v", held), func(t *testing.T) {
+			fixture := fakeherdr.NewCreation(nil)
+			release := make(chan struct{})
+			d, _ := federatedDesk(t, func(server *fakeherdr.Server) {
+				previous := server.Handle
+				server.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
+					if method == "pane.rename" {
+						if held {
+							<-release
+						}
+						return nil, &fakeherdr.APIError{Code: "invalid_label", Message: "label refused"}
+					}
+					if value, err, handled := fixture.Handle(method, raw); handled {
+						return value, err
+					}
+					return previous(method, raw)
+				}
+			})
+			t.Cleanup(func() { close(release) })
+			board := d.Board()
+			if err := d.OpenCreation(board.MachineID, board.Session, "create"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { d.CloseCreation("create") })
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			result, err := d.CreateAgent(ctx, "create", "/home/ci/My Project", "omp", "", "Board Pack")
+			if err != nil || result.Phase != "started" || result.PaneID == "" || result.Message != "Agent started, but its label could not be set" {
+				t.Fatalf("creation: %+v %v", result, err)
+			}
+			if ctx.Err() != nil {
+				t.Fatal("the start waited for the label past its own limit")
+			}
+		})
 	}
 }
 

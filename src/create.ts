@@ -9,6 +9,7 @@ import {
 import { errorText } from "./errors";
 import { roveKey, tokenPx } from "./menu";
 import { motionMode, motionSeconds, SPEC } from "./motion";
+import { showToast } from "./notices";
 import { dialogShell } from "./overlay";
 import { setBusy, spinner } from "./spinner";
 
@@ -452,6 +453,7 @@ export async function showNewAgent(scope: Scope) {
       rememberStart(storage, scope.machineID, kind, account);
       await selectInteraction({ machineID: scope.machineID, session: session(scope.session), paneID: result.paneID }, draft);
       if (!disposed) { document.getElementById("select")!.hidden = true; modal.close(); }
+      if (result.message) showToast({ title: result.message, tone: "waiting" });
     } catch (reason) { if (!disposed) problem = errorText(reason); }
     finally { if (!disposed) { busy = false; update(); } }
   }

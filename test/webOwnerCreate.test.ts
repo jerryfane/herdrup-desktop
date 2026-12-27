@@ -700,6 +700,27 @@ test("a named new agent starts under that name, normalized, and labels its pane 
  } finally { desk.disconnectOwner(); h.relay.stop(); }
 });
 
+// #1389: the label is the pane's only; refused or unanswered, what runs in the pane is up.
+test("a label the host refuses or never answers ends neither start, and a named agent's says so", async () => {
+ const limit = AbortSignal.timeout;
+ AbortSignal.timeout = ms => limit.call(AbortSignal, ms === 5_000 ? 50 : ms);
+ try {
+  for (const label of [() => fail("invalid_label"), () => new Promise<Answer>(() => {})]) {
+   const h = host({
+    answers: req => req.method === "pane.split" ? split("p8") : req.method === "agent.start" ? started("p8", "board-pack") : req.method === "pane.rename" ? label() : undefined,
+   });
+   const desk = await connected(h.relay);
+   try {
+    await createDesk.openCreation(`owner:${h.relay.hostID}`, "", "c1");
+    expect(await createDesk.createAgent("c1", "", "omp", "", "Board Pack")).toEqual({ phase: "started", paneID: "p8", name: "board-pack", message: "Agent started, but its label could not be set" });
+    await createDesk.closeCreation("c1");
+    await createDesk.openCreation(`owner:${h.relay.hostID}`, "", "c2");
+    expect(await createDesk.createTerminal("c2")).toMatchObject({ phase: "started", terminal: { paneID: "p8", label: "Terminal" }, message: "" });
+   } finally { desk.disconnectOwner(); h.relay.stop(); }
+  }
+ } finally { AbortSignal.timeout = limit; }
+}, 10_000);
+
 test("a started agent the roster hasn't caught up with opens and runs, after its sheet closed too, until a list first has it", async () => {
  let listed = false;
  const h = host({
