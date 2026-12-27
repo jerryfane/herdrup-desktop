@@ -457,6 +457,45 @@ func TestGuestGramComesBackWhenSharingIsTurnedBackOn(t *testing.T) {
 	waitFor(t, "market's Gram offered again", shared(true))
 }
 
+// #694: a shared agent revoked while its Gram is watched, shown or hidden, is
+// no longer offered: its rows and its place as recipient go, and its grant
+// says why.
+func TestGuestGramWithdrawsARevokedShare(t *testing.T) {
+	for _, visible := range []bool{true, false} {
+		t.Run(fmt.Sprintf("visible=%v", visible), func(t *testing.T) {
+			d, fx, _ := guestGramFixtureOf(t, "market|Jerry|Mac Studio|gram;ledger|Alex|lab-box|gram")
+			d.GuestGramSetVisible(true)
+			ledger := func() GuestGramState {
+				g, _ := grantState(d.GuestGramState(), "ledger")
+				return g
+			}
+			waitFor(t, "ledger's Gram", func() bool { return ledger().Gram.Phase == "loaded" })
+			if err := d.GuestGramSetRecipient(ledger().Grant.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, g := range fx.Grants {
+				if g.Agent == "ledger" {
+					g.Relay.Revoke()
+				}
+			}
+			// Wake the watcher (Gram shown, hidden) rather than wait out its poll.
+			d.GuestGramSetVisible(false)
+			d.GuestGramSetVisible(visible)
+			waitFor(t, "ledger's Gram withdrawn with the reason", func() bool {
+				g := ledger()
+				return !g.Grant.Gram && g.Grant.Error == guest.ErrRevoked.Error()
+			})
+			s := d.GuestGramState()
+			if s.Recipient != "" || len(ledger().Gram.Messages) != 0 {
+				t.Fatalf("recipient %q, %d messages of the revoked share", s.Recipient, len(ledger().Gram.Messages))
+			}
+			if market, _ := grantState(s, "market"); !market.Grant.Gram {
+				t.Fatal("market lost its Gram")
+			}
+		})
+	}
+}
+
 // #233 review: when the recipient's owner stops sharing Gram, its attached
 // files (uploaded to a host that now refuses Gram) are dropped and it stops
 // being the recipient, so the guest can write to another agent.

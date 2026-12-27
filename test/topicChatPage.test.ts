@@ -5749,5 +5749,19 @@ test("background prompt-send verification keeps neutral state until settled, sur
   emit("prompt-send:settled", { token, verifyID: "pv-7", delivery: "submitted" });
   await settle();
   expect(status().text()).toBe("newer prompt refused");
+
+  // 8. Neither may a late unconfirmed or needs-Enter outcome of an earlier send (#1389).
+  for (const [verifyID, needsEnter] of [["pv-8", false], ["pv-9", true]] as const) {
+   answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID });
+   send(`first prompt ${verifyID}`);
+   await settle();
+   answers["Desk.ChatPrompt"] = () => Promise.reject(new Error("second prompt refused"));
+   send(`second prompt ${verifyID}`);
+   await settle();
+   expect(status().text()).toBe("second prompt refused");
+   emit("prompt-send:settled", { token, verifyID, delivery: "written_to_pty", needsEnter, note: "Sent to terminal; agent submission not verified" });
+   await settle();
+   expect(status().text()).toBe("second prompt refused");
+  }
  });
 });

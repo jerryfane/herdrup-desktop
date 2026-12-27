@@ -322,6 +322,15 @@ func (r *GuestRelay) admit() (int, bool) {
 	return len(r.connects) - 1, !connect.Refused
 }
 
+// Revoke takes the grant from its guest, as the owner does: open sessions end
+// and every later hello is refused as unknown.
+func (r *GuestRelay) Revoke() {
+	r.mu.Lock()
+	r.guestKeys, r.account = nil, ""
+	r.mu.Unlock()
+	r.EndSessions()
+}
+
 // EndSessions ends every live guest session as herdr does when it stops or
 // the guest is revoked while idle: the host closes it.
 func (r *GuestRelay) EndSessions() {

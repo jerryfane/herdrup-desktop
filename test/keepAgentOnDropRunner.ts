@@ -199,6 +199,7 @@ const INITIAL_BOARD = makeBoard("m1", [WAITING_ROW, WORKING_ROW], "2026-12-26T09
 
 const openViewCalls: { target: { machineID: string; session: string; paneID: string }; token: string }[] = [];
 const closeViewCalls: string[] = [];
+let gramOpened = 0;
 const chatPromptCalls: { token: string; text: string }[] = [];
 
 function keyEvent(key: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}): Event {
@@ -294,6 +295,8 @@ Object.assign(globalThis, {
         "Desk.AppUpdate": () => ({ state: "idle" }),
         "Desk.AppUpdatesPending": () => false,
         "Desk.AppUpdateState": () => ({ phase: "idle" }),
+        "Desk.GramOpened": () => { gramOpened++; },
+        "Desk.GuestGramState": () => ({ active: false, grants: [], recipient: "", saved: [] }),
         "Desk.StarAskState": () => ({ show: false }),
         "Desk.PromptLogOffered": () => false,
         "Desk.PromptLog": () => ({ entries: [], hasMore: false }),
@@ -579,6 +582,28 @@ if (scenario === "drop-reconnect-chat") {
   await settle(80);
   assert.equal(openViewCalls.length, 2, "the page is rebuilt once the connection is back");
   assert.equal(sendButton().disabled, false);
+} else if (scenario === "gram-alert-left") {
+  const tabs = () => doc.body.all().filter(n => n.classList.contains("tab") && !!n.dataset.tab);
+  const current = () => tabs().find(n => n.getAttribute("aria-current") === "page")?.dataset.tab;
+  emit("gram:open", "guest:h1/g7");
+  await settle(20);
+  const back = doc.body.all().find(n => n.getAttribute("aria-label") === "Choose host");
+  assert.ok(back, "the owner's bar offers the hosts screen");
+  back.dispatchEvent(new Event("click", { bubbles: true }));
+  await settle(20);
+  assert.equal(gramOpened, 1, "the alert is done with, so a reload does not replay it");
+  // The share is opened later, from the hosts screen, and shares Gram.
+  const access = { guestID: "g7", guestName: "", machineLabel: "h1", ownerName: "Olga", agentName: "vera", agentTarget: "", endpoint: { relay: "", hostID: "h1", hostPublic: "" }, acceptedAt: "" };
+  emit("state:changed", { phase: "connected", message: "", machine: "h1", herdr: "1.0", live: true, guest: { access, features: { gram: true, push: true, multi_request: true }, fingerprint: "" } });
+  await settle(20);
+  const grant = { id: "h1/g7", agent: "vera", owner: "Olga", machine: "h1", terminal: "", gram: true, ready: true };
+  const gram = { phase: "ready", unreadCount: 0, draftPosted: 0, messages: [], attachments: [], agents: [], saved: [] };
+  tabs().find(n => n.dataset.tab === "agents")!.click();
+  await settle(20);
+  emit("guest-gram:changed", { active: true, grants: [{ grant, gram }], recipient: "", saved: [] });
+  await settle(20);
+  assert.deepEqual(tabs().map(n => n.dataset.tab), ["agents", "gram", "settings"], "the share offers Gram");
+  assert.equal(current(), "agents", "the share opens on its agents");
 } else if (scenario === "drop-plain-terminal") {
   const row = doc.body.all().find(n => n.classList.contains("saved-terminal-row") && n.dataset.id === "t1");
   assert.ok(row, "the plain terminal's row should render");

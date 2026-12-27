@@ -59,6 +59,10 @@ test("pressing the suspended agent's own row keeps its restore", () => {
   runShellScenario("drop-same-row-pressed");
 });
 
+test("a Gram alert left for the hosts screen does not open Gram when its share is opened later (#1389)", () => {
+  runShellScenario("gram-alert-left");
+});
+
 test("a plain terminal is restored when its list did not change", () => {
   runShellScenario("drop-plain-terminal");
 });

@@ -6338,7 +6338,9 @@ class Detail {
    this.outgoing = this.outgoing.map(o => o.id === outgoingID ? { ...o, state: "unconfirmed", until } : o);
    if (this.mode === "chat") this.drawChat(false);
   }
-  this.statusText = "";
+  // A footer text here is newer than this send (a later send's refusal), and so is a later send's
+  // own receipt: they stay.
+  if (this.statusText || (record !== this.latestPaneSend && this.statusSend && this.statusSend !== record)) return false;
   this.statusSend = record;
   this.renderStatus();
   return true;
