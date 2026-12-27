@@ -4,9 +4,12 @@ import {
   buildImageCommentTarget,
   buildPdfCommentTarget,
   formatCommentMessage,
+  reconcileCommentAttachments,
   sanitizePageField,
   type CommentDraftItem,
 } from "../src/commentModeModel";
+import { CommentOverlay } from "../src/commentOverlay";
+import { FakeDocument, FakeElement } from "./fakeDom";
 
 describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () => {
   test("prompt injection in button text is stripped, clamped, and never leaks outside untrusted block (proves red when off)", () => {
@@ -317,5 +320,166 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       formatted.lastIndexOf("</untrusted-page-context>"),
     );
     expect(inner.toLowerCase()).not.toContain("</untrusted-page-context");
+  });
+
+  test("reconcileCommentAttachments uses exact staged names and omits unattached claims with one sentence", () => {
+    const items: CommentDraftItem[] = [
+      {
+        id: 1,
+        comment: "Make this green",
+        attachmentName: "comment-1.png",
+        target: {
+          kind: "page",
+          url_path: "/",
+          viewport: [800, 600],
+          rect: [10, 20, 100, 40],
+          uiSubtitle: "Order button",
+        },
+      },
+      {
+        id: 2,
+        comment: "Add a photo to the Gift box card",
+        attachmentName: "comment-2.png",
+        target: {
+          kind: "page",
+          url_path: "/",
+          viewport: [800, 600],
+          rect: [20, 260, 220, 150],
+          uiSubtitle: "Page region",
+        },
+      },
+    ];
+    const raw = formatCommentMessage(items);
+
+    const both = reconcileCommentAttachments(
+      raw,
+      new Map([
+        ["comment-1.png", "comment-1-safe.png"],
+        ["comment-2.png", "comment-2.png"],
+      ]),
+    );
+    expect(both.omittedCount).toBe(0);
+    expect(both.attachedCount).toBe(2);
+    expect(both.message).toContain("(attached: comment-1-safe.png)");
+    expect(both.message).toContain("(attached: comment-2.png)");
+    expect(both.message).not.toContain("not included");
+    expect(both.message).toContain('"attachment":"comment-1-safe.png"');
+
+    const none = reconcileCommentAttachments(raw, new Map());
+    expect(none.omittedCount).toBe(2);
+    expect(none.attachedCount).toBe(0);
+    expect(none.message).toContain("1. Make this green");
+    expect(none.message).toContain("2. Add a photo to the Gift box card");
+    expect(none.message).not.toContain("(attached:");
+    expect(none.message).toContain("The screenshots are not included because they could not be attached.");
+    expect(none.message).not.toContain('"attachment"');
+
+    const partial = reconcileCommentAttachments(raw, new Map([["comment-1.png", "comment-1.png"]]));
+    expect(partial.attachedCount).toBe(1);
+    expect(partial.omittedCount).toBe(1);
+    expect(partial.message).toContain("(attached: comment-1.png)");
+    expect(partial.message).not.toContain("comment-2.png");
+    expect(partial.message).toContain("The screenshot is not included because it could not be attached.");
+  });
+
+  test("CommentOverlay captures distinct crops for two regions, scrolled position, and devicePixelRatio 2", async () => {
+    const doc = new FakeDocument();
+    const G = globalThis as Record<string, unknown>;
+    const saved = {
+      document: G.document,
+      window: G.window,
+      FileReader: G.FileReader,
+    };
+
+    const overlayRect = { left: 40, top: 80, width: 700, height: 600 };
+    const origCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag: string) => {
+      const node = origCreate(tag);
+      (node as unknown as { classList: Record<string, unknown> }).classList = {
+        toggle: () => true,
+        add: () => {},
+        remove: () => {},
+        contains: () => false,
+      };
+      (node as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+        ({
+          left: overlayRect.left,
+          top: overlayRect.top,
+          right: overlayRect.left + overlayRect.width,
+          bottom: overlayRect.top + overlayRect.height,
+          width: overlayRect.width,
+          height: overlayRect.height,
+          x: overlayRect.left,
+          y: overlayRect.top,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      return node;
+    };
+
+    G.document = doc;
+    G.window = Object.assign(doc.defaultView, { devicePixelRatio: 2 });
+    G.FileReader = class {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL(blob: Blob) {
+        void blob.text().then((txt) => {
+          this.result = `data:image/png;base64,${btoa(txt)}`;
+          this.onload?.();
+        });
+      }
+    };
+
+    try {
+      const container = doc.createElement("div") as unknown as HTMLElement;
+      const capturedRects: Array<{ x: number; y: number; width: number; height: number }> = [];
+      const overlay = new CommentOverlay({
+        kind: "page",
+        container,
+        captureCrop: async (rect) => {
+          capturedRects.push(rect);
+          return new Blob([`crop:${rect.x},${rect.y},${rect.width}x${rect.height}`], {
+            type: "image/png",
+          });
+        },
+        onSend: () => {},
+      });
+
+      overlay.setActive(true);
+
+      await overlay.pickAt({ x: 10, y: 20, w: 140, h: 44 }, "Order button");
+      const rootEl = container as unknown as FakeElement;
+      const input1 = rootEl.all().find((n) => n.className === "lb-comment-input")!;
+      input1.value = "Make this green";
+      const add1 = rootEl.all().find((n) => n.tagName === "button" && n.textContent === "Add")!;
+      add1.click();
+      await new Promise((r) => setTimeout(r, 10));
+
+      overlayRect.top = 30;
+      await overlay.pickAt({ x: 24, y: 310, w: 210, h: 160 }, "Page region");
+      const input2 = rootEl.all().find((n) => n.className === "lb-comment-input")!;
+      input2.value = "Add a photo to the Gift box card";
+      const add2 = rootEl.all().find((n) => n.tagName === "button" && n.textContent === "Add")!;
+      add2.click();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(capturedRects).toEqual([
+        { x: (40 + 10) * 2, y: (80 + 20) * 2, width: 140 * 2, height: 44 * 2 },
+        { x: (40 + 24) * 2, y: (30 + 310) * 2, width: 210 * 2, height: 160 * 2 },
+      ]);
+
+      const drafts = overlay.getDrafts();
+      expect(drafts).toHaveLength(2);
+      expect(drafts[0]!.screenshotDataUrl).not.toBe(drafts[1]!.screenshotDataUrl);
+      expect(await drafts[0]!.screenshotBlob!.text()).toBe("crop:100,200,280x88");
+      expect(await drafts[1]!.screenshotBlob!.text()).toBe("crop:128,680,420x320");
+
+      overlay.dispose();
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.FileReader = saved.FileReader;
+    }
+>>>>>>> herdr-app/live-browser
   });
 });

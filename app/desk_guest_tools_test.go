@@ -205,6 +205,39 @@ func TestGuestPaneAttachmentsAllowedWithoutShareGramWhenGuestToolsAdvertised(t *
 	}
 }
 
+func TestPaneAttachBytesStagingAndGuestPermission(t *testing.T) {
+	ctx := context.Background()
+	pngB64 := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfake-png"))
+
+	// Guest without guest_tools and without share_gram: refuses.
+	dOff, viewOff := connectGuestToolsDesk(t, false, false, nil, nil)
+	_, _ = dOff.GuestChatAvailable(ctx, viewOff.Token)
+	if _, err := dOff.PaneAttachBytes(viewOff.Token, "", "comment-1.png", "image/png", pngB64); err == nil {
+		t.Fatal("expected PaneAttachBytes to fail without guest_tools and without share_gram")
+	}
+
+	// Guest with guest_tools: stages PNG bytes and returns sanitized name.
+	dOn, viewOn := connectGuestToolsDesk(t, true, false, nil, nil)
+	if _, err := dOn.GuestChatAvailable(ctx, viewOn.Token); err != nil {
+		t.Fatalf("GuestChatAvailable(on): %v", err)
+	}
+	name, err := dOn.PaneAttachBytes(viewOn.Token, "", "comment-1.png", "image/png", pngB64)
+	if err != nil {
+		t.Fatalf("PaneAttachBytes: %v", err)
+	}
+	if name != "comment-1.png" {
+		t.Fatalf("staged name = %q, want %q", name, "comment-1.png")
+	}
+
+	// Rejects invalid base64 and empty bytes.
+	if _, err := dOn.PaneAttachBytes(viewOn.Token, "", "comment-2.png", "image/png", "!!!not-base64!!!"); err == nil {
+		t.Fatal("expected PaneAttachBytes to reject invalid base64")
+	}
+	if _, err := dOn.PaneAttachBytes(viewOn.Token, "", "comment-2.png", "image/png", ""); err == nil {
+		t.Fatal("expected PaneAttachBytes to reject empty bytes")
+	}
+}
+
 func TestGuestGramAgentFileSaveEmptyFallsBackToTempFile(t *testing.T) {
 	ctx := context.Background()
 	g := fakeherdr.NewGram("store-gt-empty")

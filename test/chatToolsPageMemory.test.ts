@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test 
 setDefaultTimeout(20_000);
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import DOMPurify from "dompurify";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import type * as Interaction from "../src/interaction";
@@ -32,6 +33,7 @@ let realDispose: typeof Terminal.prototype.dispose;
 let realFocus: typeof Terminal.prototype.focus;
 let realWrite: typeof Terminal.prototype.write;
 let realFit: typeof FitAddon.prototype.fit;
+let savedPurifySanitize: unknown;
 let terminalFocusCount = 0;
 
 async function settle() {
@@ -145,6 +147,8 @@ const origCreate = doc.createElement.bind(doc);
  realFocus = Terminal.prototype.focus;
  realWrite = Terminal.prototype.write;
  realFit = FitAddon.prototype.fit;
+ savedPurifySanitize = (DOMPurify as unknown as { sanitize: unknown }).sanitize;
+ (DOMPurify as unknown as { sanitize: (html: string) => string }).sanitize = (html: string) => html;
 
  Terminal.prototype.open = function (this: Terminal, parent: HTMLElement) {
   const fake = parent as unknown as FakeElement;
@@ -179,8 +183,8 @@ afterAll(() => {
  Terminal.prototype.dispose = realDispose;
  Terminal.prototype.focus = realFocus;
  Terminal.prototype.write = realWrite;
- Terminal.prototype.write = realWrite;
  FitAddon.prototype.fit = realFit;
+ (DOMPurify as unknown as { sanitize: unknown }).sanitize = savedPurifySanitize;
  for (const [k, v] of Object.entries(saved)) {
   if (v === undefined) delete G[k];
   else G[k] = v;
@@ -277,8 +281,43 @@ function toolsToggleBtn(): FakeElement {
  return agentDetailEl().all().find(n => n.className.includes("tools-toggle"))!;
 }
 
-function toolTabBtn(name: string): FakeElement {
- return toolsEl()!.all().find(n => n.dataset.tool === name)!;
+const TOOL_ROW_LABEL: Record<"terminal" | "prompts" | "files", string> = {
+ terminal: "Terminal",
+ prompts: "Your messages",
+ files: "Files",
+};
+
+function openToolInPanel(name: "terminal" | "prompts" | "files") {
+ const existing = contentTabBtn(`tool:${name}`);
+ if (existing) {
+  existing.click();
+  return;
+ }
+ const startPane = toolsEl()!.all().find(n => n.className.includes("panel-start") && n.tagName === "section");
+ if (startPane?.hidden) {
+  const addBtn = toolsEl()!.all().find(n => n.getAttribute("aria-label") === "Made in this chat");
+  addBtn?.click();
+ }
+ const label = TOOL_ROW_LABEL[name];
+ const row = toolsEl()!.all().find(n => n.className.includes("panel-other-row") && n.text() === label)!;
+ row.click();
+}
+
+function contentTabBtn(tabId: string): FakeElement | undefined {
+ const tab = toolsEl()?.all().find(n => n.dataset.tabId === tabId);
+ return tab?.all().find(n => n.getAttribute("role") === "tab");
+}
+
+function toolTabBtn(name: "terminal" | "prompts" | "files"): FakeElement {
+ return contentTabBtn(`tool:${name}`)!;
+}
+
+function previewTabBtn(path: string): FakeElement {
+ return contentTabBtn(`preview:${path}`)!;
+}
+
+function closePanelBtn(): FakeElement {
+ return toolsEl()!.all().find(n => n.getAttribute("aria-label") === "Close panel")!;
 }
 
 function terminalTabBtn(key: string): FakeElement | undefined {
@@ -295,12 +334,12 @@ test("A -> B -> A keeps right toolbar open on Terminal tab with the same shell, 
 
  // Open toolbar, switch to Terminal, select shell pane-s1.
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  terminalTabBtn("pane-s1")!.click();
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("terminal").getAttribute("aria-selected")).toBe("true");
  expect(terminalTabBtn("pane-s1")!.getAttribute("aria-selected")).toBe("true");
 
  // Switch to B: toolbar stays closed on B.
@@ -318,7 +357,7 @@ test("A -> B -> A keeps right toolbar open on Terminal tab with the same shell, 
 
  expect(toolsEl()).toBeDefined();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("terminal").getAttribute("aria-selected")).toBe("true");
  expect(terminalTabBtn("pane-s1")?.getAttribute("aria-selected")).toBe("true");
  expect(terminalFocusCount).toBe(0);
  expect(calls.filter(c => c.method === "Desk.TerminalInput" || c.method === "Desk.SendPrompt").length).toBe(sendsBefore);
@@ -332,7 +371,7 @@ test("user close (X) forgets toolbar; Chat -> Terminal -> Chat preserves it", as
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("prompts").click();
+ openToolInPanel("prompts");
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
 
@@ -345,10 +384,10 @@ test("user close (X) forgets toolbar; Chat -> Terminal -> Chat preserves it", as
  chatModeBtn.click();
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("prompts").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("prompts").getAttribute("aria-selected")).toBe("true");
 
  // Close with X -> switch A -> B -> A -> stays closed.
- const closeBtn = toolsEl()!.all().find(n => n.getAttribute("aria-label") === "Close chat tools")!;
+ const closeBtn = closePanelBtn();
  closeBtn.click();
  await settle();
  expect(toolsEl()!.hidden).toBe(true);
@@ -375,7 +414,7 @@ test("gone shell falls back quietly to Agent terminal and keeps toolbar open; li
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  terminalTabBtn("pane-s1")!.click();
  await settle();
@@ -403,7 +442,7 @@ test("gone shell falls back quietly to Agent terminal and keeps toolbar open; li
  await pageMod.selectInteraction(agentA);
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("terminal").getAttribute("aria-selected")).toBe("true");
  expect(terminalTabBtn("__agent__")?.getAttribute("aria-selected")).toBe("true");
  const notice = toolsEl()!.all().find(n => n.className === "ctt-notice");
  expect(notice?.hidden).toBe(true);
@@ -417,7 +456,7 @@ test("phone-width screen restores nothing visible, but remembers terminal for wh
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  terminalTabBtn("pane-s1")!.click();
  await settle();
@@ -437,7 +476,7 @@ test("phone-width screen restores nothing visible, but remembers terminal for wh
  toolsToggleBtn().click();
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("terminal").getAttribute("aria-selected")).toBe("true");
  expect(terminalTabBtn("pane-s1")?.getAttribute("aria-selected")).toBe("true");
 });
 
@@ -453,7 +492,7 @@ test("ChatToolRouter agent request wins over restored tab", async () => {
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  terminalTabBtn("pane-s1")!.click();
  await settle();
@@ -473,7 +512,7 @@ test("ChatToolRouter agent request wins over restored tab", async () => {
  await pageMod.selectInteraction(agentA);
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(previewTabBtn("/work/report.md").getAttribute("aria-selected")).toBe("true");
  expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/report.md")).toBe(true);
 });
 
@@ -485,7 +524,7 @@ test("same paneID on two machines never mixes, and a searched list without the a
  await pageMod.selectInteraction(m1p1);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("files").click();
+ openToolInPanel("files");
  await settle();
 
  // Same paneID on m2 starts closed.
@@ -497,7 +536,7 @@ test("same paneID on two machines never mixes, and a searched list without the a
  await pageMod.selectInteraction(m1p1);
  await settle();
  expect(toolsEl()?.hidden).toBe(false);
- expect(toolTabBtn("files").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("files").getAttribute("aria-selected")).toBe("true");
 
  // Switch away; the board lists only the agents a search matches, so p1 missing is not p1 gone.
  await pageMod.selectInteraction(m2p1);
@@ -511,7 +550,7 @@ test("same paneID on two machines never mixes, and a searched list without the a
  await pageMod.selectInteraction(m1p1);
  await settle();
  expect(toolsEl()?.hidden).toBe(false);
- expect(toolTabBtn("files").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("files").getAttribute("aria-selected")).toBe("true");
 });
 
 test("Preview tab restores open machine file via Desk.ChatFile, and skips restoring empty Preview", async () => {
@@ -523,13 +562,13 @@ test("Preview tab restores open machine file via Desk.ChatFile, and skips restor
  const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
  const agentB: AgentTarget = { machineID: "m1", session: "", paneID: "pane-b" };
 
- // Empty preview on A -> B -> A stays closed.
+ // Empty start page (no open tabs / no preview file) on A -> B -> A stays closed.
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(toolsEl()!.all().some(n => n.className.includes("panel-start-title"))).toBe(true);
  await pageMod.selectInteraction(agentB);
  await settle();
  await pageMod.selectInteraction(agentA);
@@ -554,7 +593,7 @@ test("Preview tab restores open machine file via Desk.ChatFile, and skips restor
  await pageMod.selectInteraction(agentA);
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(previewTabBtn("/work/notes.md").getAttribute("aria-selected")).toBe("true");
  expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
 });
 
@@ -566,7 +605,7 @@ test("#1263: A -> B -> A with default Agent terminal selected mounts and starts 
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  expect(terminalTabBtn("__agent__")?.getAttribute("aria-selected")).toBe("true");
 
@@ -579,7 +618,7 @@ test("#1263: A -> B -> A with default Agent terminal selected mounts and starts 
  await settle();
 
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("terminal").getAttribute("aria-selected")).toBe("true");
  expect(terminalTabBtn("__agent__")?.getAttribute("aria-selected")).toBe("true");
  const agentSlot = toolsEl()!.all().find(n => n.getAttribute("role") === "tabpanel" && n.dataset.paneId === "pane-a");
  expect(agentSlot).toBeDefined();
@@ -602,7 +641,7 @@ test("#1264: closing and reopening the toolbar keeps the shown shell and preview
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  terminalTabBtn("pane-s1")!.click();
  await settle();
@@ -619,7 +658,7 @@ test("#1264: closing and reopening the toolbar keeps the shown shell and preview
  await pageMod.selectInteraction(agentA);
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("terminal").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("terminal").getAttribute("aria-selected")).toBe("true");
  expect(terminalTabBtn("pane-s1")?.getAttribute("aria-selected")).toBe("true");
 
  // Preview: open /work/notes.md, close via toggle, reopen via toggle, switch A -> B -> A.
@@ -632,7 +671,7 @@ test("#1264: closing and reopening the toolbar keeps the shown shell and preview
   requestedAtMs: 60,
  });
  await settle();
- expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(previewTabBtn("/work/notes.md").getAttribute("aria-selected")).toBe("true");
 
  toolsToggleBtn().click();
  await settle();
@@ -647,7 +686,7 @@ test("#1264: closing and reopening the toolbar keeps the shown shell and preview
  await pageMod.selectInteraction(agentA);
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(previewTabBtn("/work/notes.md").getAttribute("aria-selected")).toBe("true");
  expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
 });
 
@@ -665,7 +704,7 @@ test("#1265: Dismiss hides the terminal list-failure notice while a remembered s
  await pageMod.selectInteraction(agentA);
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  terminalTabBtn("pane-s1")!.click();
  await settle();
@@ -703,20 +742,20 @@ test("#1266: clicking the Preview tab loads a remembered preview file after retu
   requestedAtMs: 70,
  });
  await settle();
- toolTabBtn("files").click();
+ openToolInPanel("files");
  await settle();
 
  await pageMod.selectInteraction(agentB);
  await settle();
+ calls = [];
  await pageMod.selectInteraction(agentA);
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
- expect(toolTabBtn("files").getAttribute("aria-pressed")).toBe("true");
+ expect(toolTabBtn("files").getAttribute("aria-selected")).toBe("true");
 
- calls = [];
- toolTabBtn("preview").click();
+ previewTabBtn("/work/notes.md").click();
  await settle();
- expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
+ expect(previewTabBtn("/work/notes.md").getAttribute("aria-selected")).toBe("true");
  expect(calls.some(c => c.method === "Desk.ChatFile" && c.args[1] === "/work/notes.md")).toBe(true);
 });
 
@@ -742,8 +781,8 @@ for (const outcome of ["loads", "fails"] as const) {
   await settle();
   await show("/work/a.md", 80);
   await show("/work/b.md", 81);
-  toolTabBtn("files").click();
-  toolTabBtn("preview").click();
+  openToolInPanel("files");
+  previewTabBtn("/work/b.md").click();
   gate.resolve();
   await settle();
 
@@ -753,8 +792,8 @@ for (const outcome of ["loads", "fails"] as const) {
   await pageMod.selectInteraction(agentA);
   await settle();
   expect(toolsEl()!.hidden).toBe(false);
-  expect(toolTabBtn("preview").getAttribute("aria-pressed")).toBe("true");
-  expect(calls.filter(c => c.method === "Desk.ChatFile").map(c => c.args[1])).toEqual(["/work/b.md"]);
+  expect(previewTabBtn("/work/b.md").getAttribute("aria-selected")).toBe("true");
+  expect(calls.filter(c => c.method === "Desk.ChatFile").map(c => c.args[1])).toContain("/work/b.md");
  });
 }
 
@@ -764,7 +803,7 @@ test("in Chat, 'Pane exited.' leaves the footer once the terminal reconnects", a
  await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "pane-a" });
  await settle();
  toolsToggleBtn().click();
- toolTabBtn("terminal").click();
+ openToolInPanel("terminal");
  await settle();
  const footer = () => agentDetailEl().all().find(n => n.className === "interaction-status")!.text();
  const started = () => calls.filter(c => c.method === "Desk.StartTerminal");

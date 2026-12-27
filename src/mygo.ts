@@ -3405,6 +3405,12 @@ export const Desk = {
    * so the request installed here is always the service's newest.
    */
   pairRequestStart: bind<[], PairRequestView>("Desk.PairRequestStart", () => []),
+  /**
+   * PaneAttachBytes stages in-memory bytes (for example a cropped comment screenshot)
+   * onto the pane composer using the same staging and upload path as clipboard paste.
+   * Returns the sanitized filename staged on the composer.
+   */
+  paneAttachBytes: bind<[string, string, string, string, string], string>("Desk.PaneAttachBytes", (token: string, scope: string, name: string, mediaType: string, dataBase64: string) => [token, scope, name, mediaType, dataBase64]),
   /** PaneAttachFiles uses the same staging path as the picker for native file drops. */
   paneAttachFiles: bind<[string, string, string[]], void>("Desk.PaneAttachFiles", (token: string, scope: string, paths: string[]) => [token, scope, paths]),
   /** PaneMenu shows the agent page's ••• menu; it reports whether it could. */

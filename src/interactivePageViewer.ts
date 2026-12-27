@@ -100,6 +100,16 @@ export function openInteractivePageViewer(
 
   let disposed = false;
   let phoneWidth = false;
+  const PHONE_WIDTH_HIDE_PX = 430;
+  const measureNarrowPanel = (): boolean => {
+    const w = root.clientWidth || viewport.clientWidth;
+    if (w > 0) return w <= PHONE_WIDTH_HIDE_PX;
+    if (typeof window !== "undefined" && window.innerWidth > 0) {
+      return window.innerWidth <= PHONE_WIDTH_HIDE_PX;
+    }
+    return false;
+  };
+  let narrowPanel = measureNarrowPanel();
   let stopped = false;
   let loading = false;
   let activeToken = "";
@@ -287,19 +297,44 @@ export function openInteractivePageViewer(
     void loadPage();
   };
 
+  const syncNarrowPanel = () => {
+    if (disposed) return;
+    const next = measureNarrowPanel();
+    if (next === narrowPanel) return;
+    narrowPanel = next;
+    if (narrowPanel && phoneWidth) {
+      phoneWidth = false;
+      viewport.classList.remove("ipv-viewport--phone");
+    }
+    notifyControls();
+  };
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => syncNarrowPanel());
+    resizeObserver.observe(root);
+  }
+  const onWindowResize = () => syncNarrowPanel();
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", onWindowResize);
+  }
+
   void loadPage();
 
   return {
     element: root,
     controls(): ViewerControl[] {
-      return [
-        {
+      const list: ViewerControl[] = [];
+      if (!narrowPanel) {
+        list.push({
           id: "width",
           label: phoneWidth ? "Desktop width" : "Phone width",
           icon: phoneWidth ? "desktopcomputer" : "iphone",
           value: phoneWidth ? "phone" : "desktop",
           run: toggleWidth,
-        },
+        });
+      }
+      list.push(
         {
           id: "reload",
           label: "Reload",
@@ -325,7 +360,8 @@ export function openInteractivePageViewer(
             commentOverlay.toggle();
           },
         },
-      ];
+      );
+      return list;
     },
     onControlsChanged(cb: () => void) {
       listeners.add(cb);
@@ -333,6 +369,11 @@ export function openInteractivePageViewer(
     dispose() {
       if (disposed) return;
       disposed = true;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onWindowResize);
+      }
       commentOverlay.dispose();
       listeners.clear();
       teardownFrame();

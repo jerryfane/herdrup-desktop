@@ -145,7 +145,7 @@ export class ChatToolsMemory {
    };
   }
   const hasTabs = (saved.openTabs?.length ?? 0) > 0;
-  if (saved.tab === "preview" && !saved.previewPath && !hasTabs && saved.activeTabId !== "start") {
+  if (saved.tab === "preview" && !saved.previewPath && !hasTabs) {
    if (saved.terminalID) {
     return { kind: "prime_only", tab: saved.tab, terminalID: saved.terminalID };
    }

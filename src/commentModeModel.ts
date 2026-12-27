@@ -401,3 +401,88 @@ export function formatCommentMessage(
   lines.push("</untrusted-page-context>");
   return lines.join("\n");
 }
+
+const ATTACHED_LINE_RE = /^(\s*)\(attached: ([^)\r\n]+)\)$/;
+
+/**
+ * Reconciles a formatted comment message with the actual attachment outcome:
+ * - Replaces each claimed filename with the real staged filename when attached.
+ * - Drops `(attached: ...)` claims (and the JSON `attachment` field) for any
+ *   picture that was not attached, adding one plain sentence explaining that
+ *   the picture is not included.
+ */
+export function reconcileCommentAttachments(
+  message: string,
+  attachedByRequestedName: ReadonlyMap<string, string>,
+): { message: string; omittedCount: number; attachedCount: number } {
+  const marker = "\n\n<untrusted-page-context";
+  const splitIdx = message.indexOf(marker);
+  const humanRaw = splitIdx >= 0 ? message.slice(0, splitIdx) : message;
+  const contextRaw = splitIdx >= 0 ? message.slice(splitIdx + 2) : "";
+
+  let omittedCount = 0;
+  let attachedCount = 0;
+  const keptLines: string[] = [];
+  for (const line of humanRaw.split("\n")) {
+    const match = ATTACHED_LINE_RE.exec(line);
+    if (!match) {
+      keptLines.push(line);
+      continue;
+    }
+    const indent = match[1] ?? "";
+    const requested = match[2] ?? "";
+    const actual = attachedByRequestedName.get(requested);
+    if (actual) {
+      keptLines.push(`${indent}(attached: ${actual})`);
+      attachedCount++;
+    } else {
+      omittedCount++;
+    }
+  }
+
+  if (omittedCount > 0) {
+    const note =
+      omittedCount === 1
+        ? "The screenshot is not included because it could not be attached."
+        : attachedCount > 0
+          ? "Some screenshots are not included because they could not be attached."
+          : "The screenshots are not included because they could not be attached.";
+    keptLines.push("", note);
+  }
+
+  let updatedContext = contextRaw;
+  if (contextRaw) {
+    const ctxLines = contextRaw.split("\n");
+    if (ctxLines.length >= 3) {
+      try {
+        const parsed = JSON.parse(ctxLines[1]!) as {
+          v?: number;
+          items?: Array<Record<string, unknown>>;
+        };
+        if (Array.isArray(parsed.items)) {
+          for (const item of parsed.items) {
+            if (typeof item.attachment === "string") {
+              const actual = attachedByRequestedName.get(item.attachment);
+              if (actual) {
+                item.attachment = actual;
+              } else {
+                delete item.attachment;
+              }
+            }
+          }
+          ctxLines[1] = JSON.stringify(parsed)
+            .replace(CONTEXT_TAG_RE, "")
+            .replace(CONTEXT_LITERAL_RE, "");
+          updatedContext = ctxLines.join("\n");
+        }
+      } catch {
+        // Keep context block unchanged if not valid JSON.
+      }
+    }
+  }
+
+  const finalMessage = updatedContext
+    ? `${keptLines.join("\n")}\n\n${updatedContext}`
+    : keptLines.join("\n");
+  return { message: finalMessage, omittedCount, attachedCount };
+}

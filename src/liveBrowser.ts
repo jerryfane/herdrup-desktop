@@ -217,6 +217,16 @@ export function openSiteTab(
   let sites: SiteInfo[] = [];
   let selectedSiteId = siteId ?? "";
   let phoneWidth = false;
+  const PHONE_WIDTH_HIDE_PX = 430;
+  const measureNarrowPanel = (): boolean => {
+    const w = root.clientWidth || stage.clientWidth;
+    if (w > 0) return w <= PHONE_WIDTH_HIDE_PX;
+    if (typeof window !== "undefined" && window.innerWidth > 0) {
+      return window.innerWidth <= PHONE_WIDTH_HIDE_PX;
+    }
+    return false;
+  };
+  let narrowPanel = measureNarrowPanel();
   let historyStack: string[] = [];
   let historyIdx = -1;
   let disposed = false;
@@ -608,28 +618,32 @@ export function openSiteTab(
     }
   };
 
-  const getControls = (): ViewerControl[] => [
-    {
-      id: "back",
-      label: "Back",
-      icon: "chevron-left",
-      disabled: historyIdx <= 0 && !activeHandle,
-      run: goBack,
-    },
-    {
-      id: "reload",
-      label: "Reload",
-      icon: "reload",
-      run: reload,
-    },
-    {
-      id: "width",
-      label: phoneWidth ? "Desktop width" : "Phone width",
-      icon: phoneWidth ? "desktop" : "phone",
-      value: phoneWidth ? "phone" : "desktop",
-      run: togglePhoneWidth,
-    },
-    {
+  const getControls = (): ViewerControl[] => {
+    const list: ViewerControl[] = [
+      {
+        id: "back",
+        label: "Back",
+        icon: "chevron-left",
+        disabled: historyIdx <= 0 && !activeHandle,
+        run: goBack,
+      },
+      {
+        id: "reload",
+        label: "Reload",
+        icon: "reload",
+        run: reload,
+      },
+    ];
+    if (!narrowPanel) {
+      list.push({
+        id: "width",
+        label: phoneWidth ? "Desktop width" : "Phone width",
+        icon: phoneWidth ? "desktop" : "phone",
+        value: phoneWidth ? "phone" : "desktop",
+        run: togglePhoneWidth,
+      });
+    }
+    list.push({
       id: "comment",
       label: "Comment",
       icon: "comment",
@@ -637,8 +651,9 @@ export function openSiteTab(
       run: () => {
         commentOverlay.toggle();
       },
-    },
-  ];
+    });
+    return list;
+  };
 
   const renderFloatingPill = () => {
     floatingPill.replaceChildren();
@@ -693,6 +708,29 @@ export function openSiteTab(
     showAgentBanner(opts.agentOpened);
   }
 
+  const syncNarrowPanel = () => {
+    if (disposed) return;
+    const next = measureNarrowPanel();
+    if (next === narrowPanel) return;
+    narrowPanel = next;
+    if (narrowPanel && phoneWidth) {
+      phoneWidth = false;
+      viewportFrame.classList.remove("lb-viewport-phone");
+      syncPhoneScrollbar();
+    }
+    notifyControls();
+  };
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => syncNarrowPanel());
+    resizeObserver.observe(root);
+  }
+  const onWindowResize = () => syncNarrowPanel();
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", onWindowResize);
+  }
+
   renderFloatingPill();
   const unsubSites = backend.onSiteListChanged?.(paneId, () => {
     void refreshSites();
@@ -708,6 +746,11 @@ export function openSiteTab(
     dispose() {
       if (disposed) return;
       disposed = true;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onWindowResize);
+      }
       unsubSites?.();
       commentOverlay.dispose();
       controlListeners.clear();

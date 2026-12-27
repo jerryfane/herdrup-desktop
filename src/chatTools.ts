@@ -192,6 +192,14 @@ export class ChatTools {
  private previewPath: string | undefined;
  /** `previewPath` came from an earlier visit and is read when Preview first opens. */
  private previewUnread = false;
+ private primedState?: {
+  tab: ChatToolName;
+  previewPath?: string;
+  openTabs?: readonly RememberedTab[];
+  activeTabId?: string;
+  expanded?: boolean;
+  scrollPositions?: Readonly<Record<string, number>>;
+ };
  private history = new PreviewHistory();
  private request = 0;
  private readonly viewToken: string;
@@ -313,10 +321,20 @@ export class ChatTools {
   return !!cur && !cur.attachment && cur.path === path;
  }
 
- prime(tab: ChatToolName, previewPath?: string) {
+ prime(
+  tab: ChatToolName,
+  previewPath?: string,
+  extra?: {
+   openTabs?: readonly RememberedTab[];
+   activeTabId?: string;
+   expanded?: boolean;
+   scrollPositions?: Readonly<Record<string, number>>;
+  },
+ ) {
   this.tab = tab;
   this.previewPath = previewPath;
   this.previewUnread = !!previewPath;
+  this.primedState = { tab, previewPath, ...extra };
  }
 
  setSheetMode(enabled: boolean, detent: "half" | "full" = this.sheetDetent) {
@@ -366,6 +384,22 @@ export class ChatTools {
   if (!this.element.hidden) {
    this.close();
    return;
+  }
+  if (this.openTabs.length === 0 && this.primedState) {
+   const primed = this.primedState;
+   this.primedState = undefined;
+   if (primed.openTabs?.length) {
+    this.restoreState(primed);
+    return;
+   }
+   if (primed.tab === "preview" && primed.previewPath) {
+    void this.read(primed.previewPath);
+    return;
+   }
+   if (primed.tab !== "preview") {
+    this.openTool(primed.tab);
+    return;
+   }
   }
   if (this.previewUnread && this.previewPath) {
    void this.read(this.previewPath);
