@@ -322,15 +322,9 @@ test("accounts whose labels collide, a literal \"Work (work)\" with a generated 
   expect(c.chip("Account").text()).toContain("literal");
 });
 
-test("a page denied storage still opens on the first agent and starts it", async () => {
-  useStorage(() => { throw new DOMException("The operation is insecure.", "SecurityError"); });
-  desk();
-  // A machine of its own: the earlier tests' starts already selected their panes.
-  const c = await compose("dev@c:22");
-  expect(c.chip("Agent").getAttribute("aria-label")).toBe("Agent: Claude Code");
-  c.write("fix the build");
-  expect(c.start.disabled).toBe(false);
-  // The agent's page (interaction.ts) opens in the document's detail column, on the page globals it reads.
+/** Clicks Start with the agent's page (interaction.ts) able to open in the document's detail
+ *  column, on the page globals it reads, and waits until done. */
+async function startInPage(start: FakeElement, done: () => boolean) {
   const doc = globals.document as FakeDocument, detail = doc.createElement("div"); doc.body.append(detail);
   const page: Record<string, unknown> = {
     window: Object.assign(doc.defaultView, { setTimeout, clearTimeout, setInterval, clearInterval, devicePixelRatio: 1 }),
@@ -343,9 +337,35 @@ test("a page denied storage still opens on the first agent and starts it", async
   Object.assign(globals, page);
   try {
     initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as HTMLElement, () => {});
-    c.start.click();
-    for (let i = 0; i < 500 && !opened.length; i++) { const tick = Promise.withResolvers<void>(); setImmediate(tick.resolve); await tick.promise; }
+    start.click();
+    for (let i = 0; i < 500 && !done(); i++) { const tick = Promise.withResolvers<void>(); setImmediate(tick.resolve); await tick.promise; }
   } finally { Object.assign(globals, before); }
+}
+
+// #1389: the agent runs, so its page opens; the label herdr didn't take is said over it.
+test("a started agent whose label wasn't set opens, with a notice saying so", async () => {
+  useStorage(() => pageStorage); store.clear();
+  desk();
+  handlers["Desk.CreateAgent"] = () => ({ phase: "started", paneID: "p9", name: "board-pack", message: "Agent started, but its label could not be set" });
+  const c = await compose("dev@d:22");
+  const body = (globals.document as FakeDocument).body;
+  const notices = () => body.all().find(n => n.id === "notices")?.text() ?? "";
+  c.write("draft the board pack");
+  await startInPage(c.start, () => notices() !== "");
+  expect(opened).toHaveLength(1);
+  expect(body.contains(c.dialog)).toBe(false);
+  expect(notices()).toContain("Agent started, but its label could not be set");
+});
+
+test("a page denied storage still opens on the first agent and starts it", async () => {
+  useStorage(() => { throw new DOMException("The operation is insecure.", "SecurityError"); });
+  desk();
+  // A machine of its own: the earlier tests' starts already selected their panes.
+  const c = await compose("dev@c:22");
+  expect(c.chip("Agent").getAttribute("aria-label")).toBe("Agent: Claude Code");
+  c.write("fix the build");
+  expect(c.start.disabled).toBe(false);
+  await startInPage(c.start, () => opened.length > 0);
   expect(created).toEqual([[expect.any(String), "", "claude", "", ""]]);
   // Remembering the start, which the page can't, doesn't stand between it and opening the agent.
   expect(opened.map(args => args[0])).toEqual([{ machineID: "dev@c:22", session: "", paneID: "p9" }]);

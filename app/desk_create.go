@@ -203,10 +203,13 @@ func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account, na
 		return AgentCreationResult{Phase: "uncertain", PaneID: pane.PaneID, Message: fmt.Sprintf("Start outcome is unknown for pane %s. It was not closed or retried; inspect the machine: %v", pane.PaneID, startErr)}, nil
 	}
 	// The agent runs under its name either way: a label herdr didn't take
-	// leaves the pane as herdr shows it, and isn't a failed start.
+	// leaves the pane as herdr shows it, and isn't a failed start. The result
+	// says so.
+	message := ""
 	if label != "" {
-		if err := v.client.PaneRename(ctx, pane.PaneID, label); err != nil {
+		if err := v.labelPane(ctx, pane.PaneID, label); err != nil {
 			log.Printf("new agent: labelling pane %s: %v", pane.PaneID, err)
+			message = "Agent started, but its label could not be set"
 		}
 	}
 	d.mu.Lock()
@@ -216,7 +219,17 @@ func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account, na
 	}
 	v.created = &agent
 	d.mu.Unlock()
-	return AgentCreationResult{Phase: "started", PaneID: agent.PaneID, Name: name}, nil
+	return AgentCreationResult{Phase: "started", PaneID: agent.PaneID, Name: name, Message: message}, nil
+}
+
+// paneLabelWait is how long a creation waits for its new pane's label: what
+// runs in the pane is up already, and the dialog stays open meanwhile.
+var paneLabelWait = 5 * time.Second
+
+func (v *creationSession) labelPane(ctx context.Context, pane, label string) error {
+	ctx, cancel := context.WithTimeout(ctx, paneLabelWait)
+	defer cancel()
+	return v.client.PaneRename(ctx, pane, label)
 }
 
 // A failed split/start may be cancelled while the user changes host. Cleanup

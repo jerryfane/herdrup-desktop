@@ -144,6 +144,13 @@ function call<T>(v: Creation, method: string, params: unknown, tag: string, sign
  return ownerCall<T>(method, params, tag, { signal, link: v.link });
 }
 
+/** How long a creation waits for its new pane's label (desk_create.go paneLabelWait): what runs in
+ *  the pane is up already, and the dialog stays open meanwhile. */
+const LABEL_WAIT_MS = 5_000;
+function labelPane(v: Creation, pane: string, label: string): Promise<{ pane?: RawPaneInfo }> {
+ return call(v, "pane.rename", { pane_id: pane, label }, "pane_info", AbortSignal.any([v.signal, AbortSignal.timeout(LABEL_WAIT_MS)]));
+}
+
 /** A pane a start left empty (busy, or the request never sent): kept for the next Start while its
  *  sheet lives, else its watch ends; the creation's end has the pane cleaned up (EmptyPane). */
 function keepEmpty(v: Creation, pane: EmptyPane, folder: string, watch: StartWatch) {
@@ -381,11 +388,15 @@ export const createDesk = {
    // It opens and runs before the roster lists it, and the roster lists it at once (desk.ts).
    watch.started(agent);
    // The agent runs under its name either way: a label herdr didn't take leaves the pane as herdr
-   // shows it, and isn't a failed start.
+   // shows it, and isn't a failed start. The result says so.
+   let message = "";
    if (label !== "") {
-    try { await call(v, "pane.rename", { pane_id: pane.id, label }, "pane_info"); } catch (error) { console.warn(`new agent: labelling pane ${pane.id}:`, error); }
+    try { await labelPane(v, pane.id, label); } catch (error) {
+     console.warn(`new agent: labelling pane ${pane.id}:`, error);
+     message = "Agent started, but its label could not be set";
+    }
    }
-   return { phase: "started", paneID: agent.pane_id ?? "", name, message: "" };
+   return { phase: "started", paneID: agent.pane_id ?? "", name, message };
   } finally { v.busy = false; }
  },
  async createTerminal(token: string, cwd = ""): Promise<TerminalCreationResult> {
@@ -428,7 +439,7 @@ export const createDesk = {
    let paneCwd = trimmedCwd;
    let foregroundCwd = "";
    try {
-    const renamed = await call<{ pane?: RawPaneInfo }>(v, "pane.rename", { pane_id: pane.id, label: nextLabel }, "pane_info");
+    const renamed = await labelPane(v, pane.id, nextLabel);
     label = terminalDisplayLabel(renamed.pane?.label ?? nextLabel);
     const rawCwd = typeof renamed.pane?.cwd === "string" ? renamed.pane.cwd.trim() : "";
     const rawFg = typeof renamed.pane?.foreground_cwd === "string" ? renamed.pane.foreground_cwd.trim() : "";
