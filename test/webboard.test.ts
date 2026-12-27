@@ -164,3 +164,8 @@ test("folder sums subagents, reviews and ci_checks across its visible non-archiv
   expect("backgroundWorkBreakdown" in quiet).toBe(false);
  }
 });
+
+test("the row shows the folder an agent moved to, not the one its pane started in (board.go WorkingDirectory)", () => {
+ const agent = { pane_id: "p1", agent_status: "idle", cwd: "/home/dev/api", foreground_cwd: "/home/dev/web" } as AgentInfo;
+ expect(buildBoard([agent]).sections.flatMap(s => s.rows).map(r => r.preview)).toEqual(["web"]);
+});

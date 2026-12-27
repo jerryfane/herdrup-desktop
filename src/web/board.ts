@@ -32,6 +32,7 @@ export interface AgentInfo {
  archived?: unknown;
  last_completed_turn?: { completed_unix_ms?: number } | null;
  cwd?: string | null;
+ foreground_cwd?: string | null;
  reachability?: string | null;
  avatar?: { style?: string; mascot?: string | null; sha256?: string | null } | null;
  account_unresolved?: boolean | null;
@@ -319,14 +320,18 @@ function rowOf(a: AgentInfo, g: Group): Row {
 // board.go:284-301
 function preview(a: AgentInfo): string {
  let folder = "";
- if (a.cwd != null) {
-  const f = pathBase(a.cwd);
+ const dir = workingDirectory(a);
+ if (dir !== "") {
+  const f = pathBase(dir);
   if (f !== "/" && f !== ".") folder = f;
  }
  const act = activity(str(a.terminal_title_stripped));
  if (folder !== "" && act !== "") return folder + " · " + act;
  return folder || act || str(a.pane_id);
 }
+
+/** The folder the agent works in now: it moves (omp's /move) while the pane keeps its first one. */
+export function workingDirectory(a: AgentInfo): string { return a.foreground_cwd || a.cwd || ""; }
 
 /** Go path.Base. */
 export function pathBase(p: string): string {
