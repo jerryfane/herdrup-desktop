@@ -2293,6 +2293,13 @@ export interface SiteInfo {
   source: string;
 }
 
+/** SiteListChange is one SiteListChanged event payload. */
+export interface SiteListChange {
+  token: string;
+  paneId: string;
+  revision: number;
+}
+
 /**
  * SymbolImage is a symbol drawn for the page: a white glyph on a
  * transparent ground, a template the page tints with CSS mask-image and
@@ -3716,6 +3723,14 @@ export const Desk = {
    * advertises capabilities.site_proxy.
    */
   siteSupported: bind<[string], boolean>("Desk.SiteSupported", (token: string) => [token]),
+  /** SiteUnwatchList stops the site.list_changed subscription for token. */
+  siteUnwatchList: bind<[string], void>("Desk.SiteUnwatchList", (token: string) => [token]),
+  /**
+   * SiteWatchList subscribes to herdr's site.list_changed event for the given
+   * agent view token and broadcasts SiteListChanged to the UI whenever a server
+   * starts or stops.
+   */
+  siteWatchList: bind<[string], void>("Desk.SiteWatchList", (token: string) => [token]),
   startAccountLogin: bind<[string, string, string, boolean], AccountLoginState>("Desk.StartAccountLogin", (token: string, loginID: string, id: string, setupToken: boolean) => [token, loginID, id, setupToken]),
   startTerminal: bind<[string, string], void>("Desk.StartTerminal", (token: string, streamID: string) => [token, streamID]),
   /** State returns the current connection state. */
@@ -4132,6 +4147,11 @@ export const events = {
    */
   accountsChanged: event<Record<string, string>>("accounts:changed"),
   settingsAccountMenu: event<AccountMenuChoice>("settings:account-menu"),
+  /**
+   * SiteListChanged notifies the UI that the live site list for an agent pane
+   * changed (e.g., a dev server started or stopped).
+   */
+  siteListChanged: event<SiteListChange>("site-list:changed"),
   topicsChanged: event<TopicsUpdate>("topics:changed"),
   /**
    * AppUpdateChanged is sent whenever the state of the app's own update

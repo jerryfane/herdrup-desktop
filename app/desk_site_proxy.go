@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"runtime"
@@ -10,16 +11,34 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
 )
+
+// SiteListChanged notifies the UI that the live site list for an agent pane
+// changed (e.g., a dev server started or stopped).
+var SiteListChanged = mygo.NewEvent[SiteListChange]("site-list:changed")
+
+// SiteListChange is one SiteListChanged event payload.
+type SiteListChange struct {
+	Token    string `json:"token"`
+	PaneID   string `json:"paneId"`
+	Revision uint64 `json:"revision"`
+}
+
+var broadcastSiteListChanged = func(c SiteListChange) {
+	_ = SiteListChanged.Broadcast(c)
+}
 
 // deskSiteState holds per-Desk live-browser state without modifying Desk's
 // struct layout in desk.go (owned in parallel by other helpers).
 type deskSiteState struct {
-	mu      sync.Mutex
-	mgr     *siteproxy.Manager
-	backend siteproxy.Backend
-	window  *mygo.Window
+	mu       sync.Mutex
+	mgr      *siteproxy.Manager
+	backend  siteproxy.Backend
+	window   *mygo.Window
+	watchers map[string]context.CancelFunc
 }
 
 var deskSiteStates sync.Map // map[*Desk]*deskSiteState
@@ -28,7 +47,10 @@ func (d *Desk) siteState() *deskSiteState {
 	if v, ok := deskSiteStates.Load(d); ok {
 		return v.(*deskSiteState)
 	}
-	st := &deskSiteState{mgr: siteproxy.NewManager()}
+	st := &deskSiteState{
+		mgr:      siteproxy.NewManager(),
+		watchers: make(map[string]context.CancelFunc),
+	}
 	actual, _ := deskSiteStates.LoadOrStore(d, st)
 	return actual.(*deskSiteState)
 }
@@ -170,12 +192,98 @@ func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string)
 	}
 	defer cancel()
 	return d.siteState().mgr.OpenTab(b, siteproxy.TabOptions{
-		PaneID:           paneID,
-		SiteID:           siteID,
-		AppOrigin:        appOrigin,
-		UseSubdomainHost: false, // 127.0.0.1 + per-tab port + per-tab cookie works everywhere incl. macOS
-		InjectPicker:     true,
+		PaneID:       paneID,
+		SiteID:       siteID,
+		AppOrigin:    appOrigin,
+		InjectPicker: true,
 	})
+}
+
+// SiteWatchList subscribes to herdr's site.list_changed event for the given
+// agent view token and broadcasts SiteListChanged to the UI whenever a server
+// starts or stops.
+func (d *Desk) SiteWatchList(_ context.Context, token string) error {
+	v, l, _, err := d.chatFileView(token)
+	if err != nil {
+		return err
+	}
+	if err := siteProxyAccessAllowed(v, l); err != nil {
+		return err
+	}
+	client := v.client
+	if client == nil && l.watch != nil {
+		client = l.watch.client
+	}
+	if client == nil {
+		return errors.New("live browser backend not connected")
+	}
+	paneID, err := v.viewTarget()
+	if err != nil {
+		return err
+	}
+
+	watchCtx, cancel := context.WithCancel(v.ctx)
+	st := d.siteState()
+	st.mu.Lock()
+	if prev := st.watchers[token]; prev != nil {
+		prev()
+	}
+	st.watchers[token] = cancel
+	st.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			st.mu.Lock()
+			delete(st.watchers, token)
+			st.mu.Unlock()
+		}()
+		_ = client.Subscribe(watchCtx, engine.SubscribeOptions{
+			Subscriptions: []herdrapi.Subscription{engine.SiteListChangedSubscription(paneID)},
+			NoList:        true,
+		}, func(e engine.Event) {
+			if e.Kind != engine.EventLine || e.Line == nil {
+				return
+			}
+			if strings.ReplaceAll(e.Line.Event, ".", "_") != "site_list_changed" {
+				return
+			}
+			var change siteproxy.ListChangedEvent
+			if json.Unmarshal(e.Line.Data, &change) != nil {
+				return
+			}
+			if change.PaneID != "" && change.PaneID != paneID {
+				return
+			}
+			broadcastSiteListChanged(SiteListChange{
+				Token:    token,
+				PaneID:   paneID,
+				Revision: change.Revision,
+			})
+		})
+	}()
+	return nil
+}
+
+// SiteUnwatchList stops the site.list_changed subscription for token.
+func (d *Desk) SiteUnwatchList(token string) {
+	st := d.siteState()
+	st.mu.Lock()
+	if cancel := st.watchers[token]; cancel != nil {
+		cancel()
+		delete(st.watchers, token)
+	}
+	st.mu.Unlock()
+}
+
+func (d *Desk) stopAllSiteWatchers() {
+	st := d.siteState()
+	st.mu.Lock()
+	for k, cancel := range st.watchers {
+		cancel()
+		delete(st.watchers, k)
+	}
+	st.mu.Unlock()
 }
 
 // SiteCloseTab shuts down the per-tab loopback listener, drops active HTTP/WS
@@ -186,12 +294,16 @@ func (d *Desk) SiteCloseTab(_ context.Context, tabID string) error {
 
 func (d *Desk) closeSitesAndPages() {
 	d.clearPageRegistry()
+	d.stopAllSiteWatchers()
 	d.siteState().mgr.CloseAll()
 }
 
 func (d *Desk) closeSitesAndPagesForPane(viewToken, paneID string) {
 	d.closePagesForView(viewToken)
 	d.closePagesForPane(paneID)
+	if viewToken != "" {
+		d.SiteUnwatchList(viewToken)
+	}
 	mgr := d.siteState().mgr
 	mgr.ClosePane(paneID)
 	if viewToken != "" && viewToken != paneID {

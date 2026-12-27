@@ -7,7 +7,7 @@
 
 import { isMyGo } from "mygo-runtime";
 import { CommentOverlay } from "./commentOverlay";
-import { Desk } from "./mygo";
+import { Desk, events } from "./mygo";
 import { isAndroidApp } from "./platform";
 import type {
   AgentOpenedNotice,
@@ -169,6 +169,19 @@ function createDefaultBackend(): SiteBrowserBackend {
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       return new Blob([bytes], { type: "image/png" });
     },
+    onSiteListChanged(tokenOrPaneId: string, cb: () => void) {
+      if (!isNative) return () => {};
+      const off = events.siteListChanged.on((ev) => {
+        if (ev.token === tokenOrPaneId || ev.paneId === tokenOrPaneId) {
+          cb();
+        }
+      });
+      void Desk.siteWatchList(tokenOrPaneId).catch(() => {});
+      return () => {
+        off();
+        void Desk.siteUnwatchList(tokenOrPaneId).catch(() => {});
+      };
+    },
   };
 }
 
@@ -246,8 +259,6 @@ export function openSiteTab(
     onSend: async (msg, attachments) => {
       if (opts.onSendComment) {
         await opts.onSendComment(msg, attachments);
-      } else if (backend.sendCommentMessage) {
-        await backend.sendCommentMessage(msg, attachments);
       }
     },
     onStateChange: notifyControls,

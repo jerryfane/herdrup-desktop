@@ -170,7 +170,7 @@ func (f *FakeHerdr) trackTunnel(siteID string, cancel context.CancelFunc) {
 	f.mu.Unlock()
 }
 
-func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams, _ io.Reader) (HTTPStream, error) {
+func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HTTPStream, error) {
 	entry, err := f.lookupSite(params.PaneID, params.SiteID)
 	if err != nil {
 		return nil, err

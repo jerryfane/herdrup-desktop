@@ -117,6 +117,8 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  pushStillRegistered: event("pushStillRegistered"),
  // Voice settings (app/voice_settings.go) are the desktop's: never emitted here.
  voiceSettingsChanged: event("voiceSettingsChanged"),
+ // Live browser site list changes (app/desk_site_proxy.go) are the desktop's: never emitted here.
+ siteListChanged: event("siteListChanged"),
 };
 
 /** Sends payload to every listener of name, in subscription order, as Broadcast does. A listener

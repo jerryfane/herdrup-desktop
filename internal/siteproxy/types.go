@@ -3,7 +3,6 @@ package siteproxy
 import (
 	"context"
 	"encoding/json"
-	"io"
 )
 
 // Wire types matching SITE-API.md (Step 4 Live Browser, herdr#1056).
@@ -41,27 +40,6 @@ type OpenPortResult struct {
 	Revision uint64   `json:"revision"`
 }
 
-// HTTPParams is the request payload for site.http.
-type HTTPParams struct {
-	PaneID       string       `json:"pane_id"`
-	SiteID       string       `json:"site_id"`
-	Method       string       `json:"method"`
-	Path         string       `json:"path"`
-	Headers      []SiteHeader `json:"headers,omitempty"`
-	BodyBase64   *string      `json:"body_base64,omitempty"`
-	MaxBodyBytes *int64       `json:"max_body_bytes,omitempty"`
-}
-
-// HTTPResult is the response payload for site.http.
-type HTTPResult struct {
-	Type             string       `json:"type"`
-	Status           int          `json:"status"`
-	Headers          []SiteHeader `json:"headers"`
-	BodyBase64       string       `json:"body_base64"`
-	Truncated        bool         `json:"truncated,omitempty"`
-	ExternalRedirect *string      `json:"external_redirect,omitempty"`
-}
-
 // HTTPStreamParams is the request payload for site.http.stream.
 type HTTPStreamParams struct {
 	PaneID       string       `json:"pane_id"`
@@ -70,7 +48,6 @@ type HTTPStreamParams struct {
 	Path         string       `json:"path"`
 	Headers      []SiteHeader `json:"headers,omitempty"`
 	BodyBase64   *string      `json:"body_base64,omitempty"`
-	StreamBody   bool         `json:"stream_body,omitempty"`
 	MaxBodyBytes *int64       `json:"max_body_bytes,omitempty"`
 	Download     bool         `json:"download,omitempty"`
 }
@@ -164,7 +141,7 @@ type WSTunnel interface {
 type Backend interface {
 	ListSites(ctx context.Context, target string) (ListResult, error)
 	OpenPort(ctx context.Context, paneID string, port uint16) (OpenPortResult, error)
-	HTTPStream(ctx context.Context, params HTTPStreamParams, body io.Reader) (HTTPStream, error)
+	HTTPStream(ctx context.Context, params HTTPStreamParams) (HTTPStream, error)
 	OpenWS(ctx context.Context, params WSOpenParams) (WSTunnel, error)
 	CloseSite(ctx context.Context, paneID, siteID string) (CloseResult, error)
 }

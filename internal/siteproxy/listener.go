@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,9 +69,6 @@ type TabOptions struct {
 	// AppOrigin is the exact origin of the hosting app window (e.g. "mygo://app"
 	// or "http://127.0.0.1:5173"). Used for frame-ancestors and picker postMessage.
 	AppOrigin string
-	// UseSubdomainHost selects <tok>.localhost:<port> instead of 127.0.0.1:<port>.
-	// Per SPEC-step3-4 §9.11, macOS (darwin) ALWAYS uses 127.0.0.1 with no *.localhost.
-	UseSubdomainHost bool
 	// InjectPicker enables the tiny passive picker helper in HTML responses so
 	// Comment Mode can resolve element metadata on OUR overlay click (one-time nonce).
 	InjectPicker bool
@@ -193,12 +189,7 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 
 	tabTok := randomHex(12)
 	startTok := randomHex(16)
-
-	hostName := "127.0.0.1"
-	if opts.UseSubdomainHost && runtime.GOOS != "darwin" {
-		hostName = tabTok + ".localhost"
-	}
-	host := net.JoinHostPort(hostName, strconv.Itoa(port))
+	host := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 
 	policy := DefaultSecurityPolicy()
 	if opts.Policy != nil {
@@ -430,9 +421,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
 	}
-	var bodyReader io.Reader
 	var bodyB64 *string
-	streamBody := false
 
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if r.ContentLength > maxProxyRequestBody {
@@ -482,9 +471,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Path:       reqPath,
 		Headers:    headers,
 		BodyBase64: bodyB64,
-		StreamBody: streamBody,
 		Download:   isDownload,
-	}, bodyReader)
+	})
 	if err != nil {
 		writeBackendError(w, err)
 		return
@@ -893,18 +881,6 @@ func (m *Manager) ClosePane(paneID string) {
 	for _, p := range matched {
 		_ = p.Close()
 	}
-}
-
-// AllowedOrigins returns the currently registered loopback origins for
-// OnWillFrameNavigate validation.
-func (m *Manager) AllowedOrigins() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]string, 0, len(m.tabs))
-	for _, p := range m.tabs {
-		out = append(out, p.origin)
-	}
-	return out
 }
 
 func (m *Manager) IsAllowedURL(rawURL string) bool {

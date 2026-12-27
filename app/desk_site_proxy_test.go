@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
@@ -221,12 +223,14 @@ func TestP2SiteOpenPublicRegistersNavHandler(t *testing.T) {
 	}
 }
 
-type fakeSiteProxyEngineTransport struct{}
+type fakeSiteProxyEngineTransport struct {
+	openStreamFn func(method string, params any) (engine.Stream, error)
+}
 
 func (f *fakeSiteProxyEngineTransport) Call(_ context.Context, method string, _, result any) error {
 	switch method {
 	case "ping":
-		return json.Unmarshal([]byte(`{"type":"pong","version":"1.2.3","protocol":22,"capabilities":{"site_proxy":true}}`), result)
+		return json.Unmarshal([]byte(`{"type":"pong","version":"1.2.3","protocol":22,"capabilities":{"site_proxy":true,"events_v2":true}}`), result)
 	case "site.list":
 		return json.Unmarshal([]byte(`{"type":"sites","sites":[],"revision":1}`), result)
 	case "site.open_port":
@@ -235,11 +239,40 @@ func (f *fakeSiteProxyEngineTransport) Call(_ context.Context, method string, _,
 	return errors.New("unexpected method: " + method)
 }
 
-func (f *fakeSiteProxyEngineTransport) OpenStream(_ context.Context, _ string, _ any) (engine.Stream, error) {
+func (f *fakeSiteProxyEngineTransport) OpenStream(_ context.Context, method string, params any) (engine.Stream, error) {
+	if f.openStreamFn != nil {
+		return f.openStreamFn(method, params)
+	}
 	return nil, errors.New("unused")
 }
 
 func (f *fakeSiteProxyEngineTransport) Done() <-chan struct{} { return make(chan struct{}) }
+
+type fakeEventStream struct {
+	lines chan []byte
+	done  chan struct{}
+}
+
+func (s *fakeEventStream) Next() ([]byte, error) {
+	select {
+	case line, ok := <-s.lines:
+		if !ok {
+			return nil, io.EOF
+		}
+		return line, nil
+	case <-s.done:
+		return nil, io.EOF
+	}
+}
+
+func (s *fakeEventStream) Close() error {
+	select {
+	case <-s.done:
+	default:
+		close(s.done)
+	}
+	return nil
+}
 
 func TestP2DeskSiteProxyBlocksGuestsAndFederatedAgents(t *testing.T) {
 	ctx := context.Background()
@@ -312,4 +345,62 @@ func TestP2DeskSiteProxyBlocksGuestsAndFederatedAgents(t *testing.T) {
 	if _, err := dOwn.SiteList(ctx, "tok-own"); err != nil {
 		t.Fatalf("owner SiteList failed: %v", err)
 	}
+}
+
+func TestP3SiteWatchListEmitsOnServerEvent(t *testing.T) {
+	origBroadcast := broadcastSiteListChanged
+	defer func() { broadcastSiteListChanged = origBroadcast }()
+
+	gotCh := make(chan SiteListChange, 4)
+	broadcastSiteListChanged = func(c SiteListChange) {
+		gotCh <- c
+	}
+
+	evStream := &fakeEventStream{
+		lines: make(chan []byte, 4),
+		done:  make(chan struct{}),
+	}
+	var gotSubMethod string
+	tr := &fakeSiteProxyEngineTransport{
+		openStreamFn: func(method string, _ any) (engine.Stream, error) {
+			gotSubMethod = method
+			return evStream, nil
+		},
+	}
+	engClient := engine.NewApp(tr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d := newDesk(t.TempDir())
+	l := &link{id: "machine-1"}
+	d.mu.Lock()
+	d.link = l
+	d.interaction = &interaction{
+		AgentView:  AgentView{Token: "tok-watch", PaneID: "w1:p1"},
+		at:         boardSession{l, l.client, l.sessionGen},
+		ctx:        ctx,
+		client:     engClient,
+		guestShare: guestShareRoute{own: true},
+	}
+	d.mu.Unlock()
+
+	if err := d.SiteWatchList(ctx, "tok-watch"); err != nil {
+		t.Fatalf("SiteWatchList: %v", err)
+	}
+	// Simulate server emitting site.list_changed when a dev server starts.
+	evStream.lines <- []byte(`{"id":"1","result":{"type":"subscription_started","subscriptions":[]}}`)
+	evStream.lines <- []byte(`{"event":"site.list_changed","data":{"type":"site_list_changed","pane_id":"w1:p1","revision":7}}`)
+
+	select {
+	case change := <-gotCh:
+		if change.Token != "tok-watch" || change.PaneID != "w1:p1" || change.Revision != 7 {
+			t.Fatalf("unexpected SiteListChange: %+v", change)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for SiteListChange (method=%q)", gotSubMethod)
+	}
+
+	d.SiteUnwatchList("tok-watch")
+	_ = evStream.Close()
 }

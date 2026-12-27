@@ -428,4 +428,64 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
 
     viewer.dispose();
   });
+
+  test("refreshes and opens newly started site when onSiteListChanged fires (P3)", async () => {
+    let sites: SiteInfo[] = [];
+    let onChanged: (() => void) | null = null;
+    const opened: string[] = [];
+
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites, revision: sites.length };
+      },
+      async openPort() {
+        throw new Error("unused");
+      },
+      async openTab(_paneId, siteId) {
+        opened.push(siteId);
+        return {
+          tabId: "t2",
+          paneId: "w1:p1",
+          siteId,
+          host: "127.0.0.1:45124",
+          port: 45124,
+          origin: "http://127.0.0.1:45124",
+          startUrl: "http://127.0.0.1:45124/_herdrup_start?t=xyz&next=/",
+        };
+      },
+      async closeTab() {},
+      async openPublicSite() {},
+      openExternalBrowser() {},
+      onSiteListChanged(_paneId, cb) {
+        onChanged = cb;
+        return () => {
+          onChanged = null;
+        };
+      },
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, { backend });
+    await flushMicrotasks();
+    expect(opened).toEqual([]);
+
+    // Dev server starts and herdr emits site.list_changed.
+    sites = [
+      {
+        id: "site_3000",
+        pane_id: "w1:p1",
+        port: 3000,
+        scheme: "http",
+        host_label: "localhost:3000",
+        started_unix_ms: Date.now(),
+        source: "process_tree",
+      },
+    ];
+    onChanged?.();
+    await flushMicrotasks();
+    expect(opened).toEqual(["site_3000"]);
+
+    viewer.dispose();
+    expect(onChanged).toBeNull();
+  });
 });
