@@ -80,8 +80,7 @@
   flex: 0 0 375px;
   width: 375px;
   max-width: 100%;
-  border-left: var(--size-hairline) solid var(--color-hairline);
-  border-right: var(--size-hairline) solid var(--color-hairline);
+  outline: var(--size-hairline) solid var(--color-hairline);
 }
 
 .ipv-frame {

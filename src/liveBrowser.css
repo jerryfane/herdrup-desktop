@@ -184,7 +184,7 @@
   border-radius: 999px;
   background: var(--color-surface);
   border: var(--size-hairline) solid var(--color-hairline);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--color-island) 36%, transparent);
 }
 
 .lb-pill-btn {
@@ -245,7 +245,7 @@
   position: absolute;
   border: 2px solid var(--color-brand);
   border-radius: 24px;
-  box-shadow: 0 0 0 3px rgba(122, 111, 240, 0.25);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-brand) 25%, transparent);
   pointer-events: none;
 }
 
@@ -253,7 +253,7 @@
   position: absolute;
   border: 2px dashed var(--color-brand);
   border-radius: var(--radius-tile);
-  background: rgba(122, 111, 240, 0.12);
+  background: color-mix(in srgb, var(--color-brand) 12%, transparent);
   pointer-events: none;
 }
 
@@ -265,7 +265,7 @@
   border-radius: var(--radius-card);
   background: var(--color-surface);
   border: var(--size-hairline) solid var(--color-hairline);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--color-island) 45%, transparent);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -346,7 +346,7 @@
   border-radius: 999px;
   background: var(--color-surface);
   border: var(--size-hairline) solid var(--color-hairline);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--color-island) 35%, transparent);
   font-family: var(--font-app);
   color: var(--color-text);
 }
@@ -366,7 +366,7 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(11, 13, 28, 0.72);
+  background: color-mix(in srgb, var(--color-scrim) 72%, transparent);
   font-family: var(--font-app);
   color: var(--color-text);
 }
@@ -494,5 +494,5 @@
 }
 
 :root[data-theme="light"] .lb-comment-preview-backdrop {
-  background: rgba(19, 22, 42, 0.36);
+  background: color-mix(in srgb, var(--color-ground) 36%, transparent);
 }

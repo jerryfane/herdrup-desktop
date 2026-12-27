@@ -110,7 +110,7 @@
 
 .cf-thumb--paper {
   background: var(--color-on-accent);
-  color: #161822;
+  color: color-mix(in srgb, var(--color-island) 91%, var(--color-on-accent));
 }
 
 .cf-thumb--icon {
@@ -150,12 +150,12 @@
   padding: 6px;
   box-sizing: border-box;
   background: var(--color-on-accent);
-  color: #1c2030;
+  color: color-mix(in srgb, var(--color-island) 88%, var(--color-on-accent));
 }
 
 .cf-thumb-doc-title {
   font: 700 7px/1.15 var(--font-app);
-  color: #111322;
+  color: color-mix(in srgb, var(--color-island) 93%, var(--color-on-accent));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -164,7 +164,7 @@
 .cf-thumb-doc-line {
   height: 2px;
   border-radius: 1px;
-  background: #cfd4e4;
+  background: color-mix(in srgb, var(--color-island) 17%, var(--color-on-accent));
 }
 
 .cf-thumb-doc-line--short {
@@ -182,7 +182,7 @@
 .cf-thumb-doc-bar span {
   flex: 1 1 0;
   border-radius: 1px;
-  background: #d7d4fb;
+  background: color-mix(in srgb, var(--color-brand) 30%, var(--color-on-accent));
 }
 
 .cf-thumb-doc-bar span:last-child {
@@ -204,11 +204,11 @@
 .cf-thumb-sheet-cell {
   height: 6px;
   border-radius: 1px;
-  background: #e6e9f2;
+  background: color-mix(in srgb, var(--color-island) 9%, var(--color-on-accent));
 }
 
 .cf-thumb-sheet-cell--head {
-  background: #c8cde0;
+  background: color-mix(in srgb, var(--color-island) 20%, var(--color-on-accent));
 }
 
 .cf-thumb-table-preview {
@@ -217,7 +217,7 @@
   padding: 7px 8px;
   box-sizing: border-box;
   background: var(--color-on-accent);
-  color: #161822;
+  color: color-mix(in srgb, var(--color-island) 91%, var(--color-on-accent));
   overflow: hidden;
 }
 
@@ -240,14 +240,14 @@
 
 .cf-thumb-mini-table th {
   font-weight: 600;
-  color: #3d435a;
-  background: #eef0f6;
-  border-bottom: 1px solid #d6dae6;
+  color: color-mix(in srgb, var(--color-island) 74%, var(--color-on-accent));
+  background: color-mix(in srgb, var(--color-island) 6%, var(--color-on-accent));
+  border-bottom: 1px solid color-mix(in srgb, var(--color-island) 15%, var(--color-on-accent));
 }
 
 .cf-thumb-mini-table td {
-  color: #25293d;
-  border-bottom: 1px solid #eceef5;
+  color: color-mix(in srgb, var(--color-island) 84%, var(--color-on-accent));
+  border-bottom: 1px solid color-mix(in srgb, var(--color-island) 7%, var(--color-on-accent));
 }
 
 .cf-thumb-doc-preview {
@@ -259,13 +259,13 @@
   padding: 10px 12px;
   box-sizing: border-box;
   background: var(--color-on-accent);
-  color: #161822;
+  color: color-mix(in srgb, var(--color-island) 91%, var(--color-on-accent));
   overflow: hidden;
 }
 
 .cf-thumb-doc-heading {
   font: 700 10.5px/1.25 var(--font-app);
-  color: #0e101c;
+  color: color-mix(in srgb, var(--color-island) 94%, var(--color-on-accent));
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -275,7 +275,7 @@
 .cf-thumb-doc-text {
   margin: 0;
   font: 400 8px/1.4 var(--font-app);
-  color: #3d435a;
+  color: color-mix(in srgb, var(--color-island) 74%, var(--color-on-accent));
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -478,7 +478,7 @@
   position: relative;
   background: var(--color-on-accent);
   border-radius: 4px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--color-island) 35%, transparent);
   overflow: hidden;
   flex: none;
 }
@@ -603,14 +603,12 @@
   text-align: left;
   padding: 7px 12px;
   border-bottom: var(--size-hairline) solid var(--color-hairline);
-  border-right: var(--size-hairline) solid var(--color-hairline-quiet);
   white-space: nowrap;
 }
 
 .cf-sheet-table tbody td {
   padding: 6px 12px;
   border-bottom: var(--size-hairline) solid var(--color-hairline-quiet);
-  border-right: var(--size-hairline) solid var(--color-hairline-quiet);
   white-space: nowrap;
   max-width: 320px;
   overflow: hidden;
@@ -717,7 +715,7 @@
   height: auto;
   border-radius: var(--radius-tile);
   border: var(--size-hairline) solid var(--color-hairline);
-  background: #000;
+  background: var(--color-island);
 }
 
 /* ---- Word (DOCX) readable page viewer ---- */
@@ -738,14 +736,14 @@
   padding: 36px 40px;
   border-radius: 6px;
   background: var(--color-on-accent);
-  color: #161822;
+  color: color-mix(in srgb, var(--color-island) 91%, var(--color-on-accent));
   font: 400 14px/1.6 var(--font-app);
   user-select: text;
 }
 
-.cf-doc-page h1 { margin: 0 0 12px; font: 700 22px/1.25 var(--font-app); color: #0e101c; }
-.cf-doc-page h2 { margin: 20px 0 8px; font: 600 17px/1.3 var(--font-app); color: #161822; }
-.cf-doc-page h3 { margin: 16px 0 6px; font: 600 15px/1.35 var(--font-app); color: #161822; }
+.cf-doc-page h1 { margin: 0 0 12px; font: 700 22px/1.25 var(--font-app); color: color-mix(in srgb, var(--color-island) 94%, var(--color-on-accent)); }
+.cf-doc-page h2 { margin: 20px 0 8px; font: 600 17px/1.3 var(--font-app); color: color-mix(in srgb, var(--color-island) 91%, var(--color-on-accent)); }
+.cf-doc-page h3 { margin: 16px 0 6px; font: 600 15px/1.35 var(--font-app); color: color-mix(in srgb, var(--color-island) 91%, var(--color-on-accent)); }
 .cf-doc-page p { margin: 0 0 10px; }
 .cf-doc-page ul, .cf-doc-page ol { margin: 0 0 12px; padding-left: 22px; }
 .cf-doc-page li { margin-bottom: 4px; }
@@ -757,12 +755,12 @@
 }
 .cf-doc-page th, .cf-doc-page td {
   padding: 6px 10px;
-  border: 1px solid #d6dae6;
+  border: 1px solid color-mix(in srgb, var(--color-island) 15%, var(--color-on-accent));
   text-align: left;
   vertical-align: top;
 }
 .cf-doc-page th {
-  background: #f3f5fa;
+  background: color-mix(in srgb, var(--color-island) 4%, var(--color-on-accent));
   font-weight: 600;
 }
 
@@ -793,7 +791,7 @@
   padding: 28px 34px;
   border-radius: var(--radius-tile);
   background: var(--color-on-accent);
-  color: #161822;
+  color: color-mix(in srgb, var(--color-island) 91%, var(--color-on-accent));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -807,14 +805,14 @@
   bottom: 10px;
   right: 14px;
   font: 600 11px/1 var(--font-app);
-  color: #6f7690;
+  color: color-mix(in srgb, var(--color-island) 56%, var(--color-on-accent));
   font-variant-numeric: tabular-nums;
 }
 
 .cf-slide-title {
   margin: 0;
   font: 700 22px/1.25 var(--font-app);
-  color: #0e101c;
+  color: color-mix(in srgb, var(--color-island) 94%, var(--color-on-accent));
 }
 
 .cf-slide-body {
@@ -822,7 +820,7 @@
   flex-direction: column;
   gap: 6px;
   font: 400 14px/1.5 var(--font-app);
-  color: #25293d;
+  color: color-mix(in srgb, var(--color-island) 84%, var(--color-on-accent));
 }
 
 .cf-slide-body p { margin: 0; }
@@ -837,7 +835,7 @@
 
 .cf-slide-table th, .cf-slide-table td {
   padding: 5px 8px;
-  border: 1px solid #d6dae6;
+  border: 1px solid color-mix(in srgb, var(--color-island) 15%, var(--color-on-accent));
   text-align: left;
 }
 
