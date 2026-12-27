@@ -23,6 +23,12 @@ import sparkleIcon from "../third_party/phosphor/web/sparkle-bold.svg?url";
 // images (chatReplyImage.ts) and block directives (chatDirectives.ts), kept off the
 // shared instance that Gram renders with.
 const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension);
+/** For single lines: a tag is text there ("Promise<string>"), so it is shown, not dropped. */
+export const inlineMarked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, {
+ renderer: {
+  html: ({ text }) => /^<br\s*\/?>$/i.test(text) ? "<br>" : text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+ },
+});
 const phosphorIcons: Record<string, string> = {
  info: infoIcon, lightbulb: lightbulbIcon, warning: warningIcon, "warning-circle-bold": warningCircleIcon, "sparkle-bold": sparkleIcon,
 };
@@ -166,7 +172,7 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
  *  draws a line of text; block syntax stays literal text. */
 function inline(text: string): HTMLSpanElement {
  const span = document.createElement("span");
- span.innerHTML = DOMPurify.sanitize(marked.parseInline(text, { async: false }) as string, {
+ span.innerHTML = DOMPurify.sanitize(inlineMarked.parseInline(text, { async: false }) as string, {
   ALLOWED_TAGS: ["strong", "em", "del", "code", "a", "br"], ALLOWED_ATTR: ["href"],
  });
  for (const br of span.querySelectorAll("br")) br.replaceWith("\n");
