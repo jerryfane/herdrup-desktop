@@ -234,6 +234,40 @@ export interface AgentCreationResult {
   message: string;
 }
 
+/** AgentFileItem is one file named or sent by the agent in this conversation. */
+export interface AgentFileItem {
+  id: string;
+  title: string;
+  path: string;
+  kind: string;
+  mime: string;
+  size?: number;
+  namedUnixMs: number;
+  exists: boolean;
+}
+
+/**
+ * AgentFilesChanged is broadcast when an agent's named/sent file list changes
+ * (herdr agent.files_changed, gated by capabilities.agent_files).
+ */
+export interface AgentFilesChanged {
+  machineID: string;
+  session: string;
+  paneID: string;
+  revision: number;
+}
+
+/**
+ * AgentFilesResult is the result of Desk.ChatAgentFiles.
+ * Supported is false when the server does not advertise capabilities.agent_files.
+ */
+export interface AgentFilesResult {
+  supported: boolean;
+  files: AgentFileItem[];
+  revision: number;
+  before?: string;
+}
+
 /**
  * AgentScopeDirsUpdate delivers updated terminal-toolbar scope directories for
  * the currently open agent view when the folder document or agent list changes.
@@ -2711,6 +2745,12 @@ export const Desk = {
    * download for the given agent view token and file key, deleting any partial file.
    */
   cancelChatFilePreview: bind<[string, string], void>("Desk.CancelChatFilePreview", (token: string, key: string) => [token, key]),
+  /**
+   * ChatAgentFiles lists files the agent named or sent in the active conversation
+   * via herdr `agent.files` (gated by capabilities.agent_files).
+   * When the server does not advertise `agent_files`, Supported is false and no error is returned.
+   */
+  chatAgentFiles: bind<[string, string, number], AgentFilesResult>("Desk.ChatAgentFiles", (token: string, before: string, limit: number) => [token, before, limit]),
   chatAnswer: bind<[string, string, string], ChatAnswerReply>("Desk.ChatAnswer", (token: string, askID: string, option: string) => [token, askID, option]),
   /**
    * ChatAnswerForm answers an omp HTML-form ask with agent.answer_form; values
@@ -3888,6 +3928,8 @@ export const events = {
   machineStatusChanged: event<SavedMachineStatus[]>("machine-status:changed"),
   /** PaneToolRequestedEvent is sent when an agent asks to open a Chat tool. */
   paneToolRequested: event<PaneToolRequested>("pane:tool-requested"),
+  /** AgentFilesChangedEvent is sent when an agent's file list changed. */
+  agentFilesChanged: event<AgentFilesChanged>("agent:files-changed"),
   /**
    * AccountChanged tells the page the account state changed (a finished
    * sign-in, a refused session, sign-out).

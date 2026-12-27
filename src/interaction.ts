@@ -78,7 +78,15 @@ import { ChatTools } from "./chatTools";
 import { ChatToolsMemory } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
-import { linkChatFiles } from "./chatFiles";
+import {
+ attachReplyFileCards,
+ chatFileFromPath,
+ classifyChatFileKind,
+ linkChatFiles,
+ setActiveChatFileToken,
+ type ChatFile,
+ type ChatFileKind,
+} from "./chatFiles";
 import { deskOffers, promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { spinner } from "./spinner";
@@ -192,6 +200,12 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
    chatOnScreen,
   });
   if (outcome.kind === "open_now" && current) current.applyToolRequest(outcome.request);
+ });
+ events.agentFilesChanged.on(event => {
+  if (!current || current.disposed || !current.view) return;
+  if (current.view.paneID !== event.paneID) return;
+  if (event.machineID && current.target.machineID !== event.machineID) return;
+  current.refreshAgentFiles();
  });
  // The macOS menu bar's View > Refresh: ⌘R that WKWebView kept from the page (tray.go menuBar).
  events.refreshChosen.on(() => { refreshInteraction(); });
@@ -2867,6 +2881,24 @@ class Detail {
    initialWidth: saved?.width,
    hostId: this.target.machineID,
    paneId: this.view?.paneID ?? this.target.paneID,
+   listFiles: async () => {
+    const res = await Desk.chatAgentFiles(this.token, "", 50);
+    if (!res.supported) return null;
+    const paneId = this.view?.paneID ?? this.target.paneID;
+    const hostId = this.target.machineID;
+    return (res.files ?? []).map((item): ChatFile => ({
+     id: item.id,
+     title: item.title,
+     path: item.path,
+     kind: (item.kind as ChatFileKind) || classifyChatFileKind(item.path, item.mime),
+     mime: item.mime,
+     size: item.size,
+     namedAt: item.namedUnixMs,
+     exists: item.exists,
+     paneId,
+     hostId,
+    }));
+   },
    read: path => Desk.chatFile(this.token, path),
    jump: id => void this.jumpToPromptFromHistory(id),
    latest: () => { this.promptSeek.cancel(); this.closeFind(); this.glideChatToLatest(); },
@@ -2902,6 +2934,9 @@ class Detail {
  agentToolKey(): string | null {
   if (this.disposed || this.plainTerminal || !this.view) return null;
   return agentToolKey({ machineID: this.target.machineID, session: this.target.session, paneID: this.view.paneID });
+ }
+ refreshAgentFiles() {
+  this.tools?.refreshAgentFiles();
  }
  isChatOnScreen(): boolean {
   return !this.disposed && !this.plainTerminal && !!this.view && !!root && !root.hidden && this.mode === "chat" && !this.topicOpen;
@@ -4709,7 +4744,17 @@ class Detail {
     if (capturedFocus) askRestores.push({ askID: row.entry.id, node, captured: capturedFocus, skipControlRestore });
    }
    if (this.toolsToggle && (row.kind === "work" || (row.kind === "entry" && (row.entry.kind === "user" || row.entry.kind === "reply")))) {
-    linkChatFiles(node, path => { if (!this.disposed) void this.chatTools().read(path); });
+    const paneId = this.view?.paneID ?? this.target.paneID;
+    const hostId = this.target.machineID;
+    const openFile = (file: ChatFile) => {
+     if (this.disposed) return;
+     setActiveChatFileToken(this.token);
+     this.chatTools().openChatFile(file);
+    };
+    linkChatFiles(node, path => openFile(chatFileFromPath(path, { paneId, hostId })));
+    if (row.kind === "entry" && row.entry.kind === "reply") {
+     attachReplyFileCards(node, { paneId, hostId, namedAt: row.entry.ts_ms }, openFile);
+    }
    }
    node.dataset.id = row.id; node.dataset.signature = signature;
    // Whether the row keeps the reader's place (noteChatPlace), told by its kind and never its key

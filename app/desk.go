@@ -169,6 +169,15 @@ type PaneToolRequested struct {
 	RequestedAtMs int64  `json:"requestedAtMs"`
 }
 
+// AgentFilesChanged is broadcast when an agent's named/sent file list changes
+// (herdr agent.files_changed, gated by capabilities.agent_files).
+type AgentFilesChanged struct {
+	MachineID string `json:"machineID"`
+	Session   string `json:"session"`
+	PaneID    string `json:"paneID"`
+	Revision  uint64 `json:"revision"`
+}
+
 var (
 	// BoardChanged is sent after every agent.list.
 	BoardChanged = mygo.NewEvent[BoardUpdate]("board:changed")
@@ -179,6 +188,8 @@ var (
 	MachineStatusChanged = mygo.NewEvent[[]SavedMachineStatus]("machine-status:changed")
 	// PaneToolRequestedEvent is sent when an agent asks to open a Chat tool.
 	PaneToolRequestedEvent = mygo.NewEvent[PaneToolRequested]("pane:tool-requested")
+	// AgentFilesChangedEvent is sent when an agent's file list changed.
+	AgentFilesChangedEvent = mygo.NewEvent[AgentFilesChanged]("agent:files-changed")
 )
 
 // storeLock serialises reads and writes of the desk's files (machines.json,
@@ -1778,6 +1789,20 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 						Path:          u.ToolRequested.Path,
 						TerminalID:    u.ToolRequested.TerminalID,
 						RequestedAtMs: u.ToolRequested.RequestedAtMs,
+					})
+				}
+				return
+			}
+			if u.AgentFilesChanged != nil {
+				d.mu.Lock()
+				current := wctx.Err() == nil && d.link == l
+				d.mu.Unlock()
+				if current {
+					AgentFilesChangedEvent.Broadcast(AgentFilesChanged{
+						MachineID: l.id,
+						Session:   name,
+						PaneID:    u.AgentFilesChanged.PaneID,
+						Revision:  u.AgentFilesChanged.Revision,
 					})
 				}
 				return

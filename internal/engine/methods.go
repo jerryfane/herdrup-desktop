@@ -32,6 +32,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			GuestTools          bool `json:"guest_tools"`
 			FsReadFile          bool `json:"fs_read_file"`
 			FsReadRange         bool `json:"fs_read_range"`
+			AgentFiles          bool `json:"agent_files"`
 			PaneHibernation     bool `json:"pane_hibernation"`
 			MCPGrants           bool `json:"mcp_grants"`
 		} `json:"capabilities"`
@@ -51,6 +52,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.guestTools = extra.Capabilities.GuestTools
 	c.fsReadFile = extra.Capabilities.FsReadFile
 	c.fsReadRange = extra.Capabilities.FsReadRange
+	c.agentFiles = extra.Capabilities.AgentFiles
 	c.paneHibernation = extra.Capabilities.PaneHibernation
 	c.mcpGrants = extra.Capabilities.MCPGrants
 	c.mu.Unlock()
@@ -924,6 +926,47 @@ func (c *Client) FsReadRange(ctx context.Context, p FsReadRangeParams) (FsReadRa
 	var out FsReadRangeResult
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return zero, &DecodeError{Method: "fs.read_range", Err: err}
+	}
+	return out, nil
+}
+
+// AgentFilesParams are the parameters for `agent.files` (capability `agent_files`).
+type AgentFilesParams struct {
+	Target string  `json:"target"`
+	Before *string `json:"before,omitempty"`
+	Limit  *uint32 `json:"limit,omitempty"`
+	Topic  *string `json:"topic,omitempty"`
+}
+
+// AgentFileItem is one file named or sent by the agent in `agent.files`.
+type AgentFileItem struct {
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	Path        string  `json:"path"`
+	Kind        string  `json:"kind"`
+	Mime        string  `json:"mime"`
+	Size        *uint64 `json:"size,omitempty"`
+	NamedUnixMs uint64  `json:"named_unix_ms"`
+	Exists      bool    `json:"exists"`
+}
+
+// AgentFilesResult is the result of `agent.files`.
+type AgentFilesResult struct {
+	Files    []AgentFileItem `json:"files"`
+	Revision uint64          `json:"revision"`
+	Before   *string         `json:"before,omitempty"`
+}
+
+// AgentFiles calls `agent.files` (capability `agent_files`).
+func (c *Client) AgentFiles(ctx context.Context, p AgentFilesParams) (AgentFilesResult, error) {
+	var zero AgentFilesResult
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "agent.files", p, &raw); err != nil {
+		return zero, c.mapError("agent.files", err)
+	}
+	var out AgentFilesResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, &DecodeError{Method: "agent.files", Err: err}
 	}
 	return out, nil
 }

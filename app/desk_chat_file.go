@@ -98,6 +98,94 @@ type ChatFileRange struct {
 	Version    string `json:"version"`
 }
 
+// AgentFileItem is one file named or sent by the agent in this conversation.
+type AgentFileItem struct {
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	Path        string  `json:"path"`
+	Kind        string  `json:"kind"`
+	Mime        string  `json:"mime"`
+	Size        *uint64 `json:"size,omitempty"`
+	NamedUnixMs uint64  `json:"namedUnixMs"`
+	Exists      bool    `json:"exists"`
+}
+
+// AgentFilesResult is the result of Desk.ChatAgentFiles.
+// Supported is false when the server does not advertise capabilities.agent_files.
+type AgentFilesResult struct {
+	Supported bool            `json:"supported"`
+	Files     []AgentFileItem `json:"files"`
+	Revision  uint64          `json:"revision"`
+	Before    string          `json:"before,omitempty"`
+}
+
+// ChatAgentFiles lists files the agent named or sent in the active conversation
+// via herdr `agent.files` (gated by capabilities.agent_files).
+// When the server does not advertise `agent_files`, Supported is false and no error is returned.
+func (d *Desk) ChatAgentFiles(ctx context.Context, token, before string, limit int) (AgentFilesResult, error) {
+	v, l, _, err := d.chatFileView(token)
+	if err != nil {
+		return AgentFilesResult{}, err
+	}
+	client := v.client
+	if client == nil && l.watch != nil {
+		client = l.watch.client
+	}
+	if client == nil {
+		return AgentFilesResult{Supported: false, Files: []AgentFileItem{}}, nil
+	}
+	reqCtx, cancelView := viewRequest(ctx, v.ctx)
+	defer cancelView()
+	if !client.SupportsAgentFiles(reqCtx) {
+		return AgentFilesResult{Supported: false, Files: []AgentFileItem{}}, nil
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return AgentFilesResult{}, err
+	}
+	params := engine.AgentFilesParams{Target: target}
+	if strings.TrimSpace(before) != "" {
+		b := strings.TrimSpace(before)
+		params.Before = &b
+	}
+	if limit > 0 {
+		if limit > 200 {
+			limit = 200
+		}
+		l32 := uint32(limit)
+		params.Limit = &l32
+	}
+	readCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+	defer cancelTimeout()
+	res, err := client.AgentFiles(readCtx, params)
+	if err != nil {
+		return AgentFilesResult{}, err
+	}
+	out := make([]AgentFileItem, 0, len(res.Files))
+	for _, f := range res.Files {
+		out = append(out, AgentFileItem{
+			ID:          f.ID,
+			Title:       f.Title,
+			Path:        f.Path,
+			Kind:        f.Kind,
+			Mime:        f.Mime,
+			Size:        f.Size,
+			NamedUnixMs: f.NamedUnixMs,
+			Exists:      f.Exists,
+		})
+	}
+	beforeOut := ""
+	if res.Before != nil {
+		beforeOut = *res.Before
+	}
+	return AgentFilesResult{
+		Supported: true,
+		Files:     out,
+		Revision:  res.Revision,
+		Before:    beforeOut,
+	}, nil
+}
+
 func chatFileTooLargeError(name string, size, limit int64) error {
 	clean := strings.TrimSpace(name)
 	if clean == "" {

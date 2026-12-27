@@ -7,7 +7,7 @@
 import topicsRetrySeconds from "../../app/topics_retry.json";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
- Access as PageAccess, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
+ Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
  GuestShareDetails, PaneMenuOptions, PaneStreamFrame, SyncedShare, TerminalHistoryPage, TopicSendReply, TopicsUpdate,
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
@@ -1168,26 +1168,47 @@ export function createGuestDesk(env: DeskEnv) {
   let pong;
   try { pong = await l.client.probe(signal); } catch { return; }
   if (signal.aborted || active !== l) return;
-  if (pong.capabilities?.pane_show_tool !== true || pong.capabilities?.events_v2 !== true) return;
+  if (pong.capabilities?.events_v2 !== true) return;
+  const wantTools = pong.capabilities?.pane_show_tool === true;
+  const wantFiles = pong.capabilities?.agent_files === true;
+  if (!wantTools && !wantFiles) return;
+  const subscriptions: Array<{ type: string }> = [];
+  if (wantTools) subscriptions.push({ type: "pane.tool_requested" });
+  if (wantFiles) subscriptions.push({ type: "agent.files_changed" });
   while (!signal.aborted && active === l) {
    try {
-    for await (const raw of l.link.stream("events.subscribe", { subscriptions: [{ type: "pane.tool_requested" }], events_v2: true }, signal)) {
+    for await (const raw of l.link.stream("events.subscribe", { subscriptions, events_v2: true }, signal)) {
      if (signal.aborted || active !== l) return;
      if (typeof raw !== "object" || raw === null) continue;
      const line = raw as Record<string, unknown>;
-     if (typeof line.event !== "string" || line.event.replaceAll(".", "_") !== "pane_tool_requested") continue;
-     const req = decodePaneToolRequest(line.data);
-     if (!req) continue;
-     if (!l.agents.some(a => a.pane_id === req.paneID)) continue;
-     emit("paneToolRequested", {
-      machineID: l.id,
-      session: "",
-      paneID: req.paneID,
-      tool: req.tool,
-      ...(req.path ? { path: req.path } : {}),
-      ...(req.terminalID ? { terminalID: req.terminalID } : {}),
-      requestedAtMs: req.requestedAtMs,
-     });
+     if (typeof line.event !== "string") continue;
+     const ev = line.event.replaceAll(".", "_");
+     if (wantTools && ev === "pane_tool_requested") {
+      const req = decodePaneToolRequest(line.data);
+      if (!req) continue;
+      if (!l.agents.some(a => a.pane_id === req.paneID)) continue;
+      emit("paneToolRequested", {
+       machineID: l.id,
+       session: "",
+       paneID: req.paneID,
+       tool: req.tool,
+       ...(req.path ? { path: req.path } : {}),
+       ...(req.terminalID ? { terminalID: req.terminalID } : {}),
+       requestedAtMs: req.requestedAtMs,
+      });
+     } else if (wantFiles && ev === "agent_files_changed") {
+      const data = line.data as Record<string, unknown> | null;
+      const paneID = typeof data?.pane_id === "string" ? data.pane_id.trim() : "";
+      const revision = typeof data?.revision === "number" ? data.revision : 0;
+      if (!paneID) continue;
+      if (!l.agents.some(a => a.pane_id === paneID)) continue;
+      emit("agentFilesChanged", {
+       machineID: l.id,
+       session: "",
+       paneID,
+       revision,
+      });
+     }
     }
    } catch {
     if (signal.aborted || active !== l) return;
@@ -1573,6 +1594,50 @@ export function createGuestDesk(env: DeskEnv) {
 
   async chatFile(token: string, filePath: string): Promise<ChatFile> {
    return readWebChatFile(token, filePath);
+  },
+
+  async chatAgentFiles(token: string, before: string, limit: number): Promise<AgentFilesResult> {
+   const v = viewOf(token);
+   const signal = within(v);
+   const pong = await v.active.client.ping(signal);
+   const caps = pong.capabilities as Record<string, boolean> | undefined;
+   if (caps?.agent_files !== true) {
+    return { supported: false, files: [], revision: 0 };
+   }
+   const params: Record<string, unknown> = { target: viewTarget(v) };
+   if (before.trim()) params.before = before.trim();
+   if (limit > 0) params.limit = Math.min(200, Math.floor(limit));
+   const res = await v.active.client.call<{
+    files: Array<{
+     id: string;
+     title: string;
+     path: string;
+     kind: string;
+     mime: string;
+     size?: number;
+     named_unix_ms: number;
+     exists: boolean;
+    }>;
+    revision: number;
+    before?: string;
+   }>("agent.files", params, "agent_files", "agent_files", signal);
+   viewOf(token);
+   const files: AgentFileItem[] = (res.files ?? []).map(f => ({
+    id: f.id,
+    title: f.title,
+    path: f.path,
+    kind: f.kind,
+    mime: f.mime,
+    ...(typeof f.size === "number" ? { size: f.size } : {}),
+    namedUnixMs: f.named_unix_ms ?? 0,
+    exists: f.exists !== false,
+   }));
+   return {
+    supported: true,
+    files,
+    revision: res.revision ?? 0,
+    ...(res.before ? { before: res.before } : {}),
+   };
   },
 
   async chatFileStat(token: string, filePath: string): Promise<ChatFileStat> {

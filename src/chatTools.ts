@@ -1,5 +1,13 @@
 import { ChatFilePreview } from "./chatFilePreview";
-import { openViewer as defaultOpenViewer, thumbnail as defaultThumbnail, type ChatFile, type ChatFileKind, type ChatFileViewer, type ViewerControl } from "./chatFiles";
+import {
+ openViewer as defaultOpenViewer,
+ setActiveChatFileToken,
+ thumbnail as defaultThumbnail,
+ type ChatFile,
+ type ChatFileKind,
+ type ChatFileViewer,
+ type ViewerControl,
+} from "./chatFiles";
 import { ChatToolFiles } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
@@ -135,6 +143,8 @@ export class ChatTools {
 
  /** Fallback & server file list for "Made in this chat". */
  private serverFiles: ChatFile[] | null = null;
+ private serverFilesSupported: boolean | null = null;
+ private serverFilesLoading = false;
  private fallbackFiles: ChatFile[] = [];
  private toolMentionedPaths: Array<{ path: string; namedAt: number }> = [];
  private lastEntries: readonly Entry[] = [];
@@ -367,6 +377,7 @@ export class ChatTools {
  }
 
  openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
+  setActiveChatFileToken(this.viewToken);
   const id = `file:${file.id}`;
   let existing = this.openTabs.find(t => t.id === id);
   if (!existing) {
@@ -542,14 +553,27 @@ export class ChatTools {
   );
  }
 
- private refreshServerFilesIfNeeded() {
+ refreshAgentFiles() {
   if (!this.actions.listFiles) return;
+  this.serverFilesLoading = true;
   void this.actions.listFiles().then(list => {
-   if (list) {
+   this.serverFilesLoading = false;
+   if (list === null) {
+    this.serverFiles = null;
+    this.serverFilesSupported = false;
+   } else {
     this.serverFiles = list;
-    if (this.activeId === "start") this.renderStartPage();
+    this.serverFilesSupported = true;
    }
-  }).catch(() => {});
+   if (this.activeId === "start") this.renderStartPage();
+  }).catch(() => {
+   this.serverFilesLoading = false;
+  });
+ }
+
+ private refreshServerFilesIfNeeded() {
+  if (!this.actions.listFiles || this.serverFilesLoading || this.serverFilesSupported !== null) return;
+  this.refreshAgentFiles();
  }
 
  private releaseMediaUrls(urls: string[]) {
@@ -807,6 +831,7 @@ export class ChatTools {
   }
 
   const files = this.currentFiles();
+  const usingFallback = this.serverFiles === null && (this.serverFilesSupported === false || !this.actions.listFiles);
   if (files.length > 0) {
    const grid = part("div", "panel-files-grid");
    const makeThumb = this.actions.thumbnail ?? defaultThumbnail;
@@ -824,8 +849,11 @@ export class ChatTools {
     grid.append(card);
    }
    wrap.append(grid);
+   if (usingFallback) {
+    wrap.append(part("p", "panel-files-note", "Showing files from loaded messages."));
+   }
   } else {
-   wrap.append(part("p", "panel-files-empty", "Files made in this chat appear here."));
+   wrap.append(part("p", "panel-files-empty", usingFallback ? "Files from loaded messages appear here." : "Files made in this chat appear here."));
   }
 
   const other = part("div", "panel-other-section");

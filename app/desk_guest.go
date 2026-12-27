@@ -872,8 +872,8 @@ func (d *Desk) GuestChatAvailable(ctx context.Context, token string) (GuestChat,
 	}, err
 }
 
-// followGuestToolRequests subscribes to pane.tool_requested on a guest link
-// when the host advertises capabilities.pane_show_tool and events_v2.
+// followGuestToolRequests subscribes to pane.tool_requested and agent.files_changed
+// on a guest link when the host advertises those capabilities and events_v2.
 func (d *Desk) followGuestToolRequests(ctx context.Context, l *link) {
 	if l.guestClient == nil {
 		return
@@ -882,11 +882,23 @@ func (d *Desk) followGuestToolRequests(ctx context.Context, l *link) {
 	if err != nil || ctx.Err() != nil {
 		return
 	}
-	if !l.guestClient.CachedPaneShowTool() || !herdrapi.CapabilityEventsV2.Supported(pong.Capabilities) {
+	if !herdrapi.CapabilityEventsV2.Supported(pong.Capabilities) {
 		return
 	}
+	wantTools := l.guestClient.CachedPaneShowTool()
+	wantFiles := l.guestClient.CachedAgentFiles()
+	if !wantTools && !wantFiles {
+		return
+	}
+	var subs []herdrapi.Subscription
+	if wantTools {
+		subs = append(subs, engine.PaneToolRequestedSubscription())
+	}
+	if wantFiles {
+		subs = append(subs, engine.AgentFilesChangedSubscription())
+	}
 	opts := engine.SubscribeOptions{
-		Subscriptions: []herdrapi.Subscription{engine.PaneToolRequestedSubscription()},
+		Subscriptions: subs,
 		Silence:       live.DefaultTiming.Silence,
 		Backoff:       live.DefaultTiming.Reconnect,
 		NoList:        true,
@@ -895,27 +907,44 @@ func (d *Desk) followGuestToolRequests(ctx context.Context, l *link) {
 		if e.Kind != engine.EventLine || e.Line == nil {
 			return
 		}
-		req := live.DecodeToolRequested(*e.Line)
-		if req == nil {
-			return
+		if wantTools {
+			if req := live.DecodeToolRequested(*e.Line); req != nil {
+				d.mu.Lock()
+				granted := ctx.Err() == nil && d.link == l && slices.ContainsFunc(l.agents, func(a herdrapi.AgentInfo) bool {
+					return a.PaneID == req.PaneID
+				})
+				d.mu.Unlock()
+				if granted {
+					PaneToolRequestedEvent.Broadcast(PaneToolRequested{
+						MachineID:     l.id,
+						Session:       "",
+						PaneID:        req.PaneID,
+						Tool:          req.Tool,
+						Path:          req.Path,
+						TerminalID:    req.TerminalID,
+						RequestedAtMs: req.RequestedAtMs,
+					})
+				}
+				return
+			}
 		}
-		d.mu.Lock()
-		granted := ctx.Err() == nil && d.link == l && slices.ContainsFunc(l.agents, func(a herdrapi.AgentInfo) bool {
-			return a.PaneID == req.PaneID
-		})
-		d.mu.Unlock()
-		if !granted {
-			return
+		if wantFiles {
+			if ch := live.DecodeAgentFilesChanged(*e.Line); ch != nil {
+				d.mu.Lock()
+				granted := ctx.Err() == nil && d.link == l && slices.ContainsFunc(l.agents, func(a herdrapi.AgentInfo) bool {
+					return a.PaneID == ch.PaneID
+				})
+				d.mu.Unlock()
+				if granted {
+					AgentFilesChangedEvent.Broadcast(AgentFilesChanged{
+						MachineID: l.id,
+						Session:   "",
+						PaneID:    ch.PaneID,
+						Revision:  ch.Revision,
+					})
+				}
+			}
 		}
-		PaneToolRequestedEvent.Broadcast(PaneToolRequested{
-			MachineID:     l.id,
-			Session:       "",
-			PaneID:        req.PaneID,
-			Tool:          req.Tool,
-			Path:          req.Path,
-			TerminalID:    req.TerminalID,
-			RequestedAtMs: req.RequestedAtMs,
-		})
 	})
 }
 
