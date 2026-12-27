@@ -8,10 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,7 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/jerryfane/herdrup-desktop/internal/ghraw"
 )
 
 const (
@@ -59,21 +58,7 @@ var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // GitHubFetcher reads from raw.githubusercontent.com; herdrup is public.
 func GitHubFetcher(ctx context.Context, commit, source string) ([]byte, error) {
-	url := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", Repo, commit, source)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	client := &http.Client{Timeout: time.Minute}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	return ghraw.Fetch(ctx, Repo, commit, source)
 }
 
 func sum(data []byte) string {
