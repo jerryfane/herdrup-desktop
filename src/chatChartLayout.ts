@@ -321,6 +321,31 @@ function thinXLabels(
   });
 }
 
+/** Wraps `label` into at most 2 lines that each fit within `maxPx`, or returns null if it cannot
+ *  be shown in full in <= 2 lines at `fontSize`. */
+function wrapLabelTwoLines(label: string, maxPx: number, fontSize: number): string[] | null {
+  const trimmed = label.trim();
+  if (!trimmed) return [""];
+  if (estimateTextWidth(trimmed, fontSize) <= maxPx) return [trimmed];
+  const words = trimmed.split(/\s+/);
+  if (words.length < 2) return null;
+  let line1 = "";
+  let splitIdx = -1;
+  for (let i = 0; i < words.length; i++) {
+    const next = line1 ? `${line1} ${words[i]}` : words[i]!;
+    if (estimateTextWidth(next, fontSize) <= maxPx) {
+      line1 = next;
+      splitIdx = i + 1;
+    } else {
+      break;
+    }
+  }
+  if (splitIdx <= 0 || splitIdx >= words.length) return null;
+  const line2 = words.slice(splitIdx).join(" ");
+  if (estimateTextWidth(line2, fontSize) <= maxPx) return [line1, line2];
+  return null;
+}
+
 function layoutLine(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayout {
   const n = chart.labels.length;
   const sCount = chart.series.length;
@@ -332,8 +357,45 @@ function layoutLine(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayout
   for (const s of chart.series) {
     for (const v of s.values) if (typeof v === "number") vals.push(v);
   }
+  const allZero = vals.length > 0 && vals.every((v) => v === 0);
   const minVal = vals.length ? Math.min(...vals) : 0;
   const maxVal = vals.length ? Math.max(...vals) : 1;
+
+  if (allZero) {
+    const L = 4;
+    const R = 48;
+    const h = 64;
+    const plotW = Math.max(80, w - L - R);
+    const lineY = 26;
+    const xAt = (i: number) => (n <= 1 ? L + plotW / 2 : L + (plotW * i) / (n - 1));
+    const xs = chart.labels.map((_, i) => xAt(i));
+    const primitives: SvgPrimitive[] = [
+      { kind: "path", d: `M0 ${lineY}H${(L + plotW + 10).toFixed(1)}`, stroke: CHART_COLORS.axis, strokeWidth: 1 },
+      { kind: "path", d: `M${xAt(0).toFixed(1)} ${lineY}H${xAt(Math.max(0, n - 1)).toFixed(1)}`, stroke: CHART_COLORS.brand, strokeWidth: 2.5, strokeLinecap: "round" },
+      { kind: "circle", cx: xAt(Math.max(0, n - 1)), cy: lineY, r: 4, fill: CHART_COLORS.text },
+      { kind: "text", x: xAt(Math.max(0, n - 1)) + 12, y: lineY + 4, text: formatNum(0, fmt, false, true), fill: CHART_COLORS.text, anchor: "start", size: 14, weight: 600 },
+    ];
+    for (const xl of thinXLabels(chart.labels, xs, L, L + plotW, 13, n - 1)) {
+      primitives.push({
+        kind: "text",
+        x: xl.x,
+        y: h - 4,
+        text: xl.text,
+        fill: xl.index === n - 1 ? CHART_COLORS.text : CHART_COLORS.textFaint,
+        anchor: xl.anchor,
+        size: 13,
+        weight: xl.index === n - 1 ? 600 : 400,
+      });
+    }
+    const hits: ChartHitTarget[] = chart.labels.map((label, i) => ({
+      x: xs[i]!,
+      y: lineY,
+      guideX: xs[i]!,
+      label,
+      items: chart.series.map((s, sIdx) => ({ name: s.name, value: formatNum(0, fmt, false, true), color: seriesColor(sIdx).color })),
+    }));
+    return { width: w, height: h, primitives, hits, legend: [], summary: `Line chart of ${sCount} series across ${n} points; all values are zero.` };
+  }
 
   // SPEC: Line may start above 0 only when its range is under 25% of its maximum.
   let domainMin: number;
@@ -594,6 +656,32 @@ function layoutBars(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayout
   for (const s of chart.series) {
     for (const v of s.values) if (typeof v === "number") vals.push(v);
   }
+  const hasNegative = vals.some((v) => v < 0);
+  const allZero = vals.length > 0 && vals.every((v) => v === 0);
+
+  // SPEC: `bars` with one series, no negative values and at most 12 rows whose labels cannot ALL
+  // be shown in full at the current width (up to two lines each) is drawn with the `ranking`
+  // layout at that width. A layout decision; the parsed type stays `bars`.
+  let wrappedLabels: string[][] | null = null;
+  if (sCount === 1 && !hasNegative && n <= 12) {
+    const slotW = w / Math.max(1, n);
+    const maxLabelPx = Math.max(20, slotW - 10);
+    const lines: string[][] = [];
+    let allFit = true;
+    for (const label of chart.labels) {
+      const wLines = wrapLabelTwoLines(label, maxLabelPx, 13);
+      if (!wLines) {
+        allFit = false;
+        break;
+      }
+      lines.push(wLines);
+    }
+    if (!allFit) {
+      return layoutRanking(chart, w, fmt);
+    }
+    wrappedLabels = lines;
+  }
+
   const minVal = vals.length ? Math.min(0, ...vals) : 0;
   const maxVal = vals.length ? Math.max(0, ...vals) : 1;
   const yScale = niceTicks(minVal, maxVal === minVal ? minVal + 1 : maxVal, 3);
@@ -612,11 +700,13 @@ function layoutBars(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayout
   }
   const activeRow = hlLabel >= 0 ? hlLabel : maxRowIdx;
 
-  const TOP = 28;
-  const B = minVal < 0 ? 36 : 28;
-  const h = Math.min(240, Math.max(185, Math.round(w * 0.44)));
-  const plotH = Math.max(60, h - TOP - B);
-  const yAt = (v: number) => TOP + plotH * (1 - (v - yScale.min) / ySpan);
+  const hasTwoLine = wrappedLabels?.some((lines) => lines.length > 1) ?? false;
+  const TOP = allZero ? 22 : 28;
+  const B = hasTwoLine ? 44 : minVal < 0 ? 36 : 28;
+  const normalH = Math.min(240, Math.max(185, Math.round(w * 0.44)));
+  const h = allZero ? Math.min(Math.floor(normalH / 3), TOP + B + 8) : normalH;
+  const plotH = Math.max(4, h - TOP - B);
+  const yAt = (v: number) => (allZero ? h - B : TOP + plotH * (1 - (v - yScale.min) / ySpan));
   const zeroY = yAt(0);
 
   const primitives: SvgPrimitive[] = [];
@@ -660,12 +750,12 @@ function layoutBars(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayout
 
       const bx = groupX + sIdx * (barW + innerGap);
       const vy = yAt(v);
-      const bh = Math.abs(vy - zeroY);
-      const by = v >= 0 ? vy : zeroY;
+      const bh = allZero ? 2 : Math.abs(vy - zeroY);
+      const by = allZero ? zeroY - 2 : v >= 0 ? vy : zeroY;
       if (v >= 0) topY = Math.min(topY, by);
 
       const d = v >= 0
-        ? roundedTopBarPath(bx, by, barW, Math.max(1, bh), radius)
+        ? roundedTopBarPath(bx, by, barW, Math.max(1, bh), allZero ? 1 : radius)
         : roundedBottomBarPath(bx, by, barW, Math.max(1, bh), radius);
       primitives.push({ kind: "path", d, fill, opacity });
 
@@ -687,26 +777,46 @@ function layoutBars(chart: ChartModel, w: number, fmt: ValueFormat): ChartLayout
     hits.push({
       x: groupX + groupW / 2,
       y: topY,
-      rect: { x: i * slotW, y: TOP, width: slotW, height: plotH },
+      rect: { x: i * slotW, y: TOP, width: slotW, height: Math.max(24, plotH) },
       label: chart.labels[i]!,
       items,
     });
   }
 
-  // X-axis labels.
-  const xLabels = thinXLabels(chart.labels, xs, 0, w, 13, sCount === 1 ? activeRow : -1);
-  for (const xl of xLabels) {
-    const isHl = sCount === 1 && xl.index === activeRow;
-    primitives.push({
-      kind: "text",
-      x: xl.x,
-      y: h - 4,
-      text: xl.text,
-      fill: isHl ? CHART_COLORS.text : CHART_COLORS.textFaint,
-      anchor: xl.anchor,
-      size: 13,
-      weight: isHl ? 600 : 400,
-    });
+  // X-axis labels: full (up to 2 lines) for <=12 single-series non-negative bars, else thinned.
+  if (wrappedLabels) {
+    for (let i = 0; i < n; i++) {
+      const lines = wrappedLabels[i]!;
+      const isHl = i === activeRow;
+      const baseY = zeroY + 18;
+      lines.forEach((line, li) => {
+        primitives.push({
+          kind: "text",
+          x: xs[i]!,
+          y: baseY + li * 16,
+          text: line,
+          fill: isHl ? CHART_COLORS.text : CHART_COLORS.textFaint,
+          anchor: "middle",
+          size: 13,
+          weight: isHl ? 600 : 400,
+        });
+      });
+    }
+  } else {
+    const xLabels = thinXLabels(chart.labels, xs, 0, w, 13, sCount === 1 ? activeRow : -1);
+    for (const xl of xLabels) {
+      const isHl = sCount === 1 && xl.index === activeRow;
+      primitives.push({
+        kind: "text",
+        x: xl.x,
+        y: h - 4,
+        text: xl.text,
+        fill: isHl ? CHART_COLORS.text : CHART_COLORS.textFaint,
+        anchor: xl.anchor,
+        size: 13,
+        weight: isHl ? 600 : 400,
+      });
+    }
   }
 
   const legend: ChartLegendItem[] =
@@ -733,15 +843,17 @@ function layoutStacked(chart: ChartModel, w: number, fmt: ValueFormat): ChartLay
   const totals = chart.labels.map((_, i) =>
     chart.series.reduce((acc, s) => acc + (typeof s.values[i] === "number" ? Math.max(0, s.values[i] as number) : 0), 0),
   );
+  const allZero = totals.every((t) => t === 0);
   const maxTotal = Math.max(1, ...totals);
   const yScale = niceTicks(0, maxTotal, 3);
   const ySpan = yScale.max || 1;
 
-  const TOP = 26;
+  const TOP = allZero ? 20 : 26;
   const B = 28;
-  const h = Math.min(240, Math.max(185, Math.round(w * 0.44)));
-  const plotH = Math.max(60, h - TOP - B);
-  const yAt = (v: number) => TOP + plotH * (1 - v / ySpan);
+  const normalH = Math.min(240, Math.max(185, Math.round(w * 0.44)));
+  const h = allZero ? Math.min(Math.floor(normalH / 3), TOP + B + 8) : normalH;
+  const plotH = Math.max(4, h - TOP - B);
+  const yAt = (v: number) => (allZero ? h - B : TOP + plotH * (1 - v / ySpan));
   const zeroY = yAt(0);
 
   const primitives: SvgPrimitive[] = [];

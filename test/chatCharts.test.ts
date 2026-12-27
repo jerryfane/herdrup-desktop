@@ -116,6 +116,48 @@ describe("chat chart layout invariants", () => {
     }
   });
 
+  test("bars with <=12 non-negative rows whose labels cannot fit in full draws as ranking at that width", () => {
+    const md = [
+      ":::chart Long labels",
+      "type: bars",
+      "| Category | Count |",
+      "|---|---:|",
+      "| Handmade ceramic espresso cup with saucer | 42 |",
+      "| Scented soy wax candle gift bundle | 67 |",
+      "| Seasonal limited edition studio box | 91 |",
+      "| Recycled kraft wrapping paper roll | 24 |",
+      ":::",
+    ].join("\n");
+    const parsed = parseChartDirective(findFirstChartDirective(marked.lexer(md))!);
+    expect(parsed.kind).toBe("chart");
+    if (parsed.kind !== "chart") return;
+    expect(parsed.chart.type).toBe("bars");
+    const layout = layoutChart(parsed.chart, 360);
+    // Ranking layout draws horizontal rect tracks (one per row) and includes every row's value and label.
+    expect(layout.summary.startsWith("Ranking chart")).toBe(true);
+    const texts = layout.primitives.filter((p) => p.kind === "text").map((p) => p.text);
+    expect(texts).toContain("42");
+    expect(texts).toContain("67");
+    expect(texts).toContain("91");
+    expect(texts).toContain("24");
+    expect(texts.filter((t) => !/^\d+$/.test(t)).length).toBe(4);
+  });
+
+  test("all-zero bars, line, and stacked charts are flat (at most a third of normal height)", () => {
+    const barMd = ":::chart Zero bars\ntype: bars\n| Day | Errors |\n|---|---:|\n| Mon | 0 |\n| Tue | 0 |\n| Wed | 0 |\n:::";
+    const lineMd = ":::chart Zero line\ntype: line\n| Day | Errors |\n|---|---:|\n| Mon | 0 |\n| Tue | 0 |\n| Wed | 0 |\n:::";
+    const stackMd = ":::chart Zero stack\ntype: stacked\n| Day | A | B |\n|---|---:|---:|\n| Mon | 0 | 0 |\n| Tue | 0 | 0 |\n:::";
+    for (const md of [barMd, lineMd, stackMd]) {
+      const parsed = parseChartDirective(findFirstChartDirective(marked.lexer(md))!);
+      expect(parsed.kind).toBe("chart");
+      if (parsed.kind !== "chart") continue;
+      for (const w of [360, 700, 1000]) {
+        const layout = layoutChart(parsed.chart, w);
+        expect(layout.height).toBeLessThanOrEqual(70);
+      }
+    }
+  });
+
   test("withChartCollector strips consumed options line and keeps prose before/after table", () => {
     const md = [
       ":::chart Weekly trend",

@@ -15,11 +15,10 @@ function observeChartStage(el: Element, onWidth: (width: number) => void): void 
     sharedObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const target = entry.target;
-        if (!target.isConnected) {
-          sharedObserver?.unobserve(target);
-          resizeHandlers.delete(target);
-          continue;
-        }
+        // Skip detached targets without unobserving: a chart detached and re-attached
+        // (chat switch, virtualized list reuse) must continue receiving width updates.
+        // ResizeObserver holds targets weakly and handlers live in a WeakMap.
+        if (!target.isConnected) continue;
         const width = Math.round(entry.contentRect.width);
         if (width <= 0) continue;
         resizeHandlers.get(target)?.(width);
