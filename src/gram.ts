@@ -85,12 +85,21 @@ function guestCanWrite(): boolean {
   return recipient !== null && (!recipient.folder || guestFolderMember(recipient) !== null);
 }
 
+/** MyGo runs the page's calls concurrently, in no order, and one render can show a backend and hide
+ *  it again: each call waits for the one before, so a backend ends as the page last said. */
+let visibleCalls: Promise<void> = Promise.resolve();
+function setVisible(on: boolean) {
+  const send = guest ? Desk.guestGramSetVisible : Desk.gramSetVisible;
+  const call = () => send(on);
+  visibleCalls = visibleCalls.then(call, call);
+}
+
 /** Switches Gram between the owner's and the guest's (#697). While Gram shows, the outgoing
  *  backend is hidden first and the incoming one shown, so a later showGram(false) hides the one
  *  that is visible: the other's polling and staged uploads never run on behind another page. */
 export function setGuestGram(on: boolean) {
   if (on === (guest !== null)) return;
-  if (shown) void (guest ? Desk.guestGramSetVisible(false) : Desk.gramSetVisible(false));
+  if (shown) setVisible(false);
   clearScrollSweep();
   cancelLanding();
   markReadScheduler.reset();
@@ -109,13 +118,13 @@ export function setGuestGram(on: boolean) {
     guest = null;
     guestPicked = null;
     guestMember = null;
-    if (shown) void Desk.gramSetVisible(true);
+    if (shown) setVisible(true);
     void Desk.gramState().then(onSnapshot);
     return;
   }
   const none: GuestGramSnapshot = { active: false, grants: [], recipient: "", saved: [] };
   guest = { raw: none, selected: guestSelected, view: guestGramView(none, guestSelected, guestPicked) };
-  if (shown) void Desk.guestGramSetVisible(true);
+  if (shown) setVisible(true);
   void Desk.guestGramState().then(onGuestSnapshot);
 }
 
@@ -2988,7 +2997,7 @@ export function showGram(on: boolean) {
   page.hidden = !on;
   side.hidden = !on;
   if (!on) prompts?.hide();
-  void (guest ? Desk.guestGramSetVisible(on) : Desk.gramSetVisible(on));
+  setVisible(on);
   if (on) {
     markReadScheduler.clearBackoff();
     landed = false;

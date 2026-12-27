@@ -2216,3 +2216,24 @@ test("automatic fallback from an unshared selected grant to All agents does not 
   await flushMicrotasks();
   expect(newPill.hidden).toBe(true);
 });
+
+// Leaving a shared agent for the hosts screen from its Gram shows the owner's Gram and hides it in
+// one render. Go runs both calls at once: here a show takes effect after a hide sent right behind it.
+test("Gram ends hidden when one render shows a backend and hides it again", async () => {
+  const visible: Record<string, unknown> = {};
+  const settling = (method: string) => async (on: unknown) => {
+    if (on) await flushMicrotasks(3);
+    visible[method] = on;
+  };
+  answers["Desk.GramSetVisible"] = settling("owner");
+  answers["Desk.GuestGramSetVisible"] = settling("guest");
+  gram.setGuestGram(true);
+  gram.showGram(true);
+  await flushMicrotasks(40);
+  expect(visible).toEqual({ guest: true });
+
+  gram.setGuestGram(false);
+  gram.showGram(false);
+  await flushMicrotasks(40);
+  expect(visible).toEqual({ guest: false, owner: false });
+});
