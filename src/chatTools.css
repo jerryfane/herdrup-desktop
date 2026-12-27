@@ -173,7 +173,15 @@
  .interaction-toolbar:has(> .tools-toggle:not([hidden])):has(> .chat-terminal-switch:not([hidden])):not([data-find-open="true"]) { grid-template-columns: auto minmax(0, 1fr) auto; }
  .interaction-toolbar:has(> .chat-terminal-switch:not([hidden])):not([data-find-open="true"]) > .tools-toggle { grid-column: 3; grid-row: 2; justify-self: end; margin-block: -4px; }
 }
-/* 320 px: a centred Topics | Chat | Terminal would reach under the tools button. */
+/* A guest's Topics | Chat | Terminal | Gram: centred, its end would reach under the tools button. */
+@container agent-detail (max-width: 410px) {
+ .interaction-toolbar:has(> .tools-toggle:not([hidden])) > .chat-terminal-switch:has(> .mode-topics:not([hidden])):has(> .mode-gram:not([hidden])) { justify-self: start; }
+}
+/* 360 px: four do not fit beside it at their full width. */
+@container agent-detail (max-width: 375px) {
+ .agent-detail .interaction-toolbar:has(> .tools-toggle:not([hidden])) > .chat-terminal-switch:has(> .mode-topics:not([hidden])):has(> .mode-gram:not([hidden])) > button { padding: 0 10px; }
+}
+/* 320 px: a centred Topics | Chat | Terminal would reach under it too. */
 @container agent-detail (max-width: 350px) {
  .interaction-toolbar:has(> .tools-toggle:not([hidden])) > .chat-terminal-switch { justify-self: start; }
 }

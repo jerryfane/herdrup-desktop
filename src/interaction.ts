@@ -1663,6 +1663,7 @@ class Detail {
     const share = (await Desk.state().catch(() => null))?.guest?.access;
     const grant = share ? grantKey(share) : null;
     const gram = button("Gram", () => window.dispatchEvent(new CustomEvent("guest-gram", { detail: grant })));
+    gram.className = "mode-gram"; // chatTools.css makes room for four modes on a phone
     gram.hidden = !view.guestGram; this.guestGramButton = gram;
    }
    await this.acceptChat(view, chat, modes);
