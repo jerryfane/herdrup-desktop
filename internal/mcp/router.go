@@ -83,6 +83,9 @@ type Router struct {
 	mu     sync.Mutex
 	own    map[string]*ownConn
 	guests map[string]*guestConn
+	// dialing holds one slot per own machine: whoever fills it dials, the
+	// others wait and share the result.
+	dialing map[string]chan struct{}
 }
 
 // NewRouter creates a Router backed by opts.DataDir.
@@ -107,6 +110,7 @@ func NewRouter(opts RouterOptions) *Router {
 		pollInterval: poll,
 		own:          map[string]*ownConn{},
 		guests:       map[string]*guestConn{},
+		dialing:      map[string]chan struct{}{},
 	}
 }
 
@@ -199,7 +203,7 @@ func (r *Router) handleListAgents(ctx context.Context, _ json.RawMessage) (CallT
 			}
 			list, err := client.AgentList(ctx, herdrapi.AgentListParams{})
 			if err != nil {
-				r.dropOwn(m.ID())
+				r.dropOwn(m.ID(), client)
 				out.Errors = append(out.Errors, ListError{Kind: "own", Target: m.ID(), Message: err.Error()})
 				continue
 			}
@@ -363,14 +367,34 @@ func (r *Router) resolveAgent(ctx context.Context, agentID string) (*resolvedAge
 	}
 }
 
+// ownClient returns the client for m, dialing when there is no connection or
+// the last one has ended.
 func (r *Router) ownClient(ctx context.Context, m SavedMachine) (*engine.Client, error) {
 	id := m.ID()
 	r.mu.Lock()
-	if existing, ok := r.own[id]; ok {
+	if client := r.liveOwn(id); client != nil {
 		r.mu.Unlock()
-		return existing.client, nil
+		return client, nil
+	}
+	slot := r.dialing[id]
+	if slot == nil {
+		slot = make(chan struct{}, 1)
+		r.dialing[id] = slot
 	}
 	r.mu.Unlock()
+
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	r.mu.Lock()
+	client := r.liveOwn(id)
+	r.mu.Unlock()
+	if client != nil {
+		return client, nil
+	}
 
 	if m.KeyPath == "" {
 		return nil, fmt.Errorf("machine %s has no SSH keyPath configured (password-only machines are not supported by herdrup-mcp)", id)
@@ -393,24 +417,52 @@ func (r *Router) ownClient(ctx context.Context, m SavedMachine) (*engine.Client,
 	}
 	ec := engine.New(engine.Bridge(bc))
 	r.mu.Lock()
-	if existing, ok := r.own[id]; ok {
-		r.mu.Unlock()
-		_ = bc.Close()
-		return existing.client, nil
-	}
 	r.own[id] = &ownConn{machine: m, bridge: bc, client: ec}
 	r.mu.Unlock()
 	return ec, nil
 }
 
-func (r *Router) dropOwn(id string) {
+// liveOwn returns the cached client for id, or nil when there is none or its
+// connection has ended. r.mu must be held.
+func (r *Router) liveOwn(id string) *engine.Client {
+	c := r.own[id]
+	if c == nil {
+		return nil
+	}
+	select {
+	case <-c.client.Done():
+		return nil
+	default:
+		return c.client
+	}
+}
+
+// dropOwn closes client's connection. It leaves a newer connection to the
+// same machine alone.
+func (r *Router) dropOwn(id string, client *engine.Client) {
 	r.mu.Lock()
 	c := r.own[id]
+	if c == nil || c.client != client {
+		r.mu.Unlock()
+		return
+	}
 	delete(r.own, id)
 	r.mu.Unlock()
-	if c != nil {
-		_ = c.bridge.Close()
+	_ = c.bridge.Close()
+}
+
+// refresh gives ra a live client again: wait_for_reply holds ra far longer
+// than a connection may last. Guest transports dial for themselves.
+func (r *Router) refresh(ctx context.Context, ra *resolvedAgent) error {
+	if ra.kind != "own" {
+		return nil
 	}
+	client, err := r.ownClient(ctx, *ra.machine)
+	if err != nil {
+		return err
+	}
+	ra.client = client
+	return nil
 }
 
 func (r *Router) guestClient(access guest.Access, identity guest.Identity) (*guestConn, error) {
@@ -776,7 +828,20 @@ func (r *Router) handleWaitForReply(ctx context.Context, raw json.RawMessage) (C
 
 func (r *Router) agentStatus(ctx context.Context, ra *resolvedAgent) (herdrapi.AgentStatus, error) {
 	if ra.kind == "own" {
+		if err := r.refresh(ctx, ra); err != nil {
+			return "", err
+		}
 		list, err := ra.client.AgentList(ctx, herdrapi.AgentListParams{})
+		var apiErr *bridge.APIError
+		if err != nil && ctx.Err() == nil && !errors.As(err, &apiErr) {
+			// The connection dropped under this poll. Listing changes
+			// nothing, so ask once more on a new connection.
+			r.dropOwn(ra.machine.ID(), ra.client)
+			if err := r.refresh(ctx, ra); err != nil {
+				return "", err
+			}
+			list, err = ra.client.AgentList(ctx, herdrapi.AgentListParams{})
+		}
 		if err != nil {
 			return "", err
 		}
@@ -802,6 +867,9 @@ func (r *Router) agentStatus(ctx context.Context, ra *resolvedAgent) (herdrapi.A
 func (r *Router) latestReply(ctx context.Context, agentID string, ra *resolvedAgent) (string, string) {
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if err := r.refresh(readCtx, ra); err != nil {
+		return "", ""
+	}
 	res, err := r.readAgent(readCtx, agentID, ra, DefaultReadLimit, DefaultReadMaxChars)
 	if err != nil {
 		return "", ""

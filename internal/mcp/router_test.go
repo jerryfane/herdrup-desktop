@@ -374,12 +374,10 @@ func TestGuestSendRefusal(t *testing.T) {
 	}
 }
 
-// TestOwnAndGuestRouting exercises both an own SSH machine (via fakeherdr.Server)
-// and a guest share (via fakeherdr.GuestRelay) in the same MCP server.
-func TestOwnAndGuestRouting(t *testing.T) {
-	dir := t.TempDir()
-
-	// --- Set up fake own SSH machine ---
+// startOwnMachine serves srv over SSH and saves it in dir as the user's own
+// machine. It returns the machine's ID.
+func startOwnMachine(t *testing.T, dir string, srv *fakeherdr.Server) string {
+	t.Helper()
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -404,12 +402,43 @@ func TestOwnAndGuestRouting(t *testing.T) {
 	if err := os.WriteFile(keyPath, pem.EncodeToMemory(pemBlock), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	srv.HostKey, srv.Authorized = hostSigner, sshClientPub
+	addr, err := srv.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
 
+	host, portStr, _ := net.SplitHostPort(addr)
+	port, _ := strconv.Atoi(portStr)
+	if err := bridge.NewFilePinStore(filepath.Join(dir, "host-keys.json")).SetPin(addr, bridge.Fingerprint(hostSigner.PublicKey())); err != nil {
+		t.Fatal(err)
+	}
+	machinesJSON, _ := json.Marshal(machineStoreFile{
+		Active: "dev@" + addr,
+		Machines: []SavedMachine{{
+			Nickname: "Dev Box",
+			Host:     host,
+			Port:     port,
+			User:     "dev",
+			KeyPath:  keyPath,
+		}},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "machines.json"), machinesJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return "dev@" + addr
+}
+
+// TestOwnAndGuestRouting exercises both an own SSH machine (via fakeherdr.Server)
+// and a guest share (via fakeherdr.GuestRelay) in the same MCP server.
+func TestOwnAndGuestRouting(t *testing.T) {
+	dir := t.TempDir()
+
+	// --- Set up fake own SSH machine ---
 	var ownMu sync.Mutex
 	ownReply := "own initial"
 	ownSrv := &fakeherdr.Server{
-		HostKey:    hostSigner,
-		Authorized: sshClientPub,
 		Handle: func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
 			ownMu.Lock()
 			defer ownMu.Unlock()
@@ -460,30 +489,7 @@ func TestOwnAndGuestRouting(t *testing.T) {
 			}
 		},
 	}
-	ownAddr, err := ownSrv.Listen("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ownSrv.Close()
-
-	host, portStr, _ := net.SplitHostPort(ownAddr)
-	port, _ := strconv.Atoi(portStr)
-	if err := bridge.NewFilePinStore(filepath.Join(dir, "host-keys.json")).SetPin(ownAddr, bridge.Fingerprint(hostSigner.PublicKey())); err != nil {
-		t.Fatal(err)
-	}
-	machinesJSON, _ := json.Marshal(machineStoreFile{
-		Active: "dev@" + ownAddr,
-		Machines: []SavedMachine{{
-			Nickname: "Dev Box",
-			Host:     host,
-			Port:     port,
-			User:     "dev",
-			KeyPath:  keyPath,
-		}},
-	})
-	if err := os.WriteFile(filepath.Join(dir, "machines.json"), machinesJSON, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	startOwnMachine(t, dir, ownSrv)
 
 	// --- Set up fake guest share ---
 	var guestMu sync.Mutex
@@ -612,6 +618,202 @@ func TestOwnAndGuestRouting(t *testing.T) {
 	_ = json.Unmarshal([]byte(waitGuest), &guestWaitRes)
 	if guestWaitRes.Reply != "guest got: Dev (via HerdrUp): hello guest" {
 		t.Fatalf("guest reply = %q", guestWaitRes.Reply)
+	}
+}
+
+// ownMachineRouter serves one own machine whose agent answers handle's
+// methods, with an MCP server that has already read from it once.
+func ownMachineRouter(t *testing.T, handle func(srv *fakeherdr.Server, method string) (any, *fakeherdr.APIError)) (*fakeherdr.Server, *Router, *Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	fake := &fakeherdr.Server{}
+	fake.Handle = func(method string, _ json.RawMessage) (any, *fakeherdr.APIError) {
+		if result, apiErr := handle(fake, method); result != nil || apiErr != nil {
+			return result, apiErr
+		}
+		switch method {
+		case "ping":
+			return map[string]any{
+				"type":         "pong",
+				"version":      "0.9.5",
+				"protocol":     22,
+				"capabilities": map[string]bool{"agent_transcript": true},
+			}, nil
+		case "agent.list":
+			return ownAgentWithStatus("idle"), nil
+		case "agent.transcript":
+			return map[string]any{
+				"type":       "agent_transcript",
+				"pane_id":    "w1:p1",
+				"agent":      "omp",
+				"session_id": "own-sess",
+				"after":      "c1",
+				"entries": []map[string]any{
+					{"kind": "reply", "id": "r1", "final": true, "text": "all done", "ts_ms": 100},
+				},
+			}, nil
+		case "agent.prompt":
+			return map[string]any{"type": "agent_prompted", "delivery": "submitted"}, nil
+		default:
+			return nil, &fakeherdr.APIError{Code: "unknown_method", Message: method}
+		}
+	}
+	id := startOwnMachine(t, dir, fake)
+	router := NewRouter(RouterOptions{DataDir: dir, PollInterval: 20 * time.Millisecond})
+	t.Cleanup(router.Close)
+	srv := NewServer(ServerInfo{Name: "herdrup-mcp", Version: "test"})
+	router.RegisterTools(srv)
+	agent := formatOwnAgentID(id, "w1:p1")
+	if text, isErr := callTool(t, srv, "read_agent", map[string]any{"agent": agent}); isErr {
+		t.Fatalf("first read: %s", text)
+	}
+	return fake, router, srv, agent
+}
+
+func ownAgentWithStatus(status string) map[string]any {
+	return map[string]any{
+		"type": "agent_list",
+		"agents": []map[string]any{{
+			"pane_id":      "w1:p1",
+			"terminal_id":  "%1",
+			"workspace_id": "w1",
+			"tab_id":       "t1",
+			"name":         "Own Coder",
+			"agent":        "omp",
+			"agent_status": status,
+			"focused":      true,
+			"revision":     1,
+		}},
+	}
+}
+
+func noOverride(*fakeherdr.Server, string) (any, *fakeherdr.APIError) { return nil, nil }
+
+// waitOwnEnded waits until the router's own connections have ended.
+func waitOwnEnded(t *testing.T, router *Router) {
+	t.Helper()
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	for id, c := range router.own {
+		select {
+		case <-c.client.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatalf("connection to %s did not end", id)
+		}
+	}
+}
+
+func TestOwnMachineRedialsAfterDrop(t *testing.T) {
+	for _, tool := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"list_agents", map[string]any{}},
+		{"read_agent", map[string]any{}},
+		{"send_message", map[string]any{"message": "hello"}},
+		{"wait_for_reply", map[string]any{"timeout_seconds": 10}},
+	} {
+		t.Run(tool.name, func(t *testing.T) {
+			fake, router, srv, agent := ownMachineRouter(t, noOverride)
+			fake.DropConns()
+			waitOwnEnded(t, router)
+
+			if tool.name != "list_agents" {
+				tool.args["agent"] = agent
+			}
+			text, isErr := callTool(t, srv, tool.name, tool.args)
+			if isErr || strings.Contains(text, `"errors"`) {
+				t.Fatalf("%s after a dropped connection: %s", tool.name, text)
+			}
+			if got := fake.Conns(); got != 2 {
+				t.Fatalf("connections = %d, want 2", got)
+			}
+		})
+	}
+}
+
+// A connection that drops while wait_for_reply polls does not end the wait.
+func TestWaitForReplySurvivesDrop(t *testing.T) {
+	var mu sync.Mutex
+	polls := 0
+	_, _, srv, agent := ownMachineRouter(t, func(fake *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+		if method != "agent.list" {
+			return nil, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		polls++
+		switch polls {
+		case 1:
+			return ownAgentWithStatus("working"), nil
+		case 2:
+			fake.DropConns()
+		}
+		return ownAgentWithStatus("idle"), nil
+	})
+
+	text, isErr := callTool(t, srv, "wait_for_reply", map[string]any{"agent": agent, "timeout_seconds": 10})
+	if isErr {
+		t.Fatalf("wait_for_reply: %s", text)
+	}
+	var got WaitForReplyResult
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "idle" || got.Reply != "all done" || got.TimedOut {
+		t.Fatalf("wait_for_reply = %+v", got)
+	}
+}
+
+// A message whose answer was lost may have arrived, so it is reported as
+// failed and never sent again. The next call works.
+func TestSendMessageNotResentAfterLostAnswer(t *testing.T) {
+	var mu sync.Mutex
+	prompts := 0
+	_, router, srv, agent := ownMachineRouter(t, func(fake *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+		if method == "agent.prompt" {
+			mu.Lock()
+			prompts++
+			mu.Unlock()
+			fake.DropConns()
+		}
+		return nil, nil
+	})
+
+	if text, isErr := callTool(t, srv, "send_message", map[string]any{"agent": agent, "message": "hello"}); !isErr {
+		t.Fatalf("send_message with a lost answer succeeded: %s", text)
+	}
+	waitOwnEnded(t, router)
+	if text, isErr := callTool(t, srv, "read_agent", map[string]any{"agent": agent}); isErr {
+		t.Fatalf("read_agent after the drop: %s", text)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if prompts != 1 {
+		t.Fatalf("message sent %d times, want 1", prompts)
+	}
+}
+
+func TestConcurrentCallsRedialOnce(t *testing.T) {
+	fake, router, _, agent := ownMachineRouter(t, noOverride)
+	fake.DropConns()
+	waitOwnEnded(t, router)
+
+	args, _ := json.Marshal(map[string]any{"agent": agent})
+	errs := make(chan error, 8)
+	for range cap(errs) {
+		go func() {
+			_, err := router.handleReadAgent(context.Background(), args)
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Errorf("read_agent: %v", err)
+		}
+	}
+	if got := fake.Conns(); got != 2 {
+		t.Fatalf("connections = %d, want 2: one before the drop, one after", got)
 	}
 }
 
