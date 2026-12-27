@@ -46,9 +46,14 @@ func TestGitmootMessageShowCapabilityAndFetch(t *testing.T) {
 			}
 			if method == "gitmoot.message.show" {
 				var p struct {
-					ID string `json:"id"`
+					ID     string `json:"id"`
+					Target string `json:"target"`
 				}
 				_ = json.Unmarshal(raw, &p)
+				// A restarted herdr knows the message only by the chat that shows it.
+				if p.Target != "w1:p1" {
+					return nil, &fakeherdr.APIError{Code: "gitmoot_message_unavailable", Message: "not associated with an open chat"}
+				}
 				if p.ID == "702409" {
 					return map[string]any{
 						"type":       "gitmoot_message",

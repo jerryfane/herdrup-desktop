@@ -1633,7 +1633,7 @@ export function createGuestDesk(env: DeskEnv) {
     message?: string;
     created_at?: string;
     kind?: string;
-   }>("gitmoot.message.show", { id: trimmed }, "gitmoot_message", "gitmoot_message_show", signal);
+   }>("gitmoot.message.show", { id: trimmed, target: viewTarget(v) }, "gitmoot_message", "gitmoot_message_show", signal);
    return {
     id: String(raw.id),
     ...(raw.thread_id != null && String(raw.thread_id) !== "" ? { thread_id: String(raw.thread_id) } : {}),
