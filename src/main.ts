@@ -33,6 +33,7 @@ import { initStarAsk } from "./starAsk";
 import { initAppUpdateAsk } from "./appUpdateAsk";
 import { initWebAccess } from "./webAccess";
 import { initMcpConnect } from "./mcpConnect";
+import { showToast } from "./notices";
 import { errorText } from "./errors";
 import { appUpdateNewer, appUpdatesShown, watchAppUpdate } from "./appUpdates";
 import { badge, initialTile, placeInitials, rowAvatar, updateRowAvatar } from "./faces";
@@ -1023,6 +1024,10 @@ window.addEventListener("guest-gram", event => {
 
 // Photos that failed are asked for again once the connection is back up (avatars.ts).
 trackPhotoConnections(events);
+// Android: a removed machine or share whose alerts could not be turned off (app/desk_push.go).
+events.pushStillRegistered.on(({ label }) => {
+ showToast({ title: `${label} may still send alerts here`, detail: "It was removed, but could not be reached to turn its alerts off.", tone: "waiting", duration: null });
+});
 events.stateChanged.on((s) => {
   // A web owner's link admitted under another scope: the bar's create buttons follow it.
   const writesChanged = ownerWrites(s) !== ownerWrites(state);
