@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
 )
 
 func TestInteractivePageServeAndHeaders(t *testing.T) {
@@ -306,15 +312,22 @@ func TestInteractivePageContentRulesValidWebKitJSON(t *testing.T) {
 }
 
 func TestIsBlockedPageRootDir(t *testing.T) {
+	// Outside any cwd: system folders and dot folders are blocked; temp folders are allowed.
 	blocked := []string{
 		"/",
 		"/etc",
 		"/etc/nginx",
 		"/var/log",
-		"/private/var/folders/x",
+		"/var/www/shop",
 		"/Users/owner/.ssh",
 		"/work/.git/hooks",
 		"/proc/self",
+		`C:\Windows\System32`,
+		"C:/Windows",
+		"c:/windows/system32",
+		"C:/",
+		"/tmp/.ssh",
+		"/private/tmp/app/.git",
 	}
 	for _, dir := range blocked {
 		if !isBlockedPageRootDir(dir) {
@@ -324,10 +337,262 @@ func TestIsBlockedPageRootDir(t *testing.T) {
 	allowed := []string{
 		"/Users/owner/work/shop",
 		"/home/dev/project/dist",
+		"C:/Users/owner/work/shop",
+		"/tmp/demo",
+		"/private/tmp/demo",
+		"/var/folders/ab/cd/T/page",
+		"/private/var/folders/ab/cd/T/page",
+		`C:\Users\owner\AppData\Local\Temp\page`,
+		"C:/Windows/Temp/page",
 	}
 	for _, dir := range allowed {
 		if isBlockedPageRootDir(dir) {
 			t.Errorf("isBlockedPageRootDir(%q) = true, want false", dir)
 		}
+	}
+}
+
+func TestIsBlockedPageRootDirForCwd(t *testing.T) {
+	cases := []struct {
+		name    string
+		dir     string
+		cwd     string
+		blocked bool
+	}{
+		// Inside eligible cwd: dot ancestors and system prefixes are allowed.
+		{"worktree under .cache exact cwd", "/home/x/.cache/worktrees/app", "/home/x/.cache/worktrees/app", false},
+		{"worktree under .cache subdir", "/home/x/.cache/worktrees/app/dist", "/home/x/.cache/worktrees/app", false},
+		{"system folder exact cwd", "/var/www/shop", "/var/www/shop", false},
+		{"system folder subdir of cwd", "/var/www/shop/public", "/var/www/shop", false},
+		// Inside eligible cwd: dot folder BELOW cwd is still refused.
+		{"dot folder below cwd", "/home/x/.cache/worktrees/app/.git/hooks", "/home/x/.cache/worktrees/app", true},
+		{"dot folder below system cwd", "/var/www/shop/.envdir", "/var/www/shop", true},
+		// Whole path segment comparison: /var/www/shop2 is NOT inside /var/www/shop.
+		{"sibling prefix mismatch", "/var/www/shop2", "/var/www/shop", true},
+		// Outside cwd: temp folders allowed, dot/system folders refused.
+		{"outside cwd temp", "/tmp/preview", "/home/x/proj", false},
+		{"outside cwd macos temp", "/private/var/folders/ab/cd/T/preview", "/home/x/proj", false},
+		{"outside cwd windows temp", `C:\Users\alice\AppData\Local\Temp\preview`, `C:\Users\alice\proj`, false},
+		{"outside cwd dot folder", "/home/x/.cache/other", "/home/x/.cache/worktrees/app", true},
+		{"outside cwd system folder", "/etc/nginx", "/home/x/proj", true},
+		{"outside cwd windows system", `C:\Windows\System32`, `C:\Users\alice\proj`, true},
+		// Ineligible cwd gives no exception: /, home root, secret folders.
+		{"cwd is slash", "/etc", "/", true},
+		{"cwd is windows drive root", `C:\Windows\System32`, "C:/", true},
+		{"cwd is /root", "/root/.cache/app", "/root", true},
+		{"cwd is /home/user", "/home/x/.cache/app", "/home/x", true},
+		{"cwd is /Users/user", "/Users/x/.cache/app", "/Users/x", true},
+		{"cwd is C:/Users/user", `C:\Users\x\.cache\app`, `C:\Users\x`, true},
+		{"cwd is .ssh", "/home/x/.ssh/sub", "/home/x/.ssh", true},
+		{"cwd is .gnupg", "/home/x/.gnupg/sub", "/home/x/.gnupg", true},
+		{"cwd is .aws", "/home/x/.aws/sub", "/home/x/.aws", true},
+		{"cwd is .azure", "/home/x/.azure/sub", "/home/x/.azure", true},
+		{"cwd is .kube", "/home/x/.kube/sub", "/home/x/.kube", true},
+		{"cwd is .docker", "/home/x/.docker/sub", "/home/x/.docker", true},
+		{"cwd is .config", "/home/x/.config/app", "/home/x/.config", true},
+		// Windows cwd inside .cache works too.
+		{"windows cwd under .cache", `C:\Users\alice\.cache\worktrees\app\dist`, `C:\Users\alice\.cache\worktrees\app`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isBlockedPageRootDirForCwd(tc.dir, tc.cwd); got != tc.blocked {
+				t.Errorf("isBlockedPageRootDirForCwd(%q, %q) = %v, want %v", tc.dir, tc.cwd, got, tc.blocked)
+			}
+		})
+	}
+}
+
+func TestInjectPageHardeningScriptDefeatsCommentHeadAndPreHeadScript(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+	}{
+		{"comment-wrapped-head", `<!-- <head> --><script>evil()</script>`},
+		{"doctype-comment-head", `<!doctype html><!-- <head> --><script>evil()</script>`},
+		{"script-before-head", `<script>evil()</script><head></head>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := string(injectPageHardeningScript([]byte(tc.html)))
+			hardIdx := strings.Index(out, pageHardeningScript)
+			evilIdx := strings.Index(out, `<script>evil()</script>`)
+			if hardIdx < 0 {
+				t.Fatalf("hardening script not injected")
+			}
+			if evilIdx < 0 || hardIdx > evilIdx {
+				t.Fatalf("hardening script injected after page script: hardIdx=%d evilIdx=%d out=%q", hardIdx, evilIdx, out)
+			}
+			// Must not be inside an HTML comment.
+			if comStart := strings.Index(out, "<!--"); comStart >= 0 && comStart < hardIdx {
+				comEnd := strings.Index(out[comStart:], "-->")
+				if comEnd >= 0 && hardIdx < comStart+comEnd {
+					t.Fatalf("hardening script injected inside HTML comment: %q", out)
+				}
+			}
+		})
+	}
+}
+
+type blockingPageReader struct {
+	gate chan struct{}
+	data []byte
+}
+
+func (b *blockingPageReader) ReadPageFile(ctx context.Context, relPath string, maxBytes int64) (pageFileResult, error) {
+	if b.gate != nil {
+		select {
+		case <-b.gate:
+		case <-ctx.Done():
+			return pageFileResult{}, ctx.Err()
+		}
+	}
+	return pageFileResult{
+		Data:     b.data,
+		RealPath: "/work/shop/" + relPath,
+		RealRoot: "/work/shop",
+	}, nil
+}
+
+func TestPageHandlerBoundsConcurrencyAndCumulativeBytes(t *testing.T) {
+	// 1. Concurrency cap: > 8 parallel requests must reject excess with 429.
+	d := &Desk{}
+	gate := make(chan struct{})
+	handle, err := d.registerPage("/work/shop", "index.html", &blockingPageReader{
+		gate: gate,
+		data: []byte("ok"),
+	})
+	if err != nil {
+		t.Fatalf("registerPage: %v", err)
+	}
+	h := d.pageHandlerForOS("linux")
+
+	const totalReqs = 14
+	codes := make(chan int, totalReqs)
+	for i := 0; i < totalReqs; i++ {
+		go func(i int) {
+			req := httptest.NewRequest(http.MethodGet, handle.Origin+"/sample.txt?i="+string(rune('a'+i)), nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			codes <- rec.Code
+		}(i)
+	}
+
+	// Wait briefly for goroutines to hit the semaphore, then check if any got 429.
+	sawTooMany := false
+	timeout := time.After(400 * time.Millisecond)
+	var earlyCodes []int
+	for len(earlyCodes) < totalReqs-8 {
+		select {
+		case c := <-codes:
+			earlyCodes = append(earlyCodes, c)
+			if c == http.StatusTooManyRequests {
+				sawTooMany = true
+			}
+		case <-timeout:
+			close(gate)
+			t.Fatalf("expected 429 for excess concurrent requests, got only %v before timeout", earlyCodes)
+		}
+	}
+	close(gate)
+	for i := len(earlyCodes); i < totalReqs; i++ {
+		<-codes
+	}
+	if !sawTooMany {
+		t.Fatalf("expected at least one 429, got %v", earlyCodes)
+	}
+
+	// 2. Cumulative byte budget cap (50 MiB per page).
+	d2 := &Desk{}
+	chunk := bytes.Repeat([]byte("A"), 9<<20) // 9 MiB PNG
+	h2Handle, err := d2.registerPage("/work/shop", "index.html", &blockingPageReader{
+		data: chunk,
+	})
+	if err != nil {
+		t.Fatalf("registerPage 2: %v", err)
+	}
+	h2 := d2.pageHandlerForOS("linux")
+	exceeded := false
+	for i := 0; i < 8; i++ {
+		req := httptest.NewRequest(http.MethodGet, h2Handle.Origin+"/big.png?n="+string(rune('0'+i)), nil)
+		rec := httptest.NewRecorder()
+		h2.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests || rec.Code == http.StatusRequestEntityTooLarge {
+			exceeded = true
+			break
+		}
+	}
+	if !exceeded {
+		t.Fatal("expected per-page cumulative byte cap (50 MiB) to reject requests exceeding budget")
+	}
+}
+
+type fakeGuestFsTransport struct {
+	resolvedPath string
+	data         []byte
+}
+
+func (f *fakeGuestFsTransport) Call(_ context.Context, method string, _ any, result any) error {
+	if method != "fs.read_file" {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"type":        "file_read",
+		"path":        f.resolvedPath,
+		"name":        "link.txt",
+		"size":        len(f.data),
+		"data_base64": base64.StdEncoding.EncodeToString(f.data),
+	})
+	return json.Unmarshal(payload, result)
+}
+
+func (f *fakeGuestFsTransport) OpenStream(context.Context, string, any) (engine.Stream, error) {
+	return nil, nil
+}
+
+func (f *fakeGuestFsTransport) Done() <-chan struct{} { return nil }
+
+func TestGuestPageReaderRejectsSymlinkEscapeAndMissingCanonicalPath(t *testing.T) {
+	d := newDesk(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l := &link{id: "guest:g1"}
+	d.link = l
+	d.interaction = &interaction{AgentView: AgentView{Token: "guest-tok"}, at: boardSession{link: l}, ctx: ctx, cancel: cancel}
+
+	// 0. Positive control: matching canonical res.Path inside rootDir succeeds.
+	rOk := &guestPageReader{
+		desk:      d,
+		viewToken: "guest-tok",
+		client:    engine.New(&fakeGuestFsTransport{resolvedPath: "/grant/page/app.js", data: []byte("ok")}),
+		target:    "w1:p1",
+		rootDir:   "/grant/page",
+	}
+	res, err := rOk.ReadPageFile(context.Background(), "app.js", 1024)
+	if err != nil || string(res.Data) != "ok" {
+		t.Fatalf("guestPageReader rejected valid canonical path: res=%+v err=%v", res, err)
+	}
+
+	// 1. Symlink resolving outside page rootDir must be rejected.
+	rEscape := &guestPageReader{
+		desk:      d,
+		viewToken: "guest-tok",
+		client:    engine.New(&fakeGuestFsTransport{resolvedPath: "/grant/other/secret.txt", data: []byte("secret")}),
+		target:    "w1:p1",
+		rootDir:   "/grant/page",
+	}
+	if _, err := rEscape.ReadPageFile(context.Background(), "link.txt", 1024); err == nil {
+		t.Fatal("guestPageReader allowed file whose canonical res.Path escaped rootDir")
+	}
+
+	// 2. Empty canonical res.Path must fail closed.
+	rEmpty := &guestPageReader{
+		desk:      d,
+		viewToken: "guest-tok",
+		client:    engine.New(&fakeGuestFsTransport{resolvedPath: "", data: []byte("secret")}),
+		target:    "w1:p1",
+		rootDir:   "/grant/page",
+	}
+	if _, err := rEmpty.ReadPageFile(context.Background(), "link.txt", 1024); err == nil {
+		t.Fatal("guestPageReader allowed empty canonical res.Path")
 	}
 }

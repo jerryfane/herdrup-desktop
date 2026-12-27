@@ -3,7 +3,7 @@
  *  on sheets, rows, cells, blocks, and slides. */
 
 import { openZip } from "./chatFileZip";
-import { MAX_SHEET_CELLS, MAX_SHEET_COLS, MAX_SHEET_ROWS, type ParsedSheet } from "./chatFileCsv";
+import { MAX_SHEET_CELL_CHARS, MAX_SHEET_CELLS, MAX_SHEET_COLS, MAX_SHEET_ROWS, type ParsedSheet } from "./chatFileCsv";
 
 const MAX_XLSX_SHEETS = 50;
 const MAX_DOCX_BLOCKS = 5000;
@@ -164,6 +164,10 @@ export async function parseXlsx(
           val = firstChildByLocalName(c, "v")?.textContent ?? "";
         }
 
+        if (val.length > MAX_SHEET_CELL_CHARS) {
+          val = val.slice(0, MAX_SHEET_CELL_CHARS);
+          truncated = true;
+        }
         while (outRow.length < colIdx) outRow.push("");
         outRow[colIdx] = val;
         totalCells++;

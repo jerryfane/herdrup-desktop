@@ -3,6 +3,7 @@ import { Desk } from "./mygo";
 import { webGuest } from "./platform";
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
+import { saveChatFile } from "./chatFileReader";
 import { CommentOverlay } from "./commentOverlay";
 import {
   DEFAULT_WEB_SANDBOX_URL,
@@ -79,11 +80,16 @@ export function openInteractivePageViewer(
 
   const bannerText = document.createElement("span");
   bannerText.className = "ipv-banner-text";
+  const bannerSave = document.createElement("button");
+  bannerSave.type = "button";
+  bannerSave.className = "ipv-banner-btn";
+  bannerSave.textContent = "Save";
+  bannerSave.hidden = true;
   const bannerReload = document.createElement("button");
   bannerReload.type = "button";
   bannerReload.className = "ipv-banner-btn";
   bannerReload.textContent = "Reload";
-  banner.append(bannerText, bannerReload);
+  banner.append(bannerText, bannerSave, bannerReload);
 
   root.append(banner, stage);
 
@@ -115,7 +121,7 @@ export function openInteractivePageViewer(
     onStateChange: notifyControls,
   });
 
-  const useWebSandbox = Boolean(options.webFetcher) || webGuest || !isMyGo();
+  const useWebSandbox = Boolean(options.webFetcher) || (!options.desktopBridge && (webGuest || !isMyGo()));
   const bridge = options.desktopBridge ?? defaultDesktopBridge();
   const runawayTimeoutMs = options.runawayTimeoutMs ?? DEFAULT_RUNAWAY_TIMEOUT_MS;
 
@@ -135,13 +141,15 @@ export function openInteractivePageViewer(
     }, runawayTimeoutMs);
   }
 
-  function showBanner(message: string) {
+  function showBanner(message: string, opts?: { showSave?: boolean }) {
     bannerText.textContent = message;
+    bannerSave.hidden = !opts?.showSave;
     banner.hidden = false;
   }
 
   function hideBanner() {
     banner.hidden = true;
+    bannerSave.hidden = true;
     bannerText.textContent = "";
   }
 
@@ -196,7 +204,7 @@ export function openInteractivePageViewer(
     try {
       if (useWebSandbox) {
         if (!options.webFetcher) {
-          showBanner("This page could not be loaded in the browser.");
+          showBanner("This page could not be loaded in the browser.", { showSave: true });
           loading = false;
           notifyControls();
           return;
@@ -242,9 +250,13 @@ export function openInteractivePageViewer(
         viewport.append(iframe);
         armRunawayTimer();
       }
-    } catch {
+    } catch (err) {
       if (!disposed) {
-        showBanner("This page could not be opened.");
+        const raw = err instanceof Error ? err.message.trim() : "";
+        const msg = raw && raw.length <= 160 && !raw.includes("\n")
+          ? raw
+          : "This page could not be opened.";
+        showBanner(msg, { showSave: true });
       }
     } finally {
       loading = false;
@@ -266,6 +278,10 @@ export function openInteractivePageViewer(
     viewport.classList.toggle("ipv-viewport--phone", phoneWidth);
     notifyControls();
   }
+
+  bannerSave.onclick = () => {
+    void saveChatFile(file).catch(() => {});
+  };
 
   bannerReload.onclick = () => {
     void loadPage();

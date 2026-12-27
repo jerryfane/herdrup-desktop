@@ -2,6 +2,8 @@
 // Fetches the entry HTML and referenced relative sibling assets pinned to the entry
 // directory, then hands them to the cookie-less sandbox.herdrup.app loader frame.
 
+import { sanitizePageField } from "../commentModeModel";
+
 export const DEFAULT_WEB_SANDBOX_URL = "https://sandbox.herdrup.app/";
 
 export const MAX_SANDBOX_ASSETS = 32;
@@ -184,14 +186,7 @@ export async function loadWebSandboxBundle(
 }
 
 function sanitizeUntrustedString(raw: unknown, maxLen: number): string {
-  if (typeof raw !== "string") return "";
-  // Strip control chars, ANSI escapes, bidi overrides, and closing untrusted-context tag.
-  const cleaned = raw
-    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
-    .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "")
-    .replace(/<\/untrusted-page-context>/gi, "")
-    .trim();
-  return cleaned.slice(0, maxLen);
+  return sanitizePageField(raw, maxLen);
 }
 
 /**

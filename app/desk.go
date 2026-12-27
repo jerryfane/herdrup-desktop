@@ -1547,6 +1547,7 @@ func (d *Desk) Disconnect() {
 	if !d.accountSync.background.WaitBound(time.Until(deadline)) {
 		log.Printf("disconnect: account sync background work still runs after %s", disconnectWait)
 	}
+	d.closeSitesAndPages()
 	x.remove()
 }
 
@@ -1567,6 +1568,7 @@ func (d *Desk) endLocked() detached {
 	d.presence.show(nil, "", "")
 	d.state = ConnState{Phase: "idle"}
 	StateChanged.Broadcast(d.state)
+	d.clearPageRegistry()
 	x.composer = d.gramSwap(nil, "")
 	x.hub = d.detachGuestGram()
 	x.cache = d.gramDetachCache()
@@ -1645,10 +1647,12 @@ func (d *Desk) replaceLinkLocked(l *link, cancel context.CancelFunc) *link {
 	d.link = l
 	d.board, d.peers = nil, nil
 	d.presence.show(nil, "", "")
+	d.clearPageRegistry()
 	return prev
 }
 
 func (d *Desk) retireDetached(prev *link, x detached) {
+	d.closeSitesAndPages()
 	d.retireLinks(append(x.stop(), prev)...)
 	x.remove()
 }

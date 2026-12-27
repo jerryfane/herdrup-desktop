@@ -162,6 +162,14 @@
   color: var(--color-text-dim);
 }
 
+.lb-status-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 /* Floating bottom capsule toolbar (v2-W.png) */
 .lb-floating-pill {
   position: absolute;

@@ -261,16 +261,31 @@ export function openSiteTab(
     agentBanner.append(text, dismiss);
   };
 
-  const showStatus = (title: string, detail: string, action?: { label: string; run: () => void }) => {
+  const showStatus = (
+    title: string,
+    detail: string,
+    action?: { label: string; run: () => void },
+    secondaryAction?: { label: string; run: () => void },
+  ) => {
     statusCard.replaceChildren();
     statusCard.hidden = false;
     if (iframe) iframe.hidden = true;
     statusCard.append(el("div", "lb-status-title", title), el("p", "lb-status-detail", detail));
-    if (action) {
-      const btn = el("button", "lb-btn lb-btn-primary", action.label);
-      btn.type = "button";
-      btn.onclick = action.run;
-      statusCard.append(btn);
+    if (action || secondaryAction) {
+      const actions = el("div", "lb-status-actions");
+      if (action) {
+        const btn = el("button", "lb-btn lb-btn-primary", action.label);
+        btn.type = "button";
+        btn.onclick = action.run;
+        actions.append(btn);
+      }
+      if (secondaryAction) {
+        const btn = el("button", "lb-btn lb-btn-quiet", secondaryAction.label);
+        btn.type = "button";
+        btn.onclick = secondaryAction.run;
+        actions.append(btn);
+      }
+      statusCard.append(actions);
     }
   };
 
@@ -485,6 +500,43 @@ export function openSiteTab(
     }
   };
 
+  let pendingInitialUrl = opts.initialUrl ? opts.initialUrl.trim() : "";
+  let awaitingAgentConsent = false;
+
+  const formatHostForConsent = (
+    rawUrl: string,
+    parsed: ReturnType<typeof parseAddressInput>,
+  ): string => {
+    if (parsed.kind === "localhost_port") {
+      const isLoopbackIP = /^(?:https?:\/\/)?127\.0\.0\.1:/i.test(rawUrl.trim());
+      return `${isLoopbackIP ? "127.0.0.1" : "localhost"}:${parsed.port}`;
+    }
+    if (parsed.kind === "public") {
+      try {
+        return new URL(parsed.url).host || parsed.url;
+      } catch {
+        return parsed.url;
+      }
+    }
+    return rawUrl.trim();
+  };
+
+  const showIdleOrOpenSite = async () => {
+    if (sites.length === 0) {
+      showStatus(
+        "No local site running yet",
+        "Start a dev server in this agent, or type localhost:PORT above.",
+      );
+      return;
+    }
+    const chosen = sites.find((s) => s.id === selectedSiteId) ?? sites[0]!;
+    if (!activeHandle || activeHandle.siteId !== chosen.id) {
+      await openLocalSite(chosen);
+    } else {
+      hideStatus();
+    }
+  };
+
   const refreshSites = async () => {
     if (disposed) return;
     try {
@@ -492,22 +544,61 @@ export function openSiteTab(
       if (disposed) return;
       sites = res.sites ?? [];
       renderSiteSelect();
-      if (opts.initialUrl) {
-        await submitAddress(opts.initialUrl);
+      if (pendingInitialUrl) {
+        const reqUrl = pendingInitialUrl;
+        pendingInitialUrl = "";
+        if (opts.agentOpened) {
+          const parsed = parseAddressInput(reqUrl);
+          if (parsed.kind === "invalid") {
+            showStatus("Invalid address", parsed.reason);
+            return;
+          }
+          // Only a site already in the agent's own site list opens at once.
+          const matched =
+            (selectedSiteId ? sites.find((s) => s.id === selectedSiteId) : undefined) ??
+            (parsed.kind === "localhost_port" ? sites.find((s) => s.port === parsed.port) : undefined);
+          if (matched) {
+            showAgentBanner(opts.agentOpened);
+            await openLocalSite(matched, parsed.kind === "localhost_port" ? parsed.path : "/");
+            return;
+          }
+          // Anything else requires explicit user consent via a quiet card (once).
+          awaitingAgentConsent = true;
+          agentBanner.hidden = true;
+          addrInput.value = reqUrl;
+          const agentName = opts.agentOpened.agentName || "Agent";
+          const displayHost = formatHostForConsent(reqUrl, parsed);
+          const detail =
+            parsed.kind === "public"
+              ? "Public websites open outside Herdrup in a separate window."
+              : "This address is not in this agent's running sites. Allow it only if you expect it.";
+          showStatus(
+            `${agentName} wants to open ${displayHost}`,
+            detail,
+            {
+              label: "Open",
+              run: () => {
+                awaitingAgentConsent = false;
+                void submitAddress(reqUrl);
+              },
+            },
+            {
+              label: "Not now",
+              run: () => {
+                awaitingAgentConsent = false;
+                void showIdleOrOpenSite();
+              },
+            },
+          );
+          return;
+        }
+        await submitAddress(reqUrl);
         return;
       }
-      if (sites.length === 0) {
-        showStatus(
-          "No local site running yet",
-          "Start a dev server in this agent, or type localhost:PORT above.",
-        );
+      if (awaitingAgentConsent) {
         return;
       }
-      const chosen =
-        sites.find((s) => s.id === selectedSiteId) ?? sites[0]!;
-      if (!activeHandle || activeHandle.siteId !== chosen.id) {
-        await openLocalSite(chosen);
-      }
+      await showIdleOrOpenSite();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not list sites.";
       showStatus("Sites unavailable", msg, {
@@ -598,7 +689,7 @@ export function openSiteTab(
   }
   root.append(topBar, agentBanner, stage);
 
-  if (opts.agentOpened) {
+  if (opts.agentOpened && !opts.initialUrl) {
     showAgentBanner(opts.agentOpened);
   }
 

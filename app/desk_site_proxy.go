@@ -162,6 +162,21 @@ func (d *Desk) SiteCloseTab(_ context.Context, tabID string) error {
 	return d.siteState().mgr.CloseTab(tabID)
 }
 
+func (d *Desk) closeSitesAndPages() {
+	d.clearPageRegistry()
+	d.siteState().mgr.CloseAll()
+}
+
+func (d *Desk) closeSitesAndPagesForPane(viewToken, paneID string) {
+	d.closePagesForView(viewToken)
+	d.closePagesForPane(paneID)
+	mgr := d.siteState().mgr
+	mgr.ClosePane(paneID)
+	if viewToken != "" && viewToken != paneID {
+		mgr.ClosePane(viewToken)
+	}
+}
+
 // SiteOpenPublic opens a public http(s) website in its own clean untrusted
 // ephemeral window on desktop (SPEC-step3-4 §8.5). Android returns an explicit
 // fallback error so the UI offers the system browser.

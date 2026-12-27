@@ -81,25 +81,46 @@ const CONTROL_RE = /[\x00-\x1f\x7f]/g;
 const BIDI_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 // Closing or opening untrusted-page-context tag attempts (case-insensitive).
 const CONTEXT_TAG_RE = /<\/?\s*untrusted-page-context\b[^>]*>/gi;
-// Also strip any partial literal "</untrusted-page-context" without closing ">".
-const CONTEXT_LITERAL_RE = /<\/?\s*untrusted-page-context/gi;
+// Also strip any partial literal "</untrusted-page-context" or bare "untrusted-page-context".
+const CONTEXT_LITERAL_RE = /<\/?\s*untrusted-page-context|untrusted-page-context/gi;
 // Quotes cleaned per SPEC-step3-4 §9.8.
 const QUOTES_RE = /["'`]/g;
+
+/**
+ * Strips any opening or closing <untrusted-page-context> tag/literal in a loop
+ * until nothing changes (fixed point), defeating nested/reconstructed breakouts.
+ */
+export function stripUntrustedContextTags(input: string): string {
+  let prev = input;
+  for (;;) {
+    const next = prev
+      .replace(CONTEXT_TAG_RE, "")
+      .replace(CONTEXT_LITERAL_RE, "");
+    if (next === prev) return next;
+    prev = next;
+  }
+}
 
 export function sanitizePageField(raw: unknown, maxLen: number, opts?: SanitizeOptions): string {
   const str = typeof raw === "string" ? raw : "";
   if (opts?.disableSanitization) {
     return str;
   }
-  const cleaned = str
+  // 1. Strip ANSI, bidi, control characters, quotes, and normalize whitespace first.
+  const preCleaned = str
     .replace(ANSI_RE, "")
     .replace(BIDI_RE, "")
-    .replace(CONTEXT_TAG_RE, "")
-    .replace(CONTEXT_LITERAL_RE, "")
     .replace(CONTROL_RE, " ")
     .replace(QUOTES_RE, "")
     .replace(/\s+/g, " ")
     .trim();
+  // 2. Last step: strip untrusted-page-context tags in a loop until nothing changes.
+  let cleaned = preCleaned;
+  for (;;) {
+    const next = stripUntrustedContextTags(cleaned).replace(/\s+/g, " ").trim();
+    if (next === cleaned) break;
+    cleaned = next;
+  }
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
 }
 
@@ -371,7 +392,7 @@ export function formatCommentMessage(
   // Ensure JSON string itself cannot contain </untrusted-page-context> even if tampered.
   let jsonPayload = JSON.stringify({ v: 1, items: contextItems });
   if (!opts?.disableSanitization) {
-    jsonPayload = jsonPayload.replace(CONTEXT_TAG_RE, "").replace(CONTEXT_LITERAL_RE, "");
+    jsonPayload = stripUntrustedContextTags(jsonPayload);
   }
 
   lines.push("");

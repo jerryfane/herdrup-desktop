@@ -1,6 +1,6 @@
 /** PDF viewer and page-1 thumbnail renderer built on pdfjs-dist.
- *  Untrusted-file guardrails: isEvalSupported=false, no external network loads,
- *  no embedded JS execution, bounded page count, and range-based loading for large files. */
+ *  Untrusted-file guardrails: CSP script-src 'self' (no unsafe-eval), no external network loads,
+ *  no embedded JS execution, bounded page count, bounded canvas dimensions, and range-based loading. */
 
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
@@ -8,7 +8,67 @@ import { CommentOverlay } from "./commentOverlay";
 import { getChatFileSource, loadFileBytes, saveChatFile, shareChatFile } from "./chatFileReader";
 
 export const MAX_PDF_PAGES = 500;
+export const MAX_PDF_CANVAS_SIDE = 4096;
+export const MAX_PDF_CANVAS_PIXELS = MAX_PDF_CANVAS_SIDE * MAX_PDF_CANVAS_SIDE;
 const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5];
+
+export interface PdfCanvasMetrics {
+  cssScale: number;
+  cssWidth: number;
+  cssHeight: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  effectiveDpr: number;
+}
+
+/**
+ * Computes bounded PDF canvas dimensions so extreme MediaBox sizes (e.g. 10×1,000,000)
+ * cannot trigger multi-million-pixel canvas allocation or GPU OOM.
+ */
+export function computePdfCanvasMetrics(
+  baseWidth: number,
+  baseHeight: number,
+  availW: number,
+  zoom: number,
+  dpr: number,
+): PdfCanvasMetrics {
+  const safeBaseW = Number.isFinite(baseWidth) && baseWidth > 0 ? baseWidth : 1;
+  const safeBaseH = Number.isFinite(baseHeight) && baseHeight > 0 ? baseHeight : 1;
+  const safeAvailW = Math.max(1, Number.isFinite(availW) ? availW : 600);
+  const safeZoom = Math.max(0.1, Number.isFinite(zoom) ? zoom : 1);
+  const safeDpr = Math.max(1, Math.min(2, Number.isFinite(dpr) ? dpr : 1));
+
+  const fitScale = Math.min(1.5, safeAvailW / safeBaseW);
+  let cssScale = fitScale * safeZoom;
+  let pxW = safeBaseW * cssScale * safeDpr;
+  let pxH = safeBaseH * cssScale * safeDpr;
+
+  const maxSide = Math.max(pxW, pxH);
+  if (maxSide > MAX_PDF_CANVAS_SIDE) {
+    cssScale *= MAX_PDF_CANVAS_SIDE / maxSide;
+    pxW = safeBaseW * cssScale * safeDpr;
+    pxH = safeBaseH * cssScale * safeDpr;
+  }
+  const area = pxW * pxH;
+  if (area > MAX_PDF_CANVAS_PIXELS) {
+    cssScale *= Math.sqrt(MAX_PDF_CANVAS_PIXELS / area);
+    pxW = safeBaseW * cssScale * safeDpr;
+    pxH = safeBaseH * cssScale * safeDpr;
+  }
+
+  const canvasWidth = Math.max(1, Math.min(MAX_PDF_CANVAS_SIDE, Math.floor(pxW)));
+  const canvasHeight = Math.max(1, Math.min(MAX_PDF_CANVAS_SIDE, Math.floor(pxH)));
+  const cssWidth = Math.max(1, Math.floor(safeBaseW * cssScale));
+  const cssHeight = Math.max(1, Math.floor(safeBaseH * cssScale));
+  return {
+    cssScale,
+    cssWidth,
+    cssHeight,
+    canvasWidth,
+    canvasHeight,
+    effectiveDpr: safeDpr,
+  };
+}
 
 type PdfJsModule = typeof import("pdfjs-dist");
 type PdfDoc = import("pdfjs-dist").PDFDocumentProxy;
@@ -192,24 +252,23 @@ export function createPdfViewer(
       if (disposed) return;
       const baseViewport = page.getViewport({ scale: 1 });
       const availW = Math.max(260, (scroller.clientWidth || 600) - 40);
-      const fitScale = Math.min(1.5, availW / baseViewport.width);
-      const cssScale = fitScale * zoom;
-      const viewport = page.getViewport({ scale: cssScale });
       const dpr = Math.min(2, typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1);
+      const metrics = computePdfCanvasMetrics(baseViewport.width, baseViewport.height, availW, zoom, dpr);
+      const viewport = page.getViewport({ scale: metrics.cssScale });
 
       const canvas = document.createElement("canvas");
       canvas.className = "cf-pdf-canvas";
-      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
+      canvas.width = metrics.canvasWidth;
+      canvas.height = metrics.canvasHeight;
+      canvas.style.width = `${metrics.cssWidth}px`;
+      canvas.style.height = `${metrics.cssHeight}px`;
 
-      host.style.width = `${Math.floor(viewport.width)}px`;
-      host.style.height = `${Math.floor(viewport.height)}px`;
+      host.style.width = `${metrics.cssWidth}px`;
+      host.style.height = `${metrics.cssHeight}px`;
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(metrics.effectiveDpr, 0, 0, metrics.effectiveDpr, 0, 0);
       await page.render({ canvasContext: ctx, viewport, canvas }).promise;
       if (disposed) return;
 

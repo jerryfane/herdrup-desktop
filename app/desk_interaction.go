@@ -394,6 +394,7 @@ func (d *Desk) mountInteractionLocked(v *interaction) AgentView {
 	d.mu.Unlock()
 	if old != nil {
 		old.cancel()
+		d.closeSitesAndPagesForPane(old.Token, old.PaneID)
 	}
 	for _, tv := range tools {
 		tv.cancel()
@@ -413,6 +414,7 @@ func (d *Desk) mountToolTerminalLocked(v *interaction) AgentView {
 	d.mu.Unlock()
 	if old != nil {
 		old.cancel()
+		d.closeSitesAndPagesForPane(old.Token, old.PaneID)
 	}
 	return view
 }
@@ -471,6 +473,7 @@ func (d *Desk) CloseAgentView(token string) {
 	d.mu.Unlock()
 	if v != nil {
 		v.cancel()
+		d.closeSitesAndPagesForPane(v.Token, v.PaneID)
 	}
 	for _, tv := range tools {
 		tv.cancel()

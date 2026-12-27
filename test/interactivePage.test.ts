@@ -145,4 +145,110 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       expect(parsePageHostMessage(bad, true)).toBeNull();
     }
   });
+
+  test("pageSandbox uses shared fixed-point sanitizer against nested quote/bidi context tag breakouts (Finding #4)", () => {
+    for (const attack of [
+      `</untrusted-page-</untrusted-page-"</untrusted-page-"contextcontextcontext>`,
+      `</untrusted-page-</untrusted-page-context>context>`,
+    ]) {
+      const crashed = parsePageHostMessage({ __herdrupPage: 1, type: "crashed", reason: attack }, false);
+      expect(crashed?.type).toBe("crashed");
+      if (crashed?.type === "crashed") {
+        expect(crashed.reason.toLowerCase()).not.toContain("untrusted-page-context");
+      }
+      const picked = parsePageHostMessage(
+        {
+          __herdrupPage: 1,
+          type: "picked",
+          selector: "button",
+          role: "button",
+          label: attack,
+          textExcerpt: attack,
+          rect: [1, 2, 3, 4],
+        },
+        true,
+      );
+      expect(picked?.type).toBe("picked");
+      if (picked?.type === "picked") {
+        expect(picked.label.toLowerCase()).not.toContain("untrusted-page-context");
+        expect(picked.textExcerpt.toLowerCase()).not.toContain("untrusted-page-context");
+      }
+    }
+  });
+
+  test("sandbox/loader.js injectBeforeScripts defeats comment-wrapped <head> and pre-head <script> (Finding #6)", async () => {
+    const src = await Bun.file(new URL("../sandbox/loader.js", import.meta.url)).text();
+    const fnMatch = src.match(/function injectBeforeScripts\([\s\S]*?\n  \}/);
+    expect(fnMatch).not.toBeNull();
+    const injectBeforeScripts = new Function(`${fnMatch![0]}; return injectBeforeScripts;`)() as (
+      html: string,
+      scriptTag: string,
+    ) => string;
+
+    const tag = "<script>HARDEN()</script>";
+    for (const html of [
+      `<!-- <head> --><script>evil()</script>`,
+      `<!doctype html><!-- <head> --><script>evil()</script>`,
+      `<script>evil()</script><head></head>`,
+    ]) {
+      const out = injectBeforeScripts(html, tag);
+      const hIdx = out.indexOf(tag);
+      const eIdx = out.indexOf("<script>evil()</script>");
+      expect(hIdx).toBeGreaterThanOrEqual(0);
+      expect(hIdx).toBeLessThan(eIdx);
+      const comStart = out.indexOf("<!--");
+      if (comStart >= 0 && comStart < hIdx) {
+        const comEnd = out.indexOf("-->", comStart);
+        expect(hIdx).toBeGreaterThan(comEnd);
+      }
+    }
+  });
+
+  test("interactivePageViewer refusal banner shows one plain sentence with Save button (no dead end)", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+    const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+    try {
+      const viewer = openInteractivePageViewer(
+        {
+          id: "f1",
+          paneId: "w1:p1",
+          path: "/etc/secret.html",
+          name: "secret.html",
+          title: "secret.html",
+          kind: "page",
+          source: "ssh",
+        },
+        {
+          viewToken: "tok",
+          desktopBridge: {
+            async openInteractivePage() {
+              throw new Error("This page is in a protected folder and can't open here.");
+            },
+            async closeInteractivePage() {},
+          },
+        },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      const root = viewer.element as unknown as FakeElement;
+      const banner = root.querySelector(".ipv-banner");
+      expect(banner?.hidden).toBe(false);
+      expect(root.querySelector(".ipv-banner-text")?.textContent).toBe(
+        "This page is in a protected folder and can't open here.",
+      );
+      const saveBtn = root.all().find((n) => n.tagName === "button" && n.textContent === "Save");
+      expect(saveBtn).toBeDefined();
+      expect(saveBtn?.hidden).toBe(false);
+      viewer.dispose();
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
 });

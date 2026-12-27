@@ -161,17 +161,17 @@
   }
 
   function injectBeforeScripts(html, scriptTag) {
-    var headMatch = /<head\b[^>]*>/i.exec(html);
-    if (headMatch) {
-      var pos = headMatch.index + headMatch[0].length;
-      return html.slice(0, pos) + scriptTag + html.slice(pos);
+    var start = html.charCodeAt(0) === 0xfeff ? 1 : 0;
+    var pos = start;
+    while (pos < html.length && /[ \t\r\n\f]/.test(html.charAt(pos))) pos++;
+    if (html.slice(pos, pos + 9).toLowerCase() === "<!doctype") {
+      var gt = html.indexOf(">", pos);
+      if (gt >= 0) {
+        var ins = gt + 1;
+        return html.slice(0, ins) + scriptTag + html.slice(ins);
+      }
     }
-    var doctypeMatch = /<!doctype\b[^>]*>/i.exec(html);
-    if (doctypeMatch) {
-      var dpos = doctypeMatch.index + doctypeMatch[0].length;
-      return html.slice(0, dpos) + scriptTag + html.slice(dpos);
-    }
-    return scriptTag + html;
+    return html.slice(0, start) + scriptTag + html.slice(start);
   }
 
   var loaded = false;

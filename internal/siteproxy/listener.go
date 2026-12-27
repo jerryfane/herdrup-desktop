@@ -164,9 +164,9 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	if strings.TrimSpace(opts.PaneID) == "" || strings.TrimSpace(opts.SiteID) == "" {
 		return nil, errors.New("siteproxy: pane_id and site_id are required")
 	}
-	appOrigin := strings.TrimSpace(opts.AppOrigin)
-	if appOrigin == "" {
-		appOrigin = "mygo://app"
+	appOrigin, err := validateAppOrigin(opts.AppOrigin)
+	if err != nil {
+		return nil, err
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -458,7 +458,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	contentType := ""
 	contentEncoding := ""
-	upstreamCSP := ""
+	var upstreamCSPs []string
 	for _, h := range opened.Headers {
 		// Validate RFC 7230 token header name and value BEFORE strip-list check (ATTACK-ios-code #3).
 		if !validHeaderName(h.Name) || !validHeaderValue(h.Value) {
@@ -470,7 +470,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			"x-frame-options", "referrer-policy", "content-length":
 			continue
 		case "content-security-policy":
-			upstreamCSP = h.Value
+			upstreamCSPs = append(upstreamCSPs, h.Value)
 			continue
 		case "content-type":
 			contentType = h.Value
@@ -484,8 +484,14 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.policy.NoReferrer {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 	}
+	w.Header().Del("Content-Security-Policy")
 	if p.policy.FrameAncestors {
-		w.Header().Set("Content-Security-Policy", mergeFrameAncestors(upstreamCSP, p.appOrigin))
+		w.Header().Add("Content-Security-Policy", "frame-ancestors "+p.appOrigin)
+	}
+	for _, uCSP := range upstreamCSPs {
+		if cleaned := stripFrameAncestors(uCSP); cleaned != "" {
+			w.Header().Add("Content-Security-Policy", cleaned)
+		}
 	}
 
 	status := opened.Status
@@ -820,6 +826,25 @@ func (m *Manager) CloseAll() {
 	}
 }
 
+func (m *Manager) ClosePane(paneID string) {
+	paneID = strings.TrimSpace(paneID)
+	if paneID == "" {
+		return
+	}
+	m.mu.Lock()
+	var matched []*TabProxy
+	for id, p := range m.tabs {
+		if p.paneID == paneID {
+			matched = append(matched, p)
+			delete(m.tabs, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, p := range matched {
+		_ = p.Close()
+	}
+}
+
 // AllowedOrigins returns the currently registered loopback origins for
 // OnWillFrameNavigate validation.
 func (m *Manager) AllowedOrigins() []string {
@@ -861,10 +886,44 @@ func sanitizeNextPath(raw string) string {
 	if s == "" || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") {
 		return "/"
 	}
-	if strings.ContainsAny(s, "\r\n") {
+	if strings.ContainsRune(s, '\\') {
 		return "/"
 	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return "/"
+		}
+	}
 	return s
+}
+
+func validateAppOrigin(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "mygo://app", nil
+	}
+	if strings.ContainsAny(s, " \t\r\n;,*\x00") {
+		return "", errors.New("siteproxy: invalid app_origin")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return "", errors.New("siteproxy: invalid app_origin")
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", errors.New("siteproxy: invalid app_origin")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "mygo", "herdrup":
+	default:
+		return "", errors.New("siteproxy: unsupported app_origin scheme")
+	}
+	if u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("siteproxy: app_origin must be scheme://host[:port]")
+	}
+	return scheme + "://" + u.Host, nil
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
@@ -929,26 +988,34 @@ func stripNamedCookie(vals []string, stripName string) string {
 	return strings.Join(kept, "; ")
 }
 
-func mergeFrameAncestors(upstreamCSP, appOrigin string) string {
-	directive := "frame-ancestors " + appOrigin
+// stripFrameAncestors removes every frame-ancestors directive from every
+// comma-separated policy segment in an upstream Content-Security-Policy value.
+func stripFrameAncestors(upstreamCSP string) string {
 	trimmed := strings.TrimSpace(upstreamCSP)
 	if trimmed == "" {
-		return directive
+		return ""
 	}
-	parts := strings.Split(trimmed, ";")
-	var kept []string
-	for _, part := range parts {
-		p := strings.TrimSpace(part)
-		if p == "" {
-			continue
+	policies := strings.Split(trimmed, ",")
+	var keptPolicies []string
+	for _, pol := range policies {
+		directives := strings.Split(pol, ";")
+		var keptDirectives []string
+		for _, d := range directives {
+			p := strings.TrimSpace(d)
+			if p == "" {
+				continue
+			}
+			fields := strings.Fields(p)
+			if len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
+				continue
+			}
+			keptDirectives = append(keptDirectives, p)
 		}
-		if strings.HasPrefix(strings.ToLower(p), "frame-ancestors") {
-			continue
+		if len(keptDirectives) > 0 {
+			keptPolicies = append(keptPolicies, strings.Join(keptDirectives, "; "))
 		}
-		kept = append(kept, p)
 	}
-	kept = append(kept, directive)
-	return strings.Join(kept, "; ")
+	return strings.Join(keptPolicies, ", ")
 }
 
 func writeBackendError(w http.ResponseWriter, err error) {

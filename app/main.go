@@ -210,7 +210,10 @@ func main() {
 		if !isMobile {
 			win.OnFocus(desk.nudgeAppUpdates)
 		}
-		win.OnClose(func(*mygo.CloseEvent) { dictation.stopAll() })
+		win.OnClose(func(*mygo.CloseEvent) {
+			dictation.stopAll()
+			desk.closeSitesAndPages()
+		})
 		if refEnabled() {
 			runRef(desk, win)
 			return

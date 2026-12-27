@@ -3,6 +3,7 @@ package siteproxy
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -129,4 +130,114 @@ func TestSecurityAudit_HeaderValidationAndExternalRedirectSchemes(t *testing.T) 
 	}
 	_ = context.Background()
 	_ = io.EOF
+}
+
+func TestSecurityAudit_FrameAncestorsMultiPolicyCSP(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Add("Content-Security-Policy", "default-src 'self', frame-ancestors *")
+		w.Header().Add("Content-Security-Policy", "script-src 'self'; frame-ancestors https://evil.example, img-src data:")
+		_, _ = w.Write([]byte("<html><body>ok</body></html>"))
+	}))
+	defer upstream.Close()
+	port := uint16(upstream.Listener.Addr().(*net.TCPAddr).Port)
+
+	fake := NewFakeHerdr()
+	site := fake.RegisterSite("w1:p1", port, "vite", "process_tree")
+
+	tp, err := NewTabProxy(fake, TabOptions{
+		PaneID:    "w1:p1",
+		SiteID:    site.ID,
+		AppOrigin: "mygo://app",
+	})
+	if err != nil {
+		t.Fatalf("NewTabProxy: %v", err)
+	}
+	defer tp.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "http://"+tp.host+"/", nil)
+	req.Host = tp.host
+	req.AddCookie(&http.Cookie{Name: tp.cookieName, Value: tp.cookieVal})
+	rec := httptest.NewRecorder()
+	tp.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200", rec.Code)
+	}
+	csps := rec.Header().Values("Content-Security-Policy")
+	hasOwnFrameAncestors := false
+	hasDefaultSrc := false
+	for _, v := range csps {
+		if strings.TrimSpace(v) == "frame-ancestors mygo://app" {
+			hasOwnFrameAncestors = true
+			continue
+		}
+		if strings.Contains(strings.ToLower(v), "frame-ancestors") {
+			t.Fatalf("upstream CSP retained frame-ancestors directive: %q (all=%v)", v, csps)
+		}
+		if strings.Contains(v, "default-src 'self'") {
+			hasDefaultSrc = true
+		}
+	}
+	if !hasOwnFrameAncestors {
+		t.Fatalf("expected dedicated 'frame-ancestors mygo://app' header, got %v", csps)
+	}
+	if !hasDefaultSrc {
+		t.Fatalf("expected upstream default-src 'self' to be preserved, got %v", csps)
+	}
+}
+
+func TestSecurityAudit_SanitizeNextPathBackslashAndControls(t *testing.T) {
+	bad := []string{
+		`/\evil.com`,
+		`/foo\bar`,
+		"/a\x00b",
+		"/a\x1fb",
+		"/a\x7fb",
+		"//evil.com",
+	}
+	for _, in := range bad {
+		if got := sanitizeNextPath(in); got != "/" {
+			t.Errorf("sanitizeNextPath(%q) = %q, want \"/\"", in, got)
+		}
+	}
+	if got := sanitizeNextPath("/docs/page?x=1"); got != "/docs/page?x=1" {
+		t.Errorf("sanitizeNextPath valid path = %q", got)
+	}
+}
+
+func TestSecurityAudit_ValidateAppOrigin(t *testing.T) {
+	fake := NewFakeHerdr()
+	badOrigins := []string{
+		"*",
+		"mygo://app; frame-ancestors *",
+		"mygo://app, frame-ancestors *",
+		"http://evil.com/path",
+		"https://a b",
+		"javascript:alert(1)",
+		"mygo://app\r\nX-Injected: 1",
+	}
+	for _, bad := range badOrigins {
+		tp, err := NewTabProxy(fake, TabOptions{
+			PaneID:    "w1:p1",
+			SiteID:    "site_1",
+			AppOrigin: bad,
+		})
+		if err == nil {
+			_ = tp.Close()
+			t.Errorf("NewTabProxy accepted invalid appOrigin %q", bad)
+		}
+	}
+	for _, good := range []string{"", "mygo://app", "https://herdrup.app", "http://127.0.0.1:5173"} {
+		tp, err := NewTabProxy(fake, TabOptions{
+			PaneID:    "w1:p1",
+			SiteID:    "site_1",
+			AppOrigin: good,
+		})
+		if err != nil {
+			t.Errorf("NewTabProxy rejected valid appOrigin %q: %v", good, err)
+			continue
+		}
+		_ = tp.Close()
+	}
 }

@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
@@ -28,6 +29,8 @@ const (
 	pageTokenByteCount    = 16
 	maxPageTextBytes      = 4 << 20
 	maxPageAssetBytes     = 10 << 20
+	maxPageConcurrency    = 8
+	maxPageTotalBytes     = 50 << 20
 	pageAssetTimeout      = 15 * time.Second
 )
 
@@ -52,12 +55,20 @@ type pageFileReader interface {
 	ReadPageFile(ctx context.Context, relPath string, maxBytes int64) (pageFileResult, error)
 }
 
+type pageBudget struct {
+	sem       chan struct{}
+	bytesUsed atomic.Int64
+}
+
 type pageRegistration struct {
-	token    string
-	rootDir  string
-	entryRel string
-	reader   pageFileReader
-	gen      uint64
+	token     string
+	viewToken string
+	paneID    string
+	rootDir   string
+	entryRel  string
+	reader    pageFileReader
+	gen       uint64
+	budget    *pageBudget
 }
 
 type pageRegistry struct {
@@ -145,34 +156,34 @@ const pageHardeningScript = `<script>(function(){` +
 	`setInterval(function(){send({__herdrupPage:1,type:"alive"});},4000);` +
 	`})();</script>`
 
-// injectPageHardeningScript prepends pageHardeningScript right after <head...>
-// (case-insensitive), or after <!doctype ...>, or at byte 0 so it always runs
-// before any page script.
+// injectPageHardeningScript prepends pageHardeningScript right after a leading
+// <!doctype ...> (after optional UTF-8 BOM and ASCII whitespace), or at byte 0.
+// Never searches arbitrarily for <head>, which can be bypassed by <!-- <head> -->
+// or a <script> placed before <head>.
 func injectPageHardeningScript(raw []byte) []byte {
-	lower := bytes.ToLower(raw)
-	if idx := bytes.Index(lower, []byte("<head")); idx >= 0 {
-		if end := bytes.IndexByte(raw[idx:], '>'); end >= 0 {
-			pos := idx + end + 1
-			out := make([]byte, 0, len(raw)+len(pageHardeningScript))
-			out = append(out, raw[:pos]...)
-			out = append(out, pageHardeningScript...)
-			out = append(out, raw[pos:]...)
-			return out
-		}
+	start := 0
+	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
+		start = 3
 	}
-	if idx := bytes.Index(lower, []byte("<!doctype")); idx >= 0 {
-		if end := bytes.IndexByte(raw[idx:], '>'); end >= 0 {
-			pos := idx + end + 1
+	pos := start
+	for pos < len(raw) && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n' || raw[pos] == '\f') {
+		pos++
+	}
+	rest := raw[pos:]
+	if len(rest) >= len("<!doctype") && bytes.EqualFold(rest[:len("<!doctype")], []byte("<!doctype")) {
+		if end := bytes.IndexByte(rest, '>'); end >= 0 {
+			ins := pos + end + 1
 			out := make([]byte, 0, len(raw)+len(pageHardeningScript))
-			out = append(out, raw[:pos]...)
+			out = append(out, raw[:ins]...)
 			out = append(out, pageHardeningScript...)
-			out = append(out, raw[pos:]...)
+			out = append(out, raw[ins:]...)
 			return out
 		}
 	}
 	out := make([]byte, 0, len(raw)+len(pageHardeningScript))
+	out = append(out, raw[:start]...)
 	out = append(out, pageHardeningScript...)
-	out = append(out, raw...)
+	out = append(out, raw[start:]...)
 	return out
 }
 
@@ -344,7 +355,7 @@ func (r *guestPageReader) ReadPageFile(ctx context.Context, relPath string, maxB
 	}
 	readCtx, cancel := context.WithTimeout(ctx, pageAssetTimeout)
 	defer cancel()
-	fullPath := path.Join(r.rootDir, relPath)
+	fullPath := normalizePagePath(path.Join(r.rootDir, relPath))
 	if !isWithinDir(fullPath, r.rootDir) {
 		return pageFileResult{}, errors.New("path escapes page root")
 	}
@@ -357,13 +368,21 @@ func (r *guestPageReader) ReadPageFile(ctx context.Context, relPath string, maxB
 	if err != nil {
 		return pageFileResult{}, err
 	}
+	// Fail closed if the server did not return a canonical path or if a symlink redirected it.
+	if strings.TrimSpace(res.Path) == "" {
+		return pageFileResult{}, errors.New("canonical path missing")
+	}
+	realPath := normalizePagePath(res.Path)
+	if !isWithinDir(realPath, r.rootDir) || realPath != fullPath {
+		return pageFileResult{}, errors.New("path escapes page root")
+	}
 	data, err := base64.StdEncoding.DecodeString(res.DataBase64)
 	if err != nil {
 		return pageFileResult{}, errors.New("invalid base64 payload")
 	}
 	return pageFileResult{
 		Data:     data,
-		RealPath: fullPath,
+		RealPath: realPath,
 		RealRoot: r.rootDir,
 	}, nil
 }
@@ -374,17 +393,202 @@ var blockedPageRootPrefixes = []string{
 	"/system", "/library", "/windows",
 }
 
-func isBlockedPageRootDir(dir string) bool {
-	cleaned := path.Clean(strings.ReplaceAll(dir, "\\", "/"))
-	if cleaned == "/" || cleaned == "." || cleaned == "" {
+var secretPageFolderNames = map[string]bool{
+	".ssh":    true,
+	".gnupg":  true,
+	".aws":    true,
+	".azure":  true,
+	".kube":   true,
+	".docker": true,
+	".config": true,
+}
+
+func normalizePagePath(p string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	if s == "" {
+		return ""
+	}
+	if len(s) >= 2 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' {
+		drive := strings.ToUpper(s[:2])
+		rest := s[2:]
+		if rest == "" {
+			return drive + "/"
+		}
+		if !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return drive + path.Clean(rest)
+	}
+	return path.Clean(s)
+}
+
+func stripWindowsDrive(p string) (string, bool) {
+	if len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' {
+		rest := p[2:]
+		if rest == "" {
+			return "/", true
+		}
+		return rest, true
+	}
+	return p, false
+}
+
+func isRootPagePath(norm string) bool {
+	if norm == "" || norm == "." || norm == "/" {
 		return true
 	}
-	for _, seg := range strings.Split(cleaned, "/") {
-		if seg != "" && strings.HasPrefix(seg, ".") {
+	rest, hasDrive := stripWindowsDrive(norm)
+	return hasDrive && (rest == "" || rest == "/" || rest == ".")
+}
+
+func isHomeRootPath(norm string) bool {
+	rest, hasDrive := stripWindowsDrive(norm)
+	lower := strings.ToLower(strings.Trim(rest, "/"))
+	if lower == "" {
+		return false
+	}
+	segs := strings.Split(lower, "/")
+	if hasDrive {
+		return len(segs) == 2 && segs[0] == "users" && segs[1] != ""
+	}
+	if len(segs) == 1 && segs[0] == "root" {
+		return true
+	}
+	if len(segs) == 2 && (segs[0] == "home" || segs[0] == "users") && segs[1] != "" {
+		return true
+	}
+	return false
+}
+
+func hasSecretFolderSegment(norm string) bool {
+	rest, _ := stripWindowsDrive(norm)
+	for _, seg := range strings.Split(rest, "/") {
+		if secretPageFolderNames[strings.ToLower(seg)] {
 			return true
 		}
 	}
-	lower := strings.ToLower(cleaned)
+	return false
+}
+
+func isEligiblePageCwd(normCwd string) bool {
+	if isRootPagePath(normCwd) {
+		return false
+	}
+	if isHomeRootPath(normCwd) {
+		return false
+	}
+	if hasSecretFolderSegment(normCwd) {
+		return false
+	}
+	return true
+}
+
+func isSameOrWithinPath(target, root string) (string, bool) {
+	if target == "" || root == "" {
+		return "", false
+	}
+	t := target
+	r := root
+	_, tDrive := stripWindowsDrive(t)
+	_, rDrive := stripWindowsDrive(r)
+	if tDrive || rDrive {
+		if !tDrive || !rDrive {
+			return "", false
+		}
+		tLower := strings.ToLower(t)
+		rLower := strings.ToLower(r)
+		if tLower == rLower {
+			return "", true
+		}
+		prefix := strings.TrimSuffix(rLower, "/") + "/"
+		if strings.HasPrefix(tLower, prefix) {
+			return t[len(prefix):], true
+		}
+		return "", false
+	}
+	if t == r {
+		return "", true
+	}
+	prefix := strings.TrimSuffix(r, "/") + "/"
+	if strings.HasPrefix(t, prefix) {
+		return t[len(prefix):], true
+	}
+	return "", false
+}
+
+func matchTempPageRoot(normDir string) (string, bool) {
+	rest, hasDrive := stripWindowsDrive(normDir)
+	lowerRest := strings.ToLower(rest)
+	if !hasDrive {
+		for _, root := range []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"} {
+			if lowerRest == root {
+				return "", true
+			}
+			if strings.HasPrefix(lowerRest, root+"/") {
+				return rest[len(root)+1:], true
+			}
+		}
+	} else {
+		if lowerRest == "/windows/temp" {
+			return "", true
+		}
+		if strings.HasPrefix(lowerRest, "/windows/temp/") {
+			return rest[len("/windows/temp/"):], true
+		}
+		segs := strings.Split(strings.TrimPrefix(lowerRest, "/"), "/")
+		if len(segs) >= 5 && segs[0] == "users" && segs[1] != "" &&
+			segs[2] == "appdata" && segs[3] == "local" && segs[4] == "temp" {
+			origSegs := strings.Split(strings.TrimPrefix(rest, "/"), "/")
+			if len(origSegs) == 5 {
+				return "", true
+			}
+			return strings.Join(origSegs[5:], "/"), true
+		}
+	}
+	if sysTmp := normalizePagePath(os.TempDir()); sysTmp != "" && !isRootPagePath(sysTmp) {
+		if rel, ok := isSameOrWithinPath(normDir, sysTmp); ok {
+			return rel, true
+		}
+	}
+	return "", false
+}
+
+func isBlockedPageRootDir(dir string) bool {
+	return isBlockedPageRootDirForCwd(dir, "")
+}
+
+func isBlockedPageRootDirForCwd(dir, cwd string) bool {
+	normDir := normalizePagePath(dir)
+	if isRootPagePath(normDir) {
+		return true
+	}
+	normCwd := normalizePagePath(cwd)
+	if isEligiblePageCwd(normCwd) {
+		if rel, ok := isSameOrWithinPath(normDir, normCwd); ok {
+			// Inside the agent's own working folder: only check dot folders BELOW cwd,
+			// and do not apply the system folder list.
+			if rel != "" && hasDotfileSegment(rel) {
+				return true
+			}
+			return false
+		}
+	}
+
+	// Outside the agent's working folder (or ineligible cwd):
+	// Temp folders are fine (still blocking dot folders inside them).
+	if rel, ok := matchTempPageRoot(normDir); ok {
+		if rel != "" && hasDotfileSegment(rel) {
+			return true
+		}
+		return false
+	}
+
+	// Otherwise, dot folders anywhere and system folders are refused.
+	rest, _ := stripWindowsDrive(normDir)
+	if hasDotfileSegment(rest) {
+		return true
+	}
+	lower := strings.ToLower(rest)
 	for _, prefix := range blockedPageRootPrefixes {
 		if lower == prefix || strings.HasPrefix(lower, prefix+"/") {
 			return true
@@ -394,8 +598,15 @@ func isBlockedPageRootDir(dir string) bool {
 }
 
 func (d *Desk) registerPage(rootDir, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
-	if isBlockedPageRootDir(rootDir) {
-		return InteractivePageHandle{}, errors.New("interactive page cannot be served from a hidden or system directory")
+	return d.registerPageForView("", "", rootDir, "", entryRel, reader)
+}
+
+func (d *Desk) registerPageForView(viewToken, paneID, rootDir, cwd, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
+	if isBlockedPageRootDirForCwd(rootDir, cwd) {
+		return InteractivePageHandle{}, errors.New("This page is in a protected folder and can't open here.")
+	}
+	if hasDotfileSegment(entryRel) || isSecretFilename(path.Base(entryRel)) {
+		return InteractivePageHandle{}, errors.New("This file can't open as an interactive page.")
 	}
 	var raw [pageTokenByteCount]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -403,11 +614,14 @@ func (d *Desk) registerPage(rootDir, entryRel string, reader pageFileReader) (In
 	}
 	token := hex.EncodeToString(raw[:])
 	reg := pageRegistration{
-		token:    token,
-		rootDir:  path.Clean(rootDir),
-		entryRel: entryRel,
-		reader:   reader,
-		gen:      d.gramCacheGen.Load(),
+		token:     token,
+		viewToken: viewToken,
+		paneID:    paneID,
+		rootDir:   normalizePagePath(rootDir),
+		entryRel:  entryRel,
+		reader:    reader,
+		gen:       d.gramCacheGen.Load(),
+		budget:    &pageBudget{sem: make(chan struct{}, maxPageConcurrency)},
 	}
 	d.pages.mu.Lock()
 	if d.pages.entries == nil {
@@ -461,9 +675,28 @@ func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath stri
 		if spec.isRelative {
 			resolved = path.Join(spec.cwd, spec.reqPath)
 		}
-		rootDir := path.Dir(resolved)
-		entryRel := path.Base(resolved)
-		return d.registerPage(rootDir, entryRel, &guestPageReader{
+		// Probe entry file via fs.read_file to get its canonical path and pin rootDir.
+		reqCtx, cancel := context.WithTimeout(ctx, pageAssetTimeout)
+		defer cancel()
+		limit := uint64(maxPageTextBytes)
+		res, err := v.client.FsReadFile(reqCtx, engine.FsReadFileParams{
+			Path:     resolved,
+			Target:   &target,
+			MaxBytes: &limit,
+		})
+		if err != nil {
+			return InteractivePageHandle{}, mapFsReadFileError(err, path.Base(resolved), maxPageTextBytes)
+		}
+		if _, err := d.agentView(viewToken); err != nil {
+			return InteractivePageHandle{}, err
+		}
+		if strings.TrimSpace(res.Path) == "" {
+			return InteractivePageHandle{}, errors.New("This page is in a protected folder and can't open here.")
+		}
+		canonical := normalizePagePath(res.Path)
+		rootDir := path.Dir(canonical)
+		entryRel := path.Base(canonical)
+		return d.registerPageForView(viewToken, v.PaneID, rootDir, spec.cwd, entryRel, &guestPageReader{
 			desk:      d,
 			viewToken: viewToken,
 			client:    v.client,
@@ -495,7 +728,11 @@ func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath stri
 	}
 	rootDir := path.Dir(realSpec.reqPath)
 	entryRel := path.Base(realSpec.reqPath)
-	return d.registerPage(rootDir, entryRel, &sshPageReader{
+	effectiveCwd := res.RealCwd
+	if strings.TrimSpace(effectiveCwd) == "" {
+		effectiveCwd = spec.cwd
+	}
+	return d.registerPageForView(viewToken, v.PaneID, rootDir, effectiveCwd, entryRel, &sshPageReader{
 		desk:      d,
 		viewToken: viewToken,
 		client:    l.client,
@@ -528,6 +765,42 @@ func (d *Desk) clearPageRegistry() {
 	d.pages.mu.Lock()
 	clear(d.pages.entries)
 	d.pages.order = nil
+	d.pages.mu.Unlock()
+}
+
+func (d *Desk) closePagesForView(viewToken string) {
+	viewToken = strings.TrimSpace(viewToken)
+	if viewToken == "" {
+		return
+	}
+	d.pages.mu.Lock()
+	kept := d.pages.order[:0]
+	for _, tok := range d.pages.order {
+		if reg, ok := d.pages.entries[tok]; ok && reg.viewToken == viewToken {
+			delete(d.pages.entries, tok)
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	d.pages.order = kept
+	d.pages.mu.Unlock()
+}
+
+func (d *Desk) closePagesForPane(paneID string) {
+	paneID = strings.TrimSpace(paneID)
+	if paneID == "" {
+		return
+	}
+	d.pages.mu.Lock()
+	kept := d.pages.order[:0]
+	for _, tok := range d.pages.order {
+		if reg, ok := d.pages.entries[tok]; ok && reg.paneID == paneID {
+			delete(d.pages.entries, tok)
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	d.pages.order = kept
 	d.pages.mu.Unlock()
 }
 
@@ -699,10 +972,35 @@ func (d *Desk) pageHandlerForOS(goos string) http.Handler {
 			return
 		}
 
+		// Per-page concurrency semaphore and cumulative byte budget (Finding #9).
+		if reg.budget != nil {
+			select {
+			case reg.budget.sem <- struct{}{}:
+				defer func() { <-reg.budget.sem }()
+			default:
+				http.Error(w, "too many concurrent page requests", http.StatusTooManyRequests)
+				return
+			}
+			if reg.budget.bytesUsed.Add(asset.maxBytes) > maxPageTotalBytes {
+				reg.budget.bytesUsed.Add(-asset.maxBytes)
+				http.Error(w, "page byte budget exceeded", http.StatusTooManyRequests)
+				return
+			}
+		}
+
 		res, err := reg.reader.ReadPageFile(r.Context(), relPath, asset.maxBytes)
 		if err != nil {
+			if reg.budget != nil {
+				reg.budget.bytesUsed.Add(-asset.maxBytes)
+			}
 			http.Error(w, "not found", http.StatusNotFound)
 			return
+		}
+		if reg.budget != nil {
+			// Reconcile reserved asset.maxBytes with actual bytes read.
+			if diff := asset.maxBytes - int64(len(res.Data)); diff != 0 {
+				reg.budget.bytesUsed.Add(-diff)
+			}
 		}
 		if int64(len(res.Data)) > asset.maxBytes {
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)

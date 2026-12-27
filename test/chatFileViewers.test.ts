@@ -458,4 +458,27 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(cards[1]!.querySelector(".cf-card-meta")?.textContent).toBe("Web page, 2.0 KB");
     expect(cards[1]!.title).toBe("calculator.html");
   });
+
+  test("index.html CSP includes default-src 'none' and script-src 'self' without unsafe-eval (Finding #5)", async () => {
+    const html = await Bun.file(new URL("../index.html", import.meta.url)).text();
+    const cspMatch = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
+    expect(cspMatch).not.toBeNull();
+    const csp = cspMatch![1]!;
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).not.toContain("unsafe-eval");
+  });
+
+  test("parseCsv caps single-cell length to prevent multi-megabyte text node DoS (Finding #10)", async () => {
+    const huge = "a".repeat(20_000);
+    const parsed = parseCsv(huge);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.rows[0]![0]!.length).toBeLessThanOrEqual(8192);
+
+    const { computePdfCanvasMetrics, MAX_PDF_CANVAS_SIDE, MAX_PDF_CANVAS_PIXELS } = await import("../src/chatFilePdf");
+    const m = computePdfCanvasMetrics(10, 1_000_000, 600, 1.5, 2);
+    expect(m.canvasWidth).toBeLessThanOrEqual(MAX_PDF_CANVAS_SIDE);
+    expect(m.canvasHeight).toBeLessThanOrEqual(MAX_PDF_CANVAS_SIDE);
+    expect(m.canvasWidth * m.canvasHeight).toBeLessThanOrEqual(MAX_PDF_CANVAS_PIXELS);
+  });
 });

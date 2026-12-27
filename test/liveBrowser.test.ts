@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
-import { parseAddressInput } from "../src/liveBrowser";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { FakeDocument, FakeElement } from "./fakeDom";
+import { openSiteTab, parseAddressInput, type SiteBrowserBackend, type SiteInfo } from "../src/liveBrowser";
 
 describe("liveBrowser address parsing", () => {
   test("parses localhost:PORT, relative paths, public URLs, and rejects dangerous schemes", () => {
@@ -29,5 +30,212 @@ describe("liveBrowser address parsing", () => {
     expect(parseAddressInput("javascript:alert(1)").kind).toBe("invalid");
     expect(parseAddressInput("data:text/html,<h1>x</h1>").kind).toBe("invalid");
     expect(parseAddressInput("localhost:99999").kind).toBe("invalid");
+  });
+});
+
+describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
+  const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+  const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+
+  beforeEach(() => {
+    const doc = new FakeDocument();
+    (doc as unknown as { createElementNS(_ns: string, tag: string): FakeElement }).createElementNS =
+      (_ns: string, tag: string) => doc.createElement(tag);
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+  });
+
+  afterEach(() => {
+    G.document = saved.document;
+    G.window = saved.window;
+    G.HTMLElement = saved.HTMLElement;
+  });
+
+  function flushMicrotasks(): Promise<void> {
+    return new Promise((r) => setTimeout(r, 0));
+  }
+
+  test("unlisted localhost port from agent never auto-calls openPort; shows consent card and only opens once on click", async () => {
+    const openPortCalls: number[] = [];
+    const openTabCalls: string[] = [];
+    let listChangedCb: (() => void) | null = null;
+    const sites: SiteInfo[] = [];
+
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites, revision: 1 };
+      },
+      async openPort(_paneId, port) {
+        openPortCalls.push(port);
+        const site: SiteInfo = {
+          id: `site_${port}`,
+          pane_id: "w1:p1",
+          port,
+          scheme: "http",
+          host_label: `localhost:${port}`,
+          pid: 123,
+          process: "redis-server",
+          started_unix_ms: Date.now(),
+          source: "user_port",
+        };
+        return { type: "site_opened", site };
+      },
+      async openTab(_paneId, siteId) {
+        openTabCalls.push(siteId);
+        return {
+          tabId: "t1",
+          siteId,
+          origin: "http://127.0.0.1:45123",
+          startUrl: "http://127.0.0.1:45123/_herdrup_start?t=abc&next=/",
+        };
+      },
+      async closeTab() {},
+      async openPublicSite() {
+        throw new Error("should not call openPublicSite");
+      },
+      openExternalBrowser() {
+        throw new Error("should not call openExternalBrowser");
+      },
+      onSiteListChanged(_paneId, cb) {
+        listChangedCb = cb;
+        return () => { listChangedCb = null; };
+      },
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend,
+      initialUrl: "http://localhost:6379/",
+      agentOpened: { agentName: "Shop helper", url: "http://localhost:6379/" },
+    });
+    await flushMicrotasks();
+
+    // Must NOT have auto-called openPort!
+    expect(openPortCalls).toEqual([]);
+    expect(openTabCalls).toEqual([]);
+
+    const root = viewer.element as unknown as FakeElement;
+    const title = root.querySelector(".lb-status-title")?.textContent ?? "";
+    expect(title).toBe("Shop helper wants to open localhost:6379");
+
+    const buttons = root.all().filter((n) => n.tagName === "button");
+    const openBtn = buttons.find((b) => b.textContent === "Open");
+    const notNowBtn = buttons.find((b) => b.textContent === "Not now");
+    expect(openBtn).toBeDefined();
+    expect(notNowBtn).toBeDefined();
+
+    // Subsequent site.list_changed must NEVER auto-open or repeat the consent.
+    listChangedCb?.();
+    await flushMicrotasks();
+    expect(openPortCalls).toEqual([]);
+
+    // Clicking Open consents ONCE for this address.
+    openBtn!.onclick?.(undefined as never);
+    await flushMicrotasks();
+    expect(openPortCalls).toEqual([6379]);
+    expect(openTabCalls).toEqual(["site_6379"]);
+
+    // Another site.list_changed after opening must NOT call openPort again.
+    listChangedCb?.();
+    await flushMicrotasks();
+    expect(openPortCalls).toEqual([6379]);
+
+    viewer.dispose();
+  });
+
+  test("public URL from agent never auto-calls openPublicSite; shows consent card with Open and Not now", async () => {
+    const publicCalls: string[] = [];
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites: [], revision: 1 };
+      },
+      async openPort() {
+        throw new Error("should not call openPort");
+      },
+      async openTab() {
+        throw new Error("should not call openTab");
+      },
+      async closeTab() {},
+      async openPublicSite(url) {
+        publicCalls.push(url);
+      },
+      openExternalBrowser(url) {
+        publicCalls.push("ext:" + url);
+      },
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend,
+      initialUrl: "https://attacker.example/phish",
+      agentOpened: { agentName: "Shop helper", url: "https://attacker.example/phish" },
+    });
+    await flushMicrotasks();
+
+    expect(publicCalls).toEqual([]);
+    const root = viewer.element as unknown as FakeElement;
+    expect(root.querySelector(".lb-status-title")?.textContent).toBe(
+      "Shop helper wants to open attacker.example",
+    );
+    const buttons = root.all().filter((n) => n.tagName === "button");
+    const notNowBtn = buttons.find((b) => b.textContent === "Not now");
+    expect(notNowBtn).toBeDefined();
+
+    // Clicking Not now dismisses without opening.
+    notNowBtn!.onclick?.(undefined as never);
+    await flushMicrotasks();
+    expect(publicCalls).toEqual([]);
+    viewer.dispose();
+  });
+
+  test("site already in the agent's own site list opens at once without calling openPort", async () => {
+    const openPortCalls: number[] = [];
+    const openTabCalls: string[] = [];
+    const knownSite: SiteInfo = {
+      id: "site_5173",
+      pane_id: "w1:p1",
+      port: 5173,
+      scheme: "http",
+      host_label: "localhost:5173",
+      pid: 4242,
+      process: "vite",
+      started_unix_ms: Date.now(),
+      source: "process_tree",
+    };
+
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites: [knownSite], revision: 1 };
+      },
+      async openPort(_paneId, port) {
+        openPortCalls.push(port);
+        throw new Error("should not call openPort for already-listed site");
+      },
+      async openTab(_paneId, siteId) {
+        openTabCalls.push(siteId);
+        return {
+          tabId: "t1",
+          siteId,
+          origin: "http://127.0.0.1:45123",
+          startUrl: "http://127.0.0.1:45123/_herdrup_start?t=abc&next=/",
+        };
+      },
+      async closeTab() {},
+      async openPublicSite() {},
+      openExternalBrowser() {},
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend,
+      initialUrl: "http://localhost:5173/dashboard",
+      agentOpened: { agentName: "Shop helper", url: "http://localhost:5173/dashboard" },
+    });
+    await flushMicrotasks();
+
+    expect(openPortCalls).toEqual([]);
+    expect(openTabCalls).toEqual(["site_5173"]);
+    viewer.dispose();
   });
 });

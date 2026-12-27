@@ -48,6 +48,8 @@ function countOutsideQuotes(line: string, delim: string): number {
   return count;
 }
 
+export const MAX_SHEET_CELL_CHARS = 8192;
+
 export function parseCsv(text: string, name = "Sheet 1", hintMime?: string): ParsedSheet {
   const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const delim = detectDelimiter(clean, hintMime);
@@ -57,6 +59,7 @@ export function parseCsv(text: string, name = "Sheet 1", hintMime?: string): Par
   let inQuotes = false;
   let totalCells = 0;
   let truncated = false;
+  let limitReached = false;
 
   const pushCell = () => {
     if (row.length < MAX_SHEET_COLS) {
@@ -72,6 +75,7 @@ export function parseCsv(text: string, name = "Sheet 1", hintMime?: string): Par
       rows.push(row);
     } else {
       truncated = true;
+      limitReached = true;
     }
     row = [];
   };
@@ -80,19 +84,22 @@ export function parseCsv(text: string, name = "Sheet 1", hintMime?: string): Par
   for (let i = 0; i < len; i++) {
     if (rows.length >= MAX_SHEET_ROWS || totalCells >= MAX_SHEET_CELLS) {
       truncated = true;
+      limitReached = true;
       break;
     }
     const ch = clean[i]!;
     if (inQuotes) {
       if (ch === "\"") {
         if (clean[i + 1] === "\"") {
-          field += "\"";
+          if (field.length < MAX_SHEET_CELL_CHARS) field += "\"";
+          else truncated = true;
           i++;
         } else {
           inQuotes = false;
         }
       } else {
-        field += ch;
+        if (field.length < MAX_SHEET_CELL_CHARS) field += ch;
+        else truncated = true;
       }
       continue;
     }
@@ -106,11 +113,12 @@ export function parseCsv(text: string, name = "Sheet 1", hintMime?: string): Par
     } else if (ch === "\n") {
       pushRow();
     } else {
-      field += ch;
+      if (field.length < MAX_SHEET_CELL_CHARS) field += ch;
+      else truncated = true;
     }
   }
 
-  if (!truncated && (field.length > 0 || row.length > 0)) {
+  if (!limitReached && (field.length > 0 || row.length > 0)) {
     pushRow();
   }
   // Drop trailing empty line from final newline.

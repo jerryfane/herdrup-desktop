@@ -418,12 +418,17 @@ func (d *Desk) finishGuests(xs []detached) {
 	}
 	d.syncGuestGram()
 	var retired []*link
+	endedConn := false
 	for _, x := range xs {
 		retired = append(retired, x.stop()...)
 		if x.link != nil {
+			endedConn = true
 			retired = append(retired, x.link)
 		}
 		x.remove()
+	}
+	if endedConn {
+		d.closeSitesAndPages()
 	}
 	d.retireLinks(retired...)
 }
