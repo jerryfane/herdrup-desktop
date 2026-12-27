@@ -733,8 +733,7 @@ describe("review findings regressions (#1425-#1432)", () => {
     const grouped = ["| Team | Before | After |", "|---|---:|---:|", ...months.slice(0, 8).map((m, i) => `| ${m} | 8${i}.4% | 9${i}.2% |`)];
     const stacked = ["| Month | Web | App |", "|---|---:|---:|", ...months.slice(0, 6).map((m) => `| ${m} | 62,400 | 62,400 |`)];
     expect(chartTexts(single, 688)).toContain("12,480");
-    expect(chartTexts(grouped, 688)).toContain("90%");
-    expect(chartTexts(grouped, 900)).toContain("90.2%");
+    expect(chartTexts(grouped, 688)).toContain("90.2%");
     expect(chartTexts(stacked, 500, "type: stacked")).toContain("124,800");
     for (const width of widths) {
       for (const [rows, head] of [[single, "type: bars"], [grouped, "type: bars"], [stacked, "type: stacked"]] as const) {
@@ -748,5 +747,22 @@ describe("review findings regressions (#1425-#1432)", () => {
     const texts = chartTexts(rows, 500, "type: stacked");
     expect(texts).toContain("$10.50");
     expect(texts).toContain("$20.00");
+  });
+
+  test("#1478 a value above a bar is never rounded to another one", () => {
+    const uptime = Array.from({ length: 12 }, (_, i) => `${(99.88 + i / 100).toFixed(2)}%`);
+    const rows = ["| Week | Uptime |", "|---|---:|", ...uptime.map((v, i) => `| W${i + 1} | ${v} |`)];
+    expect(chartTexts(rows, 688)).toEqual(expect.arrayContaining(uptime));
+    for (const width of widths) {
+      const shown = chartTexts(rows, width).filter((text) => text.endsWith("%"));
+      for (const text of shown) expect(uptime).toContain(text);
+    }
+  });
+
+  test("#1479 the highlighted date stays when only one fits", () => {
+    const rows = ["| Date | Signups |", "|---|---:|", ...[12, 15, 19, 14, 22].map((v, i) => `| 2027-01-0${i + 1} | ${v} |`)];
+    for (let width = 250; width <= 700; width += 6) {
+      expect(chartTexts(rows, width, "type: line; highlight: 2027-01-03")).toContain("2027-01-03");
+    }
   });
 });
