@@ -252,7 +252,7 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 	if l.access.Load().IsFolder() {
 		roster = h.beginFolderRoster(l.grantID)
 	}
-	list, running, folder, hibernation, err := l.guestClient.GuestAgentListWithExtras(ctx)
+	res, err := d.listGuestAgent(ctx, l)
 	if ctx.Err() != nil {
 		return wait, true
 	}
@@ -269,6 +269,9 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 			s.Phase, s.Availability, s.Message = "error", guestAvailability(err), err.Error()
 		})
 		return wait, errors.Is(err, guest.ErrRevoked)
+	case res.overtaken:
+		// The last listing stays, as the open share's does (runGuest).
+		return wait, false
 	}
 	// Under d.mu, as a rebind (guestRebound) stores the target under it.
 	d.mu.Lock()
@@ -276,15 +279,15 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 	d.mu.Unlock()
 	listed := GuestRosterShare{ID: l.grantID, Phase: "listed", ListedAt: time.Now().Format(time.RFC3339)}
 	var agents []herdrapi.AgentInfo
-	if access.IsFolder() || folder != nil {
+	if res.isFolder {
 		if access.IsFolder() {
-			roster.observe(folderGramMembers(access.FolderID, list.Agents, folder), folder)
+			roster.observe(folderGramMembers(access.FolderID, res.agents, res.folder), res.folder)
 		}
 		var deleted bool
-		agents, listed.PausedPanes, deleted = folderShareAgents(guestAgentMatch{folder: folder, agents: list.Agents, runningSlice: running}, access.FolderID, access.FolderDeleted)
+		agents, listed.PausedPanes, deleted = folderShareAgents(res, access.FolderID, access.FolderDeleted)
 		listed.Folder, listed.FolderName = true, access.DisplayTitle()
-		if folder != nil && folder.ID == access.FolderID && strings.TrimSpace(folder.Name) != "" {
-			listed.FolderName = folder.Name
+		if res.folder != nil && res.folder.ID == access.FolderID && strings.TrimSpace(res.folder.Name) != "" {
+			listed.FolderName = res.folder.Name
 		}
 		if deleted {
 			listed.Availability = "deleted"
@@ -293,17 +296,14 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 		// Paused while the shared agent is missing or not running, as the
 		// open share's (runGuest).
 		listed.Availability = "paused"
-		for i, agent := range list.Agents {
-			if agent.TerminalID == access.AgentTarget || agent.PaneID == access.AgentTarget {
-				agents = []herdrapi.AgentInfo{agent}
-				if i < len(running) && running[i] {
-					listed.Availability = ""
-				}
-				break
+		if res.matched {
+			agents = []herdrapi.AgentInfo{res.agent}
+			if res.running {
+				listed.Availability = ""
 			}
 		}
 	}
-	board := herdr.BuildBoard(agents, herdr.View{Hibernation: hibernation})
+	board := herdr.BuildBoard(agents, herdr.View{Hibernation: res.hibernation})
 	listed.Board = &board
 	h.setRoster(w, func(s *GuestRosterShare) { *s = listed })
 	return wait, false

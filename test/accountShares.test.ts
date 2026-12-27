@@ -1045,3 +1045,54 @@ test("guestHome renders a Wake failed pill instead of the Sleeping moon icon whe
  expect(marker!.title).toBe("Wake failed: resume plan missing");
  expect(marker!.getAttribute("aria-label")).toBeNull();
 });
+
+/** The guest home beside a background folder share of two agents: `list` is Go's next listing of
+ *  it, alpha with `badge`, and `row` finds a row drawn now by its test id and its name. */
+async function folderBesideOpenShare() {
+ const { doc, emit } = bridge({ "Desk.GuestRosterState": { shares: [] } });
+ const sidebar = doc.createElement("div"), detail = doc.createElement("div");
+ doc.body.append(sidebar, detail);
+ const home = initGuestHome(sidebar as unknown as HTMLElement, detail as unknown as HTMLElement, {
+  symbol: async () => doc.createElement("span") as unknown as HTMLElement,
+  rowAvatar: () => doc.createElement("span") as unknown as HTMLElement,
+  placeInitials: async () => {},
+ }, { hosts() {}, open() {} }, { settings: false });
+ const noted = grant("H1", "g1", "noted", "Jerry", "hetzner", true);
+ const team: Access = { ...grant("H1", "g2", "Team", "Jerry", "hetzner", true), agentTarget: "", folderID: "fld_team", folderName: "Team" };
+ home.setShares(sharedMachines([noted, team], []));
+ const agent = (id: string, name: string, badge: string) => ({ id, name, agent: "omp", badge, preview: "" });
+ const boardOf = (...rows: object[]) => ({ total: rows.length, needsYou: 0, sections: [{ key: "all", label: "", agentCount: rows.length, rows }], archived: [] });
+ home.update({ phase: "connected", message: "", machine: "hetzner", herdr: "", live: true, guest: { access: noted, features: {} as Features, fingerprint: "AB:CD", availability: "" } } as never,
+  { machineID: "guest:H1/g1", session: "default", board: boardOf(agent("p1", "noted", "")) } as never, "agents", true, null);
+ const list = async (badge: string, listedAt: string) => {
+  emit("guest-roster:changed", { shares: [{ id: "H1/g2", phase: "listed", folder: true, folderName: "Team", listedAt, board: boardOf(agent("p-alpha", "alpha", badge), agent("p-beta", "beta", "")) }] });
+  await settle();
+ };
+ await settle();
+ await list("", "2026-12-27T10:00:00Z");
+ const row = (testid: string, name: string) => sidebar.all().find(n => n.dataset?.testid === testid && shown(n).includes(name))!;
+ return { doc, list, row };
+}
+
+test("a background listing that changed nothing leaves the guest home's rows, and the keyboard focus on one, alone", async () => {
+ const { doc, list, row } = await folderBesideOpenShare();
+ const beta = row("guest-folder-member", "beta");
+ beta.focus();
+ await list("", "2026-12-27T10:00:30Z");
+ expect(row("guest-folder-member", "beta") === beta).toBe(true);
+ expect(beta.isConnected && doc.activeElement === beta).toBe(true);
+});
+
+test("the guest home drawn anew keeps the keyboard focus on the same agent's or folder's row", async () => {
+ const { doc, list, row } = await folderBesideOpenShare();
+ row("guest-folder-member", "beta").focus();
+ await list("waiting", "2026-12-27T10:00:30Z");
+ expect(shown(row("guest-folder-member", "alpha"))).toContain("omp · Needs you");
+ expect(doc.activeElement === row("guest-folder-member", "beta")).toBe(true);
+ // Collapsing a folder from the keyboard leaves the focus on its header.
+ row("guest-folder-header", "Team").focus();
+ row("guest-folder-header", "Team").click();
+ await settle();
+ expect(row("guest-folder-header", "Team").getAttribute("aria-expanded")).toBe("false");
+ expect(doc.activeElement === row("guest-folder-header", "Team")).toBe(true);
+});

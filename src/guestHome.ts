@@ -159,7 +159,6 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
  const takeRoster = (snapshot: GuestRosterSnapshot | undefined) => {
   roster.clear();
   for (const share of snapshot?.shares ?? []) roster.set(share.id, share);
-  last = "";
   rerender();
  };
  const watchRoster = (ids: string[]) => {
@@ -211,6 +210,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
  function agentRow(name: string, row: Row | undefined, archivedNote: string | undefined, running: boolean, selected: boolean, open: (() => void) | null, member = false) {
   const item = node("div", "row guest-agent-row" + (member ? " guest-folder-member" : "") + (running && row?.badge === "waiting" ? " waiting" : "") + (row && running ? "" : " unavailable") + (selected ? " selected" : ""));
   item.dataset.testid = member ? "guest-folder-member" : "guest-agent-row";
+  if (member && row) item.dataset.paneId = row.id;
   item.setAttribute("role", "button");
   item.setAttribute("aria-current", String(selected));
   item.setAttribute("aria-disabled", String(!open));
@@ -253,7 +253,6 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
  function inactiveShareRow(name: string, open: ShareOpen, pending: string | undefined, switching: boolean, isFolder = false) {
   const item = node("div", "row guest-agent-row" + (isFolder ? " guest-folder-row" : "") + (switching ? " unavailable" : ""));
   item.dataset.testid = isFolder ? "guest-folder-row" : "guest-agent-row";
-  item.dataset.shareId = open.id;
   item.setAttribute("role", "button");
   item.setAttribute("aria-current", "false");
   item.setAttribute("aria-disabled", String(switching));
@@ -383,7 +382,8 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const query = searchQuery;
   const searching = query.trim() !== "";
   // The account panel's presence too: the service's answer can come after Settings was drawn.
-  const signature = JSON.stringify([guest, state.phase, state.message, !!board, isFolder ? folderRows : row, folderExpanded, archivedNote, selected, openPane, !!options.account?.(), machines, switchingID, switchError, query, [...roster.values()], [...folderOpenState]]);
+  // Not when a share was listed, new with every poll; the day, as a sleeping agent's "since" names it.
+  const signature = JSON.stringify([guest, state.phase, state.message, !!board, isFolder ? folderRows : row, folderExpanded, archivedNote, selected, openPane, !!options.account?.(), machines, switchingID, switchError, query, [...roster.values()].map(share => ({ ...share, listedAt: undefined })), [...folderOpenState], new Date().toDateString()]);
   if (signature === last) return; last = signature;
   const version = ++generation;
   void (async () => {
@@ -456,10 +456,13 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     const machineNodes: HTMLElement[] = [];
     for (const g of m.grants) {
      if (g.open.id === id) {
+      for (const item of activeNodes) item.dataset.shareId = id;
       machineNodes.push(...activeNodes);
       if (reconnecting && activeNodes.length > 0) machineNodes.push(reconnecting);
      } else {
-      machineNodes.push(...await backgroundShare(g, m, switchingID === g.open.id, query));
+      const items = await backgroundShare(g, m, switchingID === g.open.id, query);
+      for (const item of items) item.dataset.shareId = g.open.id;
+      machineNodes.push(...items);
      }
     }
     if (searching && machineNodes.length === 0) continue;
@@ -492,7 +495,11 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     : "You can see only the agents shared with you.");
    parts.push(note);
    if (version !== generation) return;
+   // The keyboard focus stays on its agent's row (or its share's), drawn anew.
+   const active = document.activeElement as HTMLElement | null;
+   const held = active?.dataset.shareId && navigation.contains(active) ? active.dataset : null;
    navigation.replaceChildren(...parts);
+   if (held) parts.find(item => item.dataset.shareId === held.shareId && item.dataset.paneId === held.paneId)?.focus({ preventScroll: true });
    for (const selectedRow of activeNodes) {
     if (selectedRow.classList.contains("selected")) {
      const surface = node("div", "row-selection");
