@@ -1753,6 +1753,56 @@ test("P1: stream replacement during partial paste aborts queued Press Enter and 
  ]);
 });
 
+// #1441: why the terminal stopped stays through a send's outcome, until another stream opens.
+test("a send's outcome leaves 'Pane exited.' in the footer, and shows once the terminal is back", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const startedStreams: string[] = [];
+ let reply = Promise.withResolvers<string>();
+ fx.answers = baseAnswers({
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => { startedStreams.push(String(streamID)); },
+  "Desk.ChatPrompt": () => reply.promise,
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ const footer = () => doc.body.all().find(n => n.className === "interaction-status")!.text();
+ const send = async (text: string) => {
+  const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+  composer.value = text;
+  composer.dispatchEvent(new Event("input"));
+  composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+ };
+ const exit = async () => {
+  const streamID = startedStreams.at(-1)!;
+  emit("terminal:changed", { token, streamID, frame: { frame: "reset", epoch: 1, seq: 1, data_b64: "" } });
+  emit("terminal:changed", { token, streamID, frame: { frame: "exited", epoch: 1, seq: 2 } });
+  await settle();
+  expect(footer()).toBe("Pane exited.");
+ };
+
+ // The background check's outcome.
+ await send("checked after the exit");
+ reply.resolve(JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-exit" }));
+ await settle();
+ await exit();
+ emit("prompt-send:settled", { token, verifyID: "pv-exit", delivery: "unconfirmed", note: "Sent to terminal; agent submission not verified" });
+ await settle();
+ expect(footer()).toBe("Pane exited.");
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ expect(startedStreams).toHaveLength(2);
+ expect(footer()).toBe("Sent to terminal; agent submission not verified");
+
+ // The send's own reply.
+ reply = Promise.withResolvers<string>();
+ await send("answered after the exit");
+ await exit();
+ reply.resolve(JSON.stringify({ delivery: "submitted" }));
+ await settle();
+ expect(footer()).toBe("Pane exited.");
+});
+
 // Whole-class fail-safe: dropping pre-ready buffered terminal input via scope narrowing
 // (applyTerminalTyping(false)) aborts a dependent queued prompt and preserves its draft,
 // while a prompt with NO buffered terminal input ahead of it still dispatches normally.
