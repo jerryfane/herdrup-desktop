@@ -107,6 +107,7 @@ type Client struct {
 	fsReadFile          bool // capabilities.fs_read_file, until the herdr schema pin carries it
 	paneHibernation     bool // capabilities.pane_hibernation, until the herdr schema pin carries it
 	mcpGrants           bool // capabilities.mcp_grants, until the herdr schema pin carries it
+	siteProxy           bool // capabilities.site_proxy, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -436,6 +437,29 @@ func (c *Client) SupportsMCPGrants(ctx context.Context) bool {
 		return false
 	}
 	return c.CachedMCPGrants()
+}
+
+// CachedSiteProxy reports whether the last successful Ping advertised
+// capabilities.site_proxy (not yet in the pinned schema).
+func (c *Client) CachedSiteProxy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.siteProxy
+}
+
+// SupportsSiteProxy reports whether the server advertises
+// capabilities.site_proxy, probing with Ping once if not yet probed.
+func (c *Client) SupportsSiteProxy(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.siteProxy
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedSiteProxy()
 }
 
 // gate refuses m when its capability is known to be missing.

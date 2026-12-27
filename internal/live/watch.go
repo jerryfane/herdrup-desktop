@@ -62,6 +62,8 @@ type Update struct {
 	GramReply bool
 	// PaneShowTool is capabilities.pane_show_tool from the same ping.
 	PaneShowTool bool
+	// SiteProxy is capabilities.site_proxy from the same ping (herdr#1056).
+	SiteProxy    bool
 	Live         bool // true when events_v2 drives updates, false when polling
 	Listed       time.Time
 	// Lifecycle alerts come from actual stream events, never a pane merely
@@ -95,6 +97,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	agentBgWork := c.CachedAgentBackgroundWork()
 	paneShowTool := c.CachedPaneShowTool()
 	paneHibernation := c.CachedPaneHibernation()
+	siteProxy := c.CachedSiteProxy()
 	live := herdrapi.CapabilityEventsV2.Supported(pong.Capabilities)
 
 	type listed struct {
@@ -133,6 +136,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			GitmootMessageShow: gitmootMessageShow,
 			GramReply:        gramReply,
 			PaneShowTool:     paneShowTool,
+			SiteProxy:        siteProxy,
 			Live:             live,
 			Listed:           at,
 		}

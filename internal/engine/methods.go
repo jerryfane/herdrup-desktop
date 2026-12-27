@@ -33,6 +33,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			FsReadFile          bool `json:"fs_read_file"`
 			PaneHibernation     bool `json:"pane_hibernation"`
 			MCPGrants           bool `json:"mcp_grants"`
+			SiteProxy           bool `json:"site_proxy"`
 		} `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &extra)
@@ -51,6 +52,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.fsReadFile = extra.Capabilities.FsReadFile
 	c.paneHibernation = extra.Capabilities.PaneHibernation
 	c.mcpGrants = extra.Capabilities.MCPGrants
+	c.siteProxy = extra.Capabilities.SiteProxy
 	c.mu.Unlock()
 	return pong, nil
 }
