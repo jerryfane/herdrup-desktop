@@ -28,6 +28,11 @@ mock.module("../src/chatMarkdown", () => ({
   }
   return body;
  },
+ inlineMarkdown: (text: string) => {
+  const line = document.createElement("span");
+  line.textContent = text;
+  return line;
+ },
 }));
 
 type Answer = (...args: unknown[]) => unknown;
