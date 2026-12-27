@@ -1803,6 +1803,55 @@ test("a send's outcome leaves 'Pane exited.' in the footer, and shows once the t
  expect(footer()).toBe("Pane exited.");
 });
 
+// #1463, #1462: a view change shows the receipt that waited; in Chat, which sends without the
+// terminal's stream, "Pane exited." gives way to it, with its Press Enter button.
+test("after 'Pane exited.' a send's receipt shows on the change to Chat, and in Chat at once", async () => {
+ const startedStreams: string[] = [];
+ let reply = Promise.withResolvers<string>();
+ fx.answers = baseAnswers({
+  "Desk.OpenAgentView": (_target: unknown, token: unknown) => ({ token, paneID: target.paneID, name: "worker", harness: "omp", heading: "worker", group: "idle", status: "idle", guest: false, guestGram: false, plainTerminal: false, askForm: false, topicSessions: [] }),
+  "Desk.StartTerminal": (_token: unknown, streamID: unknown) => { startedStreams.push(String(streamID)); },
+  "Desk.ChatPrompt": () => reply.promise,
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const token = String(calls.find(c => c.method === "Desk.OpenAgentView")!.args[1]);
+ const status = () => doc.body.all().find(n => n.className === "interaction-status")!;
+ const send = async (text: string) => {
+  const composer = doc.body.all().find(n => n.tagName === "textarea" && n.className !== "xterm-helper-textarea")!;
+  composer.value = text;
+  composer.dispatchEvent(new Event("input"));
+  composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await settle();
+ };
+ const show = async (mode: string) => { doc.body.all().find(n => n.tagName === "button" && n.textContent === mode)!.click(); await settle(); };
+ await show("Terminal");
+ await send("sent from Terminal");
+ emit("terminal:changed", { token, streamID: startedStreams.at(-1)!, frame: { frame: "reset", epoch: 1, seq: 1, data_b64: "" } });
+ emit("terminal:changed", { token, streamID: startedStreams.at(-1)!, frame: { frame: "exited", epoch: 1, seq: 2 } });
+ reply.resolve(JSON.stringify({ delivery: "unconfirmed", note: "Sent to terminal; agent submission not verified" }));
+ await settle();
+ expect(status().text()).toBe("Pane exited.");
+ await show("Chat");
+ expect(status().text()).toBe("Sent to terminal; agent submission not verified");
+
+ // Chat, while the stream ends under it.
+ await show("Terminal");
+ expect(page.refreshInteraction()).toBe(true);
+ await settle();
+ await show("Chat");
+ emit("terminal:changed", { token, streamID: startedStreams.at(-1)!, frame: { frame: "reset", epoch: 1, seq: 1, data_b64: "" } });
+ emit("terminal:changed", { token, streamID: startedStreams.at(-1)!, frame: { frame: "exited", epoch: 1, seq: 2 } });
+ await settle();
+ expect(status().text()).toBe("Pane exited.");
+ reply = Promise.withResolvers<string>();
+ await send("needs Enter");
+ reply.resolve(JSON.stringify({ delivery: "written_to_pty", needsEnter: true }));
+ await settle();
+ expect(status().text()).toContain("Waiting for Enter in terminal");
+ expect(status().all().some(n => n.className === "interaction-status-action")).toBe(true);
+});
+
 // Whole-class fail-safe: dropping pre-ready buffered terminal input via scope narrowing
 // (applyTerminalTyping(false)) aborts a dependent queued prompt and preserves its draft,
 // while a prompt with NO buffered terminal input ahead of it still dispatches normally.
