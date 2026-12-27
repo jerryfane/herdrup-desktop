@@ -36,6 +36,7 @@ jobs:
     outputs:
       run: ${{ steps.look.outputs.run }}
       smoke: ${{ steps.smoke.outputs.os }}
+      linux_package: ${{ steps.linux_package.outputs.run }}
     steps:
       # A pull request's run tested its head merged into the base. That is the head's own tree
       # only when the base was main and the head already held all of it, so such a run counts only
@@ -71,6 +72,26 @@ jobs:
             ["ubuntu-latest", "windows-latest", "macos-latest"] as $all | ["macos-latest"] as $notOnPRs
             | if $run != "" then $notOnPRs elif $leavesOut then $all - $notOnPRs else $all end
             | "os=\(tojson)"' -r >> "$GITHUB_OUTPUT"
+      # Run the clean-Ubuntu packaged start check on pull requests that touch
+      # packaging, MyGo, or WebKit startup (fails safe on API error).
+      - id: linux_package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          run=false
+          if [ "$EVENT" = pull_request ] && [ -n "$PR_NUMBER" ]; then
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename'); then
+              if printf '%s\n' "$files" | grep -Eq '^(packaging/|third_party/mygo/|vendor/github\.com/egoist/mygo/|app/webkit_sandbox|app/main\.go$|mygo\.config\.ts$|package\.json$|bun\.lock$|go\.(mod|sum)$|\.github/workflows/(ci|release)\.yml$)'; then
+                run=true
+              fi
+            else
+              run=true
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "clean-Ubuntu package check: $run"
 
   # The former single "check" job, split into three parallel jobs; "check"
   # remains as an aggregate so the "Test and cross-build" status still posts.
@@ -146,6 +167,8 @@ jobs:
       # images need macOS and are skipped here.
       - name: Build for macOS, Windows and Linux
         run: bun run build -- -platform darwin/arm64,darwin/amd64,windows/amd64,linux/amd64 -skip-dmg
+      - name: Add the AppArmor profile to the Debian package
+        run: go run ./packaging/deb build/linux-amd64/*.deb
       - uses: actions/upload-artifact@v4
         with:
           name: herdrup-builds
@@ -155,6 +178,7 @@ jobs:
             build/windows-amd64/*.exe
             build/linux-amd64/*.deb
             build/linux-amd64/*.tar.gz
+            build/linux-amd64/install.sh
 
   check:
     name: Test and cross-build
@@ -172,6 +196,52 @@ jobs:
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
           jq -e '(.tested.outputs.run // "") as $run
             | all(.[]; .result == "success" or ($run != "" and .result == "skipped"))' <<<"$NEEDS" >/dev/null
+
+  # Clean-Ubuntu packaged start check for pull requests touching packaging,
+  # MyGo, or WebKit startup: installs the built .deb in a fresh Ubuntu 24.04
+  # container and verifies the app starts under Xvfb, mirroring release.yml.
+  check-linux-package:
+    name: Check the Debian package and install.sh (Ubuntu)
+    needs: [tested, build]
+    if: needs.tested.outputs.run == '' && needs.tested.outputs.linux_package == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: mirror.gcr.io/library/ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: herdrup-builds
+          path: dist
+      - name: Install the Debian package and run it
+        run: |
+          set -eu
+          apt-get update
+          dpkg-deb --info dist/linux-amd64/*.deb
+          dpkg-deb --contents dist/linux-amd64/*.deb
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/linux-amd64/*.deb xvfb xauth
+          test -x /opt/herdrup/herdrup
+          test -f /usr/share/applications/herdrup.desktop
+          test -f /etc/apparmor.d/herdrup
+          # It starts and keeps running: timeout ends it after 15 s (124).
+          status=0
+          xvfb-run -a timeout 15 /opt/herdrup/herdrup > app.log 2>&1 || status=$?
+          cat app.log
+          test "$status" = 124
+          apt-get remove -y herdrup
+          test ! -e /opt/herdrup/herdrup
+          test -f /etc/apparmor.d/herdrup
+          apt-get purge -y herdrup
+          test ! -e /etc/apparmor.d/herdrup
+      - name: Install with install.sh as a user
+        run: |
+          set -eu
+          useradd -m tester
+          cp dist/linux-amd64/*.tar.gz dist/linux-amd64/install.sh /home/tester/
+          chown tester /home/tester/*
+          su tester -c 'cd && sh install.sh herdrup-*-linux-amd64.tar.gz'
+          test -x /home/tester/.local/herdrup.app/herdrup
+          su tester -c 'cd && sh install.sh --uninstall'
+          test ! -e /home/tester/.local/herdrup.app
 
   # Opens the real window on each OS against cmd/fakeherdr, a canned herdr
   # served over SSH, and saves a screenshot once the board shows agents.

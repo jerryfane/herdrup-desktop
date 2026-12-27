@@ -123,6 +123,9 @@ jobs:
           # the preview delta is dropped with only a warning.
           GH_TOKEN: ${{ github.token }}
         run: bun run build -- -platform "${{ matrix.platform }}"
+      - name: Add the AppArmor profile to the Debian package
+        if: startsWith(matrix.platform, 'linux/')
+        run: go run ./packaging/deb build/linux-*/*.deb
       # The disk image is checked here rather than in a job of its own, to
       # hold one shared Mac instead of two.
       - name: Check the disk image
@@ -329,6 +332,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb xvfb xauth
           test -x /opt/herdrup/herdrup
           test -f /usr/share/applications/herdrup.desktop
+          test -f /etc/apparmor.d/herdrup
           # It starts and keeps running: timeout ends it after 15 s (124).
           status=0
           xvfb-run -a timeout 15 /opt/herdrup/herdrup > app.log 2>&1 || status=$?
@@ -336,6 +340,9 @@ jobs:
           test "$status" = 124
           apt-get remove -y herdrup
           test ! -e /opt/herdrup/herdrup
+          test -f /etc/apparmor.d/herdrup
+          apt-get purge -y herdrup
+          test ! -e /etc/apparmor.d/herdrup
       - name: Install with install.sh as a user
         run: |
           set -eu
