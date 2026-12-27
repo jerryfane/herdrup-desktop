@@ -836,10 +836,11 @@ func TestPlainAlertIsNotRoutedWhileAnotherMachineMaySendAlerts(t *testing.T) {
 		}
 	}
 
-	// A removed machine whose alerts stayed on may still send one.
-	d := newDesk(t.TempDir())
+	// A removed machine whose alerts stayed on may still send one, also with one machine left.
+	dir := t.TempDir()
+	d := newDesk(dir)
 	d.publishPushStillRegistered = func(PushStillRegistered) {}
-	if err := d.store(machineStore{Machines: []Machine{alpha, beta, gone}}); err != nil {
+	if err := d.store(machineStore{Machines: []Machine{alpha, gone}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.onMobilePushToken(context.Background(), ""); err == nil {
@@ -856,8 +857,28 @@ func TestPlainAlertIsNotRoutedWhileAnotherMachineMaySendAlerts(t *testing.T) {
 	if err := d.RemoveMachine(machineID(gone)); err != nil {
 		t.Fatal(err)
 	}
-	if target, ok := d.handleMobilePushOpened(alert); ok {
-		t.Errorf("alert opened %+v though the removed machine may have sent it", target)
+	for name, desk := range map[string]*Desk{"now": d, "after a restart": newDesk(dir)} {
+		if target, ok := desk.handleMobilePushOpened(alert); ok {
+			t.Errorf("%s: alert opened %+v though the removed machine may have sent it", name, target)
+		}
+	}
+	// Added again and then removed cleanly, it sends no more.
+	d.mobilePush.markRegistered(machineID(gone))
+	d.mobilePush.clearRegistered(machineID(gone))
+	if target, ok := newDesk(dir).handleMobilePushOpened(alert); !ok || target.MachineID != machineID(alpha) {
+		t.Errorf("after a clean removal = (%+v, %v), want alpha", target, ok)
+	}
+}
+
+func TestRemovingAMachineThatNeverSentAlertsSaysNothing(t *testing.T) {
+	d := newDesk(t.TempDir())
+	d.publishPushStillRegistered = func(p PushStillRegistered) { t.Errorf("false notice for %q", p.Label) }
+	d.mobilePush.mu.Lock()
+	d.mobilePush.deviceToken = "device"
+	d.mobilePush.mu.Unlock()
+	d.unregisterMobilePush(engine.New(&fakePushTransport{err: errors.New("unknown method")}), "root@old.example:22", "old")
+	if d.mobilePush.removedMaySend() {
+		t.Error("a machine that never registered counts as a sender")
 	}
 }
 
@@ -877,7 +898,7 @@ func TestFailedUnregisterRequestIsReportedAndForgotten(t *testing.T) {
 	if d.mobilePush.wasRegistered("guest:g1") {
 		t.Error("a share that is gone still counts as registered")
 	}
-	if !d.mobilePush.allRegistrationsKnown() {
-		t.Error("a share's alerts name the share, so machines stay known")
+	if d.mobilePush.removedMaySend() {
+		t.Error("a share's alerts name the share, so it does not make a machine's ambiguous")
 	}
 }
