@@ -709,4 +709,44 @@ describe("review findings regressions (#1425-#1432)", () => {
     expect(changeLayout.hits[1]!.items[0]!.value).toBe("340");
     expect(changeLayout.hits[1]!.items[1]!.value).toBe("120");
   });
+
+  const chartTexts = (rows: string[], width: number, head = "type: bars") => {
+    const tokens = marked.lexer(`:::chart Fit\n${head}\n${rows.join("\n")}\n:::`);
+    const parsed = parseChartDirective(findFirstChartDirective(tokens)!);
+    if (parsed.kind !== "chart") throw new Error("expected a chart");
+    return layoutChart(parsed.chart, width).primitives.flatMap((p) => (p.kind === "text" ? [p.text] : []));
+  };
+  const widths = Array.from({ length: 41 }, (_, i) => 300 + i * 10);
+
+  test("dates under a chart are left out before they are cut", () => {
+    const rows = ["| Date | Signups |", "|---|---:|", ...[12, 15, 19, 14, 22].map((v, i) => `| 2027-01-0${i + 1} | ${v} |`)];
+    for (const width of widths) {
+      const dates = chartTexts(rows, width, "type: line").filter((text) => text.startsWith("2027"));
+      expect(dates.length).toBeGreaterThanOrEqual(2);
+      for (const date of dates) expect(date).toMatch(/^2027-01-0\d$/);
+    }
+  });
+
+  test("#1464 a value above a bar is never cut, and stays in full where it fits", () => {
+    const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+    const single = ["| Month | Sales |", "|---|---:|", ...months.map((m, i) => `| ${m} | ${i === 7 ? "12,480" : `${3 + i},210`} |`)];
+    const grouped = ["| Team | Before | After |", "|---|---:|---:|", ...months.slice(0, 8).map((m, i) => `| ${m} | 8${i}.4% | 9${i}.2% |`)];
+    const stacked = ["| Month | Web | App |", "|---|---:|---:|", ...months.slice(0, 6).map((m) => `| ${m} | 62,400 | 62,400 |`)];
+    expect(chartTexts(single, 688)).toContain("12,480");
+    expect(chartTexts(grouped, 688)).toContain("90%");
+    expect(chartTexts(grouped, 900)).toContain("90.2%");
+    expect(chartTexts(stacked, 500, "type: stacked")).toContain("124,800");
+    for (const width of widths) {
+      for (const [rows, head] of [[single, "type: bars"], [grouped, "type: bars"], [stacked, "type: stacked"]] as const) {
+        expect(chartTexts(rows, width, head).filter((text) => /\d.*…/.test(text))).toEqual([]);
+      }
+    }
+  });
+
+  test("#1465 a column with only gaps keeps the currency and decimals of the others", () => {
+    const rows = ["| Month | A | B |", "|---|---:|---:|", "| Jan | $10.50 | - |", "| Feb | $20.00 | - |"];
+    const texts = chartTexts(rows, 500, "type: stacked");
+    expect(texts).toContain("$10.50");
+    expect(texts).toContain("$20.00");
+  });
 });

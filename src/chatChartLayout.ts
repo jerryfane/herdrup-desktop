@@ -100,33 +100,60 @@ export interface ChartLayout {
   summary: string;
 }
 
-/** Deterministic width estimate in px for Geist text at `size` px (tabular-nums digits). */
-export function estimateTextWidth(text: string, size = 13): number {
+/** Width of `text` in px in Geist at `size` px, from the font's advances (tabular digits, letters
+ *  rounded up by class). `weight` 600 is a little wider. */
+export function estimateTextWidth(text: string, size = 13, weight = 400): number {
+  const bold = weight >= 600;
   let units = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch >= "0" && ch <= "9") units += 0.66;
-    else if ("ilI.,:;|!' ".includes(ch)) units += 0.36;
-    else if ("mwMW@%".includes(ch)) units += 0.84;
-    else if (ch >= "A" && ch <= "Z") units += 0.68;
-    else units += 0.58;
+  for (const ch of text) {
+    if (ch >= "0" && ch <= "9") units += bold ? 0.625 : 0.6;
+    else if (".,'|!".includes(ch)) units += 0.24;
+    else if ("ijlI:; ()".includes(ch)) units += 0.3;
+    else if ("frt-".includes(ch)) units += 0.43;
+    else if ("w%".includes(ch)) units += 0.84;
+    else if ("mMW@".includes(ch)) units += 0.94;
+    else if (ch >= "A" && ch <= "Z") units += 0.71;
+    else units += bold ? 0.63 : 0.6;
   }
   return units * size;
 }
 
-export function truncateText(text: string, maxPx: number, size = 13): string {
+export function truncateText(text: string, maxPx: number, size = 13, weight = 400): string {
   if (maxPx <= 0) return "";
-  if (estimateTextWidth(text, size) <= maxPx) return text;
+  if (estimateTextWidth(text, size, weight) <= maxPx) return text;
   const ell = "…";
-  const ellW = estimateTextWidth(ell, size);
+  const ellW = estimateTextWidth(ell, size, weight);
   let lo = 0;
   let hi = text.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (estimateTextWidth(text.slice(0, mid), size) + ellW <= maxPx) lo = mid;
+    if (estimateTextWidth(text.slice(0, mid), size, weight) + ellW <= maxPx) lo = mid;
     else hi = mid - 1;
   }
   return lo > 0 ? text.slice(0, lo).trimEnd() + ell : ell;
+}
+
+interface ValueLabel {
+  value: number;
+  fmt: ValueFormat;
+  maxPx: number;
+  weight: number;
+  size: number;
+}
+
+/** Texts for values drawn above bars. A number is never cut, since its first digits would read
+ *  as another value: all in full, else all short ("12.5k", "90%"), else only those that fit
+ *  ("" = none). The readout still has every exact value. */
+function fitValueLabels(labels: ValueLabel[]): string[] {
+  const short = (l: ValueLabel) =>
+    formatNum(l.value, Math.abs(l.value) >= 10 ? { ...l.fmt, maxDecimals: 0, uniformDecimals: null } : l.fmt, true);
+  const fits = (text: string, i: number) => {
+    const l = labels[i]!;
+    return estimateTextWidth(text, l.size, l.weight) <= l.maxPx;
+  };
+  const full = labels.map((l) => formatNum(l.value, l.fmt));
+  if (full.every(fits)) return full;
+  return labels.map(short).map((text, i) => (fits(text, i) ? text : ""));
 }
 
 interface ValueFormat {
@@ -192,6 +219,11 @@ function tickDecimals(step: number): number {
   return decimalPlacesOfNumber(step);
 }
 
+function isGapCell(cell: string): boolean {
+  const s = cell.trim();
+  return !s || s === "-" || s === "−" || /^n\/a$/i.test(s);
+}
+
 function detectColumnFormat(col: string[]): ValueFormat {
   let prefix = "";
   let suffix = "";
@@ -201,8 +233,8 @@ function detectColumnFormat(col: string[]): ValueFormat {
   let maxDec = 0;
   let minDec = Infinity;
   for (const cell of col) {
+    if (isGapCell(cell)) continue;
     const s = cell.trim();
-    if (!s || s === "-" || s === "−" || /^n\/a$/i.test(s)) continue;
     seen++;
     const pre = /^[+\-−]?\s*([€$£¥])/.exec(s);
     if (pre) {
@@ -218,31 +250,25 @@ function detectColumnFormat(col: string[]): ValueFormat {
     maxDec = Math.max(maxDec, decLen);
     minDec = Math.min(minDec, decLen);
   }
-  const clampedMax = seen > 0 && maxDec > 0 ? Math.min(MAX_FORMAT_DECIMALS, maxDec) : null;
-  const uniform = seen > 0 && maxDec > 0 && minDec === maxDec ? clampedMax : null;
+  const decimals = maxDec > 0 ? maxDec : null;
   return {
     prefix: seen > 0 && prefixCount === seen ? prefix : "",
     suffix: seen > 0 && suffixCount === seen ? suffix : "",
-    maxDecimals: clampedMax,
-    uniformDecimals: uniform,
+    maxDecimals: decimals,
+    uniformDecimals: minDec === maxDec ? decimals : null,
   };
 }
 
 function detectChartFormats(chart: ChartModel): ChartFormats {
   const cols = chart.rawCells.map(detectColumnFormat);
-  if (cols.length === 0) {
-    const empty: ValueFormat = { prefix: "", suffix: "", maxDecimals: null, uniformDecimals: null };
-    return { cols: [], shared: empty };
-  }
-  const firstPrefix = cols[0]!.prefix;
-  const firstSuffix = cols[0]!.suffix;
-  const sharedPrefix = cols.every((c) => c.prefix === firstPrefix) ? firstPrefix : "";
-  const sharedSuffix = cols.every((c) => c.suffix === firstSuffix) ? firstSuffix : "";
-  const maxVals = cols.map((c) => c.maxDecimals).filter((d): d is number => d !== null);
+  // A column with only gaps has no format, so it has no say in the shared one.
+  const filled = cols.filter((_, i) => !chart.rawCells[i]!.every(isGapCell));
+  const first = filled[0] ?? cols[0]!;
+  const sharedPrefix = filled.every((c) => c.prefix === first.prefix) ? first.prefix : "";
+  const sharedSuffix = filled.every((c) => c.suffix === first.suffix) ? first.suffix : "";
+  const maxVals = filled.map((c) => c.maxDecimals).filter((d): d is number => d !== null);
   const sharedMax = maxVals.length > 0 ? Math.max(...maxVals) : null;
-  const firstUniform = cols[0]!.uniformDecimals;
-  const sharedUniform =
-    firstUniform !== null && cols.every((c) => c.uniformDecimals === firstUniform) ? firstUniform : null;
+  const sharedUniform = filled.every((c) => c.uniformDecimals === first.uniformDecimals) ? first.uniformDecimals : null;
   return {
     cols,
     shared: {
@@ -392,7 +418,8 @@ function thinXLabels(
 ): Array<{ index: number; text: string; x: number; anchor: "start" | "middle" | "end" }> {
   const n = labels.length;
   if (n === 0) return [];
-  const maxLabelW = Math.max(44, Math.min(110, (maxX - minX) / Math.min(n, 4)));
+  // Show fewer labels before cutting one: two dates cut to "2027-01…" read the same.
+  const maxLabelW = Math.max(44, Math.min(110, (maxX - minX) / Math.min(n, 2) - 5));
   const prepared = labels.map((l) => truncateText(l, maxLabelW, fontSize));
   const widths = prepared.map((l) => estimateTextWidth(l, fontSize));
   const pad = 10;
@@ -464,7 +491,7 @@ function wrapLabelTwoLines(label: string, maxPx: number, fontSize: number): stri
 
 function layoutLine(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
   const fmt = formats.shared;
-  const colFmt = (sIdx: number) => formats.cols[sIdx] ?? fmt;
+  const colFmt = (sIdx: number) => formats.cols[sIdx]!;
   const n = chart.labels.length;
   const sCount = chart.series.length;
   const hlSeries = findHighlightSeriesIndex(chart);
@@ -537,7 +564,7 @@ function layoutLine(chart: ChartModel, w: number, formats: ChartFormats): ChartL
   });
   const maxEndW = Math.max(
     44,
-    ...endTexts.map((e) => Math.max(estimateTextWidth(e.valStr, 15), estimateTextWidth(e.name, 12))),
+    ...endTexts.map((e) => Math.max(estimateTextWidth(e.valStr, 15, 600), estimateTextWidth(e.name, 12))),
   );
   const R = Math.min(Math.round(w * 0.28), Math.max(58, Math.ceil(maxEndW + 20)));
   const L = 4;
@@ -703,7 +730,7 @@ function layoutLine(chart: ChartModel, w: number, formats: ChartFormats): ChartL
       kind: "text",
       x: lbl.x,
       y: lbl.y + 1,
-      text: truncateText(lbl.valText, availW, valSize),
+      text: truncateText(lbl.valText, availW, valSize, 600),
       fill: lbl.color,
       anchor: "start",
       size: valSize,
@@ -768,7 +795,7 @@ function layoutLine(chart: ChartModel, w: number, formats: ChartFormats): ChartL
 
 function layoutBars(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
   const fmt = formats.shared;
-  const colFmt = (sIdx: number) => formats.cols[sIdx] ?? fmt;
+  const colFmt = (sIdx: number) => formats.cols[sIdx]!;
   const n = chart.labels.length;
   const sCount = chart.series.length;
   const hlLabel = findHighlightLabelIndex(chart);
@@ -843,6 +870,21 @@ function layoutBars(chart: ChartModel, w: number, formats: ChartFormats): ChartL
   const barW = Math.max(2, (groupW - innerGap * (sCount - 1)) / sCount);
   const radius = Math.min(8, barW / 2);
   const showValues = sCount === 1 ? slotW >= 32 : barW >= 26;
+  const valueRoom = (sCount === 1 ? slotW : barW + innerGap) - 4;
+  const valueLabels = new Map<string, { text: string; size: number; weight: number }>();
+  if (showValues) {
+    const keys: string[] = [];
+    const wanted: ValueLabel[] = [];
+    chart.series.forEach((s, sIdx) => s.values.forEach((v, i) => {
+      if (typeof v !== "number") return;
+      const isHl = sCount === 1 && i === activeRow;
+      keys.push(`${sIdx}:${i}`);
+      wanted.push({ value: v, fmt: formats.cols[sIdx]!, maxPx: valueRoom, size: isHl ? 15 : 13, weight: isHl ? 600 : 400 });
+    }));
+    fitValueLabels(wanted).forEach((text, k) => {
+      if (text) valueLabels.set(keys[k]!, { text, size: wanted[k]!.size, weight: wanted[k]!.weight });
+    });
+  }
 
   const xs: number[] = [];
   const hits: ChartHitTarget[] = [];
@@ -882,22 +924,19 @@ function layoutBars(chart: ChartModel, w: number, formats: ChartFormats): ChartL
         : roundedBottomBarPath(bx, by, barW, Math.max(1, bh), radius);
       primitives.push({ kind: "path", d, fill, opacity });
 
-      if (showValues) {
-        const isHl = sCount === 1 && i === activeRow;
-        const valSize = isHl ? 15 : 13;
-        const maxValW = Math.max(24, (sCount === 1 ? slotW : barW + innerGap) - 4);
-        const valText = truncateText(formatNum(v, sFmt, slotW < 54), maxValW, valSize);
-        const halfW = estimateTextWidth(valText, valSize) / 2;
+      const label = valueLabels.get(`${sIdx}:${i}`);
+      if (label) {
+        const halfW = estimateTextWidth(label.text, label.size, label.weight) / 2;
         const cx = Math.max(halfW, Math.min(w - halfW, bx + barW / 2));
         primitives.push({
           kind: "text",
           x: cx,
           y: v >= 0 ? by - 7 : by + bh + 14,
-          text: valText,
-          fill: isHl ? CHART_COLORS.text : CHART_COLORS.textDim,
+          text: label.text,
+          fill: label.weight === 600 ? CHART_COLORS.text : CHART_COLORS.textDim,
           anchor: "middle",
-          size: valSize,
-          weight: isHl ? 600 : 400,
+          size: label.size,
+          weight: label.weight,
         });
       }
     }
@@ -966,7 +1005,7 @@ function layoutBars(chart: ChartModel, w: number, formats: ChartFormats): ChartL
 
 function layoutStacked(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
   const fmt = formats.shared;
-  const colFmt = (sIdx: number) => formats.cols[sIdx] ?? fmt;
+  const colFmt = (sIdx: number) => formats.cols[sIdx]!;
   const n = chart.labels.length;
   const sCount = chart.series.length;
 
@@ -992,7 +1031,10 @@ function layoutStacked(chart: ChartModel, w: number, formats: ChartFormats): Cha
   const slotW = w / Math.max(1, n);
   const barW = Math.max(2, Math.min(56, slotW * 0.68));
   const radius = Math.min(8, barW / 2);
-  const showTotals = slotW >= 36;
+  // "" where a column has no total to show or it does not fit.
+  const totalTexts = slotW >= 36
+    ? fitValueLabels(totals.map((value) => ({ value, fmt, maxPx: slotW - 4, size: 13, weight: 500 })))
+    : totals.map(() => "");
   const xs: number[] = [];
   const hits: ChartHitTarget[] = [];
 
@@ -1023,8 +1065,8 @@ function layoutStacked(chart: ChartModel, w: number, formats: ChartFormats): Cha
       }
     }
     const topY = yAt(acc);
-    if (showTotals && acc > 0) {
-      const totalText = truncateText(formatNum(acc, fmt, slotW < 54), Math.max(24, slotW - 4), 13);
+    const totalText = totalTexts[i]!;
+    if (totalText && acc > 0) {
       const halfW = estimateTextWidth(totalText, 13) / 2;
       const cx = Math.max(halfW, Math.min(w - halfW, bx + barW / 2));
       primitives.push({
@@ -1072,7 +1114,7 @@ function layoutStacked(chart: ChartModel, w: number, formats: ChartFormats): Cha
 }
 
 function layoutRanking(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
-  const fmt = formats.cols[0] ?? formats.shared;
+  const fmt = formats.cols[0]!;
   const n = chart.labels.length;
   const s = chart.series[0]!;
   const hlLabel = findHighlightLabelIndex(chart);
@@ -1155,7 +1197,7 @@ function layoutRanking(chart: ChartModel, w: number, formats: ChartFormats): Cha
 }
 
 function layoutParts(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
-  const fmt = formats.cols[0] ?? formats.shared;
+  const fmt = formats.cols[0]!;
   const n = chart.labels.length;
   const s = chart.series[0]!;
   const hlLabel = findHighlightLabelIndex(chart);
@@ -1270,8 +1312,8 @@ function layoutParts(chart: ChartModel, w: number, formats: ChartFormats): Chart
 }
 
 function layoutChange(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
-  const beforeFmt = formats.cols[0] ?? formats.shared;
-  const afterFmt = formats.cols[1] ?? formats.shared;
+  const beforeFmt = formats.cols[0]!;
+  const afterFmt = formats.cols[1]!;
   const n = chart.labels.length;
   const before = chart.series[0]!;
   const after = chart.series[1]!;
@@ -1591,7 +1633,7 @@ function layoutTimeline(chart: ChartModel, w: number): ChartLayout {
 
 function layoutHeatmap(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
   const fmt = formats.shared;
-  const colFmt = (cIdx: number) => formats.cols[cIdx] ?? fmt;
+  const colFmt = (cIdx: number) => formats.cols[cIdx]!;
   const rows = chart.labels.length;
   const cols = chart.series.length;
 
@@ -1676,8 +1718,8 @@ function layoutHeatmap(chart: ChartModel, w: number, formats: ChartFormats): Cha
 }
 
 function layoutScatter(chart: ChartModel, w: number, formats: ChartFormats): ChartLayout {
-  const xFmt = formats.cols[0] ?? formats.shared;
-  const yFmt = formats.cols[1] ?? formats.shared;
+  const xFmt = formats.cols[0]!;
+  const yFmt = formats.cols[1]!;
   const n = chart.labels.length;
   const xsRaw = chart.series[0]!.values;
   const ysRaw = chart.series[1]!.values;
