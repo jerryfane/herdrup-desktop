@@ -7,9 +7,6 @@ import { progressBar, setBusy, updateProgressBar } from "./spinner";
 // Herdrup Desktop updating itself (desk_updates_app.go). The herdr server's
 // update is settingsUpdates.ts.
 
-/** appUpdateInterval in desk_updates_app.go. */
-export const appUpdateIntervalHours = 6;
-
 /** The reference captures (refshot.go) compare Settings with herdrup's iPad screenshots, which have no
  *  app update row: it is the desktop's own, left out of them. The browser has none (shellModel.ts). */
 export const appUpdatesShown = parts.appUpdates && Reflect.get(globalThis, "herdrupHoldsStill") !== true;

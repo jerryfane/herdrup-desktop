@@ -495,7 +495,6 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       const player = new ChatListenPlayer(
         composer as unknown as HTMLElement,
         listener,
-        () => input.value.trim().length > 0,
         () => { layoutCalls++; },
       );
 
@@ -567,7 +566,6 @@ describe("ChatListenPlayer composer swap (layout D)", () => {
       const player = new ChatListenPlayer(
         composer as unknown as HTMLElement,
         listener,
-        () => false,
         () => {},
         () => { openVoiceSettingsCalls++; },
       );

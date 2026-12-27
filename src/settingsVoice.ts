@@ -84,6 +84,7 @@ export class VoiceSettingsPage {
   private error = el("p", "settings-inline-error");
   private engineRows = new Map<string, HTMLButtonElement>();
   private openRouter = el("section", "settings-section");
+  private openRouterFooter = el("p", "settings-voice-footer");
   private keyInput = el("input");
   private keyField: FormField;
   private reveal = el("button", "button-plain button-compact", "Show");
@@ -147,8 +148,7 @@ export class VoiceSettingsPage {
     this.customRow.append(formField("Custom model ID", this.customInput).root);
 
     const openRouterCard = el("div", "settings-group"); openRouterCard.append(keyRow, this.modelRow, this.customRow);
-    this.openRouter.append(el("h2", "settings-section-label", "OPENROUTER"), openRouterCard,
-      el("p", "settings-voice-footer", "Key stays on this device. HerdrUp saves no audio. OpenRouter processes uploaded audio under its own rules."));
+    this.openRouter.append(el("h2", "settings-section-label", "OPENROUTER"), openRouterCard, this.openRouterFooter);
 
     // Listen to replies (off by default): toggle, Kokoro voice, playback speed.
     const listenToggleRow = el("label", "settings-row settings-voice-listen-toggle");
@@ -233,6 +233,9 @@ export class VoiceSettingsPage {
     }
     this.keyStatusLine.hidden = !status;
     this.keyStore.textContent = keyStoreText(settings?.keyStore ?? ""); this.keyStore.hidden = !this.keyStore.textContent;
+    this.openRouterFooter.textContent = settings?.keyStore === "icloud"
+      ? "Key syncs through iCloud Keychain, never to HerdrUp. OpenRouter processes the audio under its own rules. HerdrUp saves no audio."
+      : "Key stays on this device, never sent to HerdrUp. OpenRouter processes the audio under its own rules. HerdrUp saves no audio.";
 
     const model = settings?.model || DEFAULT_MODEL;
     const modelKey = `${model}\0${this.customMode}`;
@@ -405,7 +408,7 @@ export class VoiceSettingsPage {
         this.keyInput.value = "";
         this.keyStatus = { verified: true, text: `Key verified & saved${label}` };
       } else {
-        this.keyStatus = { verified: true, text: "Save & test to verify the new key." };
+        this.keyStatus = { verified: true, text: "Previous key saved. Save & test the new one." };
       }
       this.testing = false; this.apply(next);
     } catch (error) {

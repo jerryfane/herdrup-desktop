@@ -51,7 +51,7 @@ test("a request is read every 2 s its first minute, then every 5 s, and no more 
 test("n2: the sheet offers another device's approval first, herdr pair second", () => {
  const doc = page();
  const picked: string[] = [];
- const sheet = asFake(showPairChoice({ count: 2, password: true, here: "this Mac", approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
+ const sheet = asFake(showPairChoice({ approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
  expect(sheet.open).toBe(true);
  expect(sheet.className).toContain("pairing-sheet");
  expect(sheet.querySelector("h2")!.text()).toBe("Pair this device");
@@ -59,7 +59,6 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  expect(text).toContain("Add a key here for your synced machines.");
  expect(text).toContain("Approve on another signed-in device.");
  expect(text).toContain("Run herdr pair on each machine and scan.");
- expect(text).not.toContain("password");
  const approve = buttonNamed(sheet, "Approve from another device")!, qr = buttonNamed(sheet, "Use herdr pair (QR)")!;
  // Owner rules: capsules, the first way filled, the second secondary.
  expect(approve.className).toContain("button-filled");
@@ -70,17 +69,16 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  expect(sheet.open).toBe(false);
  expect(doc.body.contains(sheet)).toBe(false);
  // Cancel closes it with nothing chosen; herdr pair is the scanner.
- const again = asFake(showPairChoice({ count: 1, password: false, here: "this Mac", approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
+ const again = asFake(showPairChoice({ approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
  expect(again.text()).toContain("Add a key here for your synced machines.");
- expect(again.text()).not.toContain("password");
  buttonNamed(again, "Cancel")!.click();
  expect(picked).toEqual(["approve"]);
- const third = asFake(showPairChoice({ count: 1, password: false, here: "this Mac", approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
+ const third = asFake(showPairChoice({ approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
  buttonNamed(third, "Use herdr pair (QR)")!.click();
  expect(picked).toEqual(["approve", "qr"]);
  // The parts alone carry the QR glyph in front of the words.
  const icon = doc.createElement("span");
- const parts = pairChoiceParts({ count: 1, password: false, here: "this PC", approve() {}, qr() {} }, icon as unknown as HTMLElement, () => {}).map(asFake);
+ const parts = pairChoiceParts({ approve() {}, qr() {} }, icon as unknown as HTMLElement, () => {}).map(asFake);
  const qrButton = parts.find(p => p.text() === "Use herdr pair (QR)")!;
  expect(qrButton.children[0]).toBe(icon);
  expect(parts[0]!.text()).toBe("Add a key here for your synced machines.");

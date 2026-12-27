@@ -3689,7 +3689,6 @@ class Detail {
    this.listenPlayer = new ChatListenPlayer(
     composer,
     replyListener,
-    () => this.input.value.trim().length > 0,
     layout,
     () => openVoiceSettings?.(),
    );

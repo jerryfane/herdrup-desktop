@@ -137,7 +137,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   const offered = accountHint !== null && await Desk.pairRequestOffered().catch(() => false);
   if (turn !== pairTurn) return;
   if (offered) {
-   showPairChoice({ count: syncedMachines.length, password: syncedMachines.some(s => !s.key), here, approve: () => void startRequest(), qr: () => startPairing() }, qrGlyph(16));
+   showPairChoice({ approve: () => void startRequest(), qr: () => startPairing() }, qrGlyph(16));
    return;
   }
   if (m.key) startPairing();
