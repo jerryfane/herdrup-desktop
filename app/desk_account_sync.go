@@ -1134,6 +1134,9 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		var part []account.Change
 		var sent map[string]sentAttempt
 		var marks map[string]shareMark
+		// unanswered are the settings of the last dispatch while it may
+		// have written them and no answer for them is recorded.
+		var unanswered []account.Change
 		res, err := d.account.Push(ctx, round, func(notAfter int64) ([]account.Change, error) {
 			var held []string
 			var err error
@@ -1149,12 +1152,16 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 				// that can't be goes nowhere (journalShareWrites).
 				marks, err = d.journalShareWrites(ctx, acct, part)
 			}
+			if err == nil {
+				unanswered = settingsOf(part)
+			}
 			return part, err
 		}, func() error {
 			// The dispatch provably wrote nothing (refused, told by its
 			// status line before its body, or never connected): its sends
 			// are settled now, before any refresh and replay, and its
 			// share writes' journal taken back (unsendShareWrites).
+			unanswered = nil
 			err := d.settleSend(ctx, acct, history, sent, nil)
 			sent = nil
 			if unsentErr := d.unsendShareWrites(ctx, acct, marks); err == nil {
@@ -1164,6 +1171,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 			return err
 		})
 		if err != nil {
+			d.unanswerSettings(ctx, acct, history, unanswered)
 			return part, err
 		}
 		if len(part) == 0 {
@@ -1171,6 +1179,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		}
 		out, err := joinOutcomes(part, res)
 		if err != nil {
+			d.unanswerSettings(ctx, acct, history, unanswered)
 			return part, err // its sends stay open: they may have landed
 		}
 		turnedDown = turnedDown || len(out.conflicts) > 0
@@ -1183,6 +1192,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		// The share writes it took are settled now: none goes again, and
 		// the account is known to hold them, whatever the rest of the round.
 		if err := d.settleShareWrites(ctx, acct, out.applied); err != nil {
+			d.unanswerSettings(ctx, acct, history, unanswered)
 			return part, err
 		}
 		return part, d.settleSend(ctx, acct, history, sent, &out)
@@ -1794,12 +1804,35 @@ func (d *Desk) recordAttempts(ctx context.Context, acct string, part []account.C
 	return out, sent, held, d.storeSyncState(state)
 }
 
+// settingsOf are the settings changes of part.
+func settingsOf(part []account.Change) []account.Change {
+	var out []account.Change
+	for _, c := range part {
+		if c.Collection == "settings" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// unanswerSettings records that a request sent settings and got no answer
+// (pushOutcome.unanswered). The round fails for the request's own error;
+// a record that can't be written now stays owed (settleSend).
+func (d *Desk) unanswerSettings(ctx context.Context, acct string, history int64, settings []account.Change) {
+	if len(settings) > 0 {
+		_ = d.settleSend(ctx, acct, history, nil, &pushOutcome{unanswered: settings})
+	}
+}
+
 // pushOutcome is the service's answer to one request, joined once to the
 // changes it sent (joinOutcomes): what it wrote, each at its revision, and
 // what it turned down. Markers, settlement and the readback all use it.
+// unanswered are the settings of a request that got no answer: the account
+// may hold the value sent or the one before it.
 type pushOutcome struct {
-	applied   []appliedChange
-	conflicts []turnedDown
+	applied    []appliedChange
+	conflicts  []turnedDown
+	unanswered []account.Change
 }
 
 // appliedChange is a change the service wrote, at Rev.
@@ -1853,7 +1886,7 @@ func joinOutcomes(part []account.Change, res account.PushResult) (pushOutcome, e
 // send is also put in its marker first (markAnswered), so a run of the app
 // that ends before any write holding it still knows how the send ended.
 func (d *Desk) settleSend(ctx context.Context, acct string, history int64, sent map[string]sentAttempt, out *pushOutcome) error {
-	if len(sent) == 0 && (out == nil || len(out.conflicts) == 0 && !slices.ContainsFunc(out.applied, func(a appliedChange) bool { return a.Body != nil })) {
+	if len(sent) == 0 && (out == nil || len(out.conflicts) == 0 && len(out.unanswered) == 0 && !slices.ContainsFunc(out.applied, func(a appliedChange) bool { return a.Body != nil })) {
 		return nil
 	}
 	// Only this round touches owed until it ends (accountSync), so the
@@ -2290,6 +2323,14 @@ func (ans owedAnswer) apply(state *syncState) bool {
 			delete(state.RetainedSettings, a.ID)
 		}
 	}
+	// With nothing agreed, the value set here counts as an edit in the next
+	// merge, also one switched back to what was agreed before the push
+	// (mergeSettings).
+	for _, c := range out.unanswered {
+		delete(state.SettingsBaseline, c.ID)
+		delete(state.RetainedSettings, c.ID)
+		changed = true
+	}
 	// A conflict waits for its history to be confirmed (heldConflict).
 	for _, c := range out.conflicts {
 		state.HeldConflicts, changed = append(state.HeldConflicts, heldConflict{History: ans.history, Conflict: c}), true
@@ -2338,7 +2379,8 @@ func (ans owedAnswer) stale(state *syncState, a appliedChange) bool {
 //   - a value never set here is never pushed: the account's is taken.
 //
 // The baselines it returns are the values agreed now; a push the service
-// takes becomes the baseline when it answers (owedAnswer.apply).
+// takes becomes the baseline when it answers, and one that gets no answer
+// leaves none (owedAnswer.apply).
 func mergeSettings(local map[string]string, mirror []account.RemoteSetting, removed map[string]int64, baseline, retained map[string]string, revs map[string]int64) (apply map[string]*string, changes []account.Change, nextBaseline, nextRetained map[string]string) {
 	remote := map[string]string{}
 	for _, s := range mirror {

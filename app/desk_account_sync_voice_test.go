@@ -191,6 +191,65 @@ func TestVoiceSettingsLocalEditWinsConflict(t *testing.T) {
 	}
 }
 
+// A push that lands but whose answer never arrives leaves nothing agreed:
+// the value from before it, switched back to, is this device's choice and
+// goes to the account. The same when that value was agreed with the
+// account signed in before (retained).
+func TestVoiceSettingSwitchedBackAfterUnansweredPushKept(t *testing.T) {
+	for name, retained := range map[string]bool{"baseline": false, "retained": true} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := voiceWorker(t)
+			w.seedSetting("voice.engine", "on_device")
+			mac := device(t, srv)
+			syncVoice(t, mac)
+			if retained {
+				w, srv = voiceWorker(t)
+				w.account = "acct-2"
+				signInTo(mac, srv, "acct-2")
+				syncVoice(t, mac)
+			}
+
+			setVoice(t, mac, "openrouter", "", "")
+			w.mu.Lock()
+			w.losePush = true
+			w.mu.Unlock()
+			if err := mac.SyncMachines(context.Background()); err == nil {
+				t.Fatal("the round whose push got no answer finished well")
+			}
+			sameSettings(t, "account after the push", settingValues(t, w), map[string]string{"voice.engine": "openrouter"})
+
+			setVoice(t, mac, "on_device", "", "")
+			syncVoice(t, mac)
+			want := map[string]string{"voice.engine": "on_device"}
+			sameSettings(t, "voice.json", voiceSet(t, mac), want)
+			sameSettings(t, "account", settingValues(t, w), want)
+		})
+	}
+}
+
+// A push the service refused wrote nothing: the value agreed before it,
+// switched back to, is no edit, and another device's newer one is taken.
+func TestVoiceSettingSwitchedBackAfterRefusedPushTakesNewer(t *testing.T) {
+	w, srv := voiceWorker(t)
+	w.seedSetting("voice.dictionary", "agreed")
+	mac := device(t, srv)
+	syncVoice(t, mac)
+
+	setVoice(t, mac, "", "", "edited")
+	w.mu.Lock()
+	w.breakNextRefusal = http.StatusTooManyRequests
+	w.mu.Unlock()
+	if err := mac.SyncMachines(context.Background()); err == nil {
+		t.Fatal("the round whose push was refused finished well")
+	}
+	setVoice(t, mac, "", "", "agreed")
+	w.seedSetting("voice.dictionary", "from another device")
+	syncVoice(t, mac)
+	want := map[string]string{"voice.dictionary": "from another device"}
+	sameSettings(t, "voice.json", voiceSet(t, mac), want)
+	sameSettings(t, "account", settingValues(t, w), want)
+}
+
 // Without voice_settings in /v1/health, no setting goes either way.
 func TestVoiceSettingsFeatureOff(t *testing.T) {
 	w, srv := voiceWorker(t)
