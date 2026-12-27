@@ -2364,7 +2364,6 @@ export interface TabHandle {
   origin: string;
   host: string;
   port: number;
-  cookieName: string;
 }
 
 export interface TerminalCreationResult {

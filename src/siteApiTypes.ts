@@ -51,7 +51,6 @@ export interface SiteTabHandle {
   origin: string;
   host: string;
   port: number;
-  cookieName: string;
 }
 
 export interface AgentOpenedNotice {

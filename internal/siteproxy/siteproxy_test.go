@@ -10,7 +10,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
@@ -95,22 +94,41 @@ func startInventedDevServer(t *testing.T) (*httptest.Server, uint16, chan string
 	return srv, uint16(p), reloadCh
 }
 
+type sameOriginTransport struct {
+	base http.RoundTripper
+}
+
+func (s *sameOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if clone.Header.Get("Sec-Fetch-Site") == "" {
+		clone.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
+	return s.base.RoundTrip(clone)
+}
+
 func bootstrapClient(t *testing.T, handle TabHandle) *http.Client {
 	t.Helper()
-	jar, _ := cookiejar.New(nil)
 	client := &http.Client{
-		Jar: jar,
-		Transport: &http.Transport{
-			DisableCompression: true,
+		Transport: &sameOriginTransport{
+			base: &http.Transport{
+				DisableCompression: true,
+			},
 		},
 	}
-	resp, err := client.Get(handle.StartURL)
+	req, err := http.NewRequest(http.MethodGet, handle.StartURL, nil)
+	if err != nil {
+		t.Fatalf("new bootstrap request: %v", err)
+	}
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Dest", "iframe")
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("bootstrap GET failed: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("bootstrap expected 200 after redirect, got %d", resp.StatusCode)
+		t.Fatalf("bootstrap expected 200 HTML trampoline, got %d", resp.StatusCode)
 	}
 	return client
 }
@@ -200,15 +218,9 @@ func TestLiveBrowserHTTPStreamingGzipSSEAndWebSocketLiveReload(t *testing.T) {
 		t.Fatalf("unexpected SSE body: %q", string(sseBody))
 	}
 
-	// 5. WebSocket live reload over site.ws.open.
-	u, _ := url.Parse(handle.Origin)
-	cookies := client.Jar.Cookies(u)
-	if len(cookies) == 0 {
-		t.Fatalf("expected session cookie after bootstrap")
-	}
+	// 5. WebSocket live reload over site.ws.open (requires exact Origin, no browser cookie).
 	wsHdr := http.Header{}
 	wsHdr.Set("Origin", handle.Origin)
-	wsHdr.Set("Cookie", cookies[0].Name+"="+cookies[0].Value)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -246,7 +258,7 @@ func TestLiveBrowserHTTPStreamingGzipSSEAndWebSocketLiveReload(t *testing.T) {
 
 	// 6. External 302 redirect is NOT followed and NOT proxied.
 	noFollow := &http.Client{
-		Jar: client.Jar,
+		Transport: client.Transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -279,10 +291,10 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 	herdr := NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", port, "node", "process_tree")
 
-	t.Run("missing_cookie_rejected_and_fails_when_off", func(t *testing.T) {
+	t.Run("missing_sec_fetch_site_rejected_and_fails_when_off", func(t *testing.T) {
 		for _, enabled := range []bool{true, false} {
 			pol := DefaultSecurityPolicy()
-			pol.CheckCookie = enabled
+			pol.CheckSecFetchSite = enabled
 			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
 			if err != nil {
 				t.Fatal(err)
@@ -295,10 +307,10 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 			resp.Body.Close()
 			p.Close()
 			if enabled && resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("protection ON: expected 403 without cookie, got %d", resp.StatusCode)
+				t.Fatalf("protection ON: expected 403 without Sec-Fetch-Site, got %d", resp.StatusCode)
 			}
 			if !enabled && resp.StatusCode != http.StatusOK {
-				t.Fatalf("protection OFF control failed: expected 200 without cookie, got %d", resp.StatusCode)
+				t.Fatalf("protection OFF control failed: expected 200 without Sec-Fetch-Site, got %d", resp.StatusCode)
 			}
 		}
 	})
@@ -311,30 +323,52 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			noFollow := &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-			r1, err := noFollow.Get(p.Handle().StartURL)
-			if err != nil {
-				p.Close()
-				t.Fatal(err)
+			doStart := func() int {
+				req, _ := http.NewRequest(http.MethodGet, p.Handle().StartURL, nil)
+				req.Header.Set("Sec-Fetch-Site", "cross-site")
+				req.Header.Set("Sec-Fetch-Mode", "navigate")
+				req.Header.Set("Sec-Fetch-Dest", "iframe")
+				r, err := http.DefaultClient.Do(req)
+				if err != nil {
+					p.Close()
+					t.Fatal(err)
+				}
+				r.Body.Close()
+				return r.StatusCode
 			}
-			r1.Body.Close()
-			if r1.StatusCode != http.StatusSeeOther {
+			if code := doStart(); code != http.StatusOK {
 				p.Close()
-				t.Fatalf("first start hit expected 303, got %d", r1.StatusCode)
+				t.Fatalf("first start hit expected 200, got %d", code)
 			}
-			r2, err := noFollow.Get(p.Handle().StartURL)
-			if err != nil {
-				p.Close()
-				t.Fatal(err)
-			}
-			r2.Body.Close()
+			code2 := doStart()
 			p.Close()
-			if enabled && r2.StatusCode != http.StatusForbidden {
-				t.Fatalf("protection ON: expected 403 on start URL replay, got %d", r2.StatusCode)
+			if enabled && code2 != http.StatusForbidden {
+				t.Fatalf("protection ON: expected 403 on start URL replay, got %d", code2)
 			}
-			if !enabled && r2.StatusCode != http.StatusSeeOther {
-				t.Fatalf("protection OFF control failed: expected 303 on replay, got %d", r2.StatusCode)
+			if !enabled && code2 != http.StatusOK {
+				t.Fatalf("protection OFF control failed: expected 200 on replay, got %d", code2)
 			}
+		}
+	})
+
+	t.Run("expired_start_url_rejected", func(t *testing.T) {
+		p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		p.startExpiresAt = time.Now().Add(-time.Second)
+		req, _ := http.NewRequest(http.MethodGet, p.Handle().StartURL, nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Dest", "iframe")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expired start link got %d, want 403", resp.StatusCode)
 		}
 	})
 
@@ -342,13 +376,13 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 		for _, enabled := range []bool{true, false} {
 			pol := DefaultSecurityPolicy()
 			pol.CheckHost = enabled
-			pol.CheckCookie = false // isolate Host check
 			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
 			if err != nil {
 				t.Fatal(err)
 			}
 			req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
 			req.Host = "evil-rebind.example:9999"
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				p.Close()
@@ -369,7 +403,6 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 		for _, enabled := range []bool{true, false} {
 			pol := DefaultSecurityPolicy()
 			pol.CheckSecFetchSite = enabled
-			pol.CheckCookie = false
 			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
 			if err != nil {
 				t.Fatal(err)
@@ -396,12 +429,12 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 		for _, enabled := range []bool{true, false} {
 			pol := DefaultSecurityPolicy()
 			pol.CheckOrigin = enabled
-			pol.CheckCookie = false
 			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
 			if err != nil {
 				t.Fatal(err)
 			}
 			req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
 			req.Header.Set("Origin", "https://attacker.example")
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -421,7 +454,7 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 		}
 	})
 
-	t.Run("two_tabs_distinct_ports_and_cookie_names_isolated", func(t *testing.T) {
+	t.Run("two_tabs_distinct_ports_isolated_by_same_site_rejection", func(t *testing.T) {
 		mgr := NewManager()
 		defer mgr.CloseAll()
 		h1, err := mgr.OpenTab(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
@@ -435,22 +468,17 @@ func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
 		if h1.Port == h2.Port {
 			t.Fatalf("two tabs must use different ports, both got %d", h1.Port)
 		}
-		if h1.CookieName == h2.CookieName {
-			t.Fatalf("two tabs must use different cookie names, both got %q", h1.CookieName)
-		}
-		// Tab 1's cookie must be rejected by Tab 2.
-		c1 := bootstrapClient(t, h1)
-		u1, _ := url.Parse(h1.Origin)
-		cookie1 := c1.Jar.Cookies(u1)[0]
+		// Another tab on 127.0.0.1:<otherPort> is same-site, NOT same-origin -> rejected.
 		req, _ := http.NewRequest("GET", h2.Origin+"/", nil)
-		req.AddCookie(cookie1)
+		req.Header.Set("Sec-Fetch-Site", "same-site")
+		req.Header.Set("Origin", h1.Origin)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("expected Tab 2 to reject Tab 1's cookie with 403, got %d", resp.StatusCode)
+			t.Fatalf("expected Tab 2 to reject Tab 1 (same-site) with 403, got %d", resp.StatusCode)
 		}
 	})
 
@@ -519,4 +547,101 @@ func TestCropPNGCropsAtOurCoordinates(t *testing.T) {
 		t.Fatalf("expected clamped 20x20, got %dx%d", cDec.Bounds().Dx(), cDec.Bounds().Dy())
 	}
 	_ = fmt.Sprintf("crop verified")
+}
+
+func TestP1CrossSiteBootstrapThenSameOrigin(t *testing.T) {
+	_, port, _ := startInventedDevServer(t)
+	herdr := NewFakeHerdr()
+	site := herdr.RegisterSite("w1:p1", port, "node", "process_tree")
+
+	mgr := NewManager()
+	defer mgr.CloseAll()
+
+	handle, err := mgr.OpenTab(herdr, TabOptions{
+		PaneID:       "w1:p1",
+		SiteID:       site.ID,
+		AppOrigin:    "mygo://localhost",
+		InjectPicker: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+
+	noFollow := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	// 1. Cross-site iframe navigation to one-time StartURL must succeed with 200 HTML
+	// that calls location.replace("/") and sets NO Set-Cookie header.
+	req, _ := http.NewRequest(http.MethodGet, handle.StartURL, nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Dest", "iframe")
+	resp, err := noFollow.Do(req)
+	if err != nil {
+		t.Fatalf("GET StartURL: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cross-site iframe bootstrap got %d, want 200 (body=%q)", resp.StatusCode, string(body))
+	}
+	if len(resp.Header.Values("Set-Cookie")) != 0 {
+		t.Fatalf("bootstrap must not set any browser cookie, got %v", resp.Header.Values("Set-Cookie"))
+	}
+	if !strings.Contains(string(body), `location.replace("/")`) {
+		t.Fatalf("bootstrap page must navigate via location.replace, got %q", string(body))
+	}
+
+	// 2. Subsequent same-origin request works WITHOUT any browser cookie.
+	req2, _ := http.NewRequest(http.MethodGet, handle.Origin+"/", nil)
+	req2.Header.Set("Sec-Fetch-Site", "same-origin")
+	resp2, err := noFollow.Do(req2)
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("same-origin GET / without cookie got %d, want 200", resp2.StatusCode)
+	}
+
+	// 3. Reject missing, none, same-site, and cross-site Sec-Fetch-Site on normal paths.
+	for _, sfs := range []string{"", "none", "same-site", "cross-site"} {
+		badReq, _ := http.NewRequest(http.MethodGet, handle.Origin+"/", nil)
+		if sfs != "" {
+			badReq.Header.Set("Sec-Fetch-Site", sfs)
+		}
+		badResp, err := noFollow.Do(badReq)
+		if err != nil {
+			t.Fatalf("GET / (Sec-Fetch-Site=%q): %v", sfs, err)
+		}
+		badResp.Body.Close()
+		if badResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("GET / with Sec-Fetch-Site=%q got %d, want 403", sfs, badResp.StatusCode)
+		}
+	}
+
+	// 4. Non-navigation cross-site request to StartURL is rejected (even with valid token).
+	h2, err := mgr.OpenTab(herdr, TabOptions{
+		PaneID:    "w1:p1",
+		SiteID:    site.ID,
+		AppOrigin: "mygo://localhost",
+	})
+	if err != nil {
+		t.Fatalf("OpenTab 2: %v", err)
+	}
+	fetchStart, _ := http.NewRequest(http.MethodGet, h2.StartURL, nil)
+	fetchStart.Header.Set("Sec-Fetch-Site", "cross-site")
+	fetchStart.Header.Set("Sec-Fetch-Mode", "cors")
+	fetchStart.Header.Set("Sec-Fetch-Dest", "empty")
+	fetchResp, err := noFollow.Do(fetchStart)
+	if err != nil {
+		t.Fatalf("cors GET StartURL: %v", err)
+	}
+	fetchResp.Body.Close()
+	if fetchResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cors fetch to StartURL got %d, want 403", fetchResp.StatusCode)
+	}
 }

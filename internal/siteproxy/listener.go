@@ -32,11 +32,11 @@ const (
 	maxConcurrentConns     = 32       // Max concurrent TCP connections per per-tab loopback listener
 	maxWSFrameBytes        = 4 << 20  // 4 MiB (SITE-API.md)
 	maxHTMLInjectBytes     = 2 << 20  // Only inject picker helper into HTML <= 2 MiB
-	readHeaderTimeout      = 5 * time.Second
-	readBodyTimeout        = 15 * time.Second
-	idleTimeout            = 30 * time.Second
-	defaultShutdownWait    = 2 * time.Second
-	cookieNamePrefix       = "__herdrup_site_"
+	readHeaderTimeout     = 5 * time.Second
+	readBodyTimeout       = 15 * time.Second
+	idleTimeout           = 30 * time.Second
+	defaultShutdownWait   = 2 * time.Second
+	defaultStartLinkTTL   = 30 * time.Second
 )
 
 // SecurityPolicy controls the loopback listener's defenses. Every field defaults
@@ -46,7 +46,6 @@ type SecurityPolicy struct {
 	CheckHost         bool
 	CheckSecFetchSite bool
 	CheckOrigin       bool
-	CheckCookie       bool
 	OneTimeStart      bool
 	FrameAncestors    bool
 	NoReferrer        bool
@@ -58,7 +57,6 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		CheckHost:         true,
 		CheckSecFetchSite: true,
 		CheckOrigin:       true,
-		CheckCookie:       true,
 		OneTimeStart:      true,
 		FrameAncestors:    true,
 		NoReferrer:        true,
@@ -84,32 +82,49 @@ type TabOptions struct {
 
 // TabHandle is the metadata returned to the UI when a local site tab is opened.
 type TabHandle struct {
-	TabID      string `json:"tabId"`
-	PaneID     string `json:"paneId"`
-	SiteID     string `json:"siteId"`
-	StartURL   string `json:"startUrl"`
-	Origin     string `json:"origin"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	CookieName string `json:"cookieName"`
+	TabID    string `json:"tabId"`
+	PaneID   string `json:"paneId"`
+	SiteID   string `json:"siteId"`
+	StartURL string `json:"startUrl"`
+	Origin   string `json:"origin"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
 }
 
 // TabProxy is a per-tab loopback HTTP + WebSocket listener that proxies requests
 // to one agent site through herdr's site.* API.
+//
+// Threat model & boundaries:
+//   - Browser isolation: each tab gets its own random loopback port (distinct
+//     origin). No browser session cookie is used because WebKit blocks cookies
+//     in cross-site iframes. Only the one-time, expiring start address accepts a
+//     cross-site frame navigation (Sec-Fetch-Mode: navigate, Sec-Fetch-Dest:
+//     iframe|document) and responds with a tiny page that navigates via
+//     location.replace() so all subsequent requests are same-origin.
+//   - After bootstrap, HTTP requests must carry Sec-Fetch-Site: same-origin
+//     (rejecting missing, none, same-site, and cross-site) plus exact Host and
+//     non-foreign Origin. This blocks external web pages, direct address-bar
+//     loads, DNS rebinding, and other live-browser tabs on 127.0.0.1:<otherPort>
+//     (which browsers label same-site, not same-origin). WebSocket upgrades
+//     require exact Origin == this tab's origin (and Sec-Fetch-Site: same-origin
+//     when sent by the engine).
+//   - Local same-user processes: any local process running as the same OS user
+//     can connect to 127.0.0.1:<port> and forge Host, Origin, and Sec-Fetch-Site
+//     headers (and can already reach local loopback services directly). This
+//     listener isolates browser origins, not same-user OS processes.
 type TabProxy struct {
-	id         string
-	paneID     string
-	siteID     string
-	appOrigin  string
-	host       string // "127.0.0.1:<port>" or "<tok>.localhost:<port>"
-	origin     string // "http://<host>"
-	port       int
-	cookieName string
-	cookieVal  string
-	startToken string
-	startUsed  atomic.Bool
-	injectPick bool
-	policy     SecurityPolicy
+	id             string
+	paneID         string
+	siteID         string
+	appOrigin      string
+	host           string // "127.0.0.1:<port>"
+	origin         string // "http://<host>"
+	port           int
+	startToken     string
+	startExpiresAt time.Time
+	startUsed      atomic.Bool
+	injectPick     bool
+	policy         SecurityPolicy
 
 	backend Backend
 	ln      net.Listener
@@ -176,8 +191,6 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	port := ln.Addr().(*net.TCPAddr).Port
 
 	tabTok := randomHex(12)
-	cookieID := randomHex(8)
-	cookieVal := randomHex(16)
 	startTok := randomHex(16)
 
 	hostName := "127.0.0.1"
@@ -193,23 +206,22 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &TabProxy{
-		id:         "tab_" + tabTok,
-		paneID:     opts.PaneID,
-		siteID:     opts.SiteID,
-		appOrigin:  appOrigin,
-		host:       host,
-		origin:     "http://" + host,
-		port:       port,
-		cookieName: cookieNamePrefix + cookieID,
-		cookieVal:  cookieVal,
-		startToken: startTok,
-		injectPick: opts.InjectPicker,
-		policy:     policy,
-		backend:    backend,
-		ln:         ln,
-		ctx:        ctx,
-		cancel:     cancel,
-		wsConns:    make(map[*websocket.Conn]struct{}),
+		id:             "tab_" + tabTok,
+		paneID:         opts.PaneID,
+		siteID:         opts.SiteID,
+		appOrigin:      appOrigin,
+		host:           host,
+		origin:         "http://" + host,
+		port:           port,
+		startToken:     startTok,
+		startExpiresAt: time.Now().Add(defaultStartLinkTTL),
+		injectPick:     opts.InjectPicker,
+		policy:         policy,
+		backend:        backend,
+		ln:             ln,
+		ctx:            ctx,
+		cancel:         cancel,
+		wsConns:        make(map[*websocket.Conn]struct{}),
 	}
 
 	limitedLn := newLimitListener(ln, maxConcurrentConns)
@@ -228,14 +240,13 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 // Handle returns the public handle for the UI.
 func (p *TabProxy) Handle() TabHandle {
 	return TabHandle{
-		TabID:      p.id,
-		PaneID:     p.paneID,
-		SiteID:     p.siteID,
-		StartURL:   p.origin + bootstrapPath + "?t=" + p.startToken + "&next=/",
-		Origin:     p.origin,
-		Host:       p.host,
-		Port:       p.port,
-		CookieName: p.cookieName,
+		TabID:    p.id,
+		PaneID:   p.paneID,
+		SiteID:   p.siteID,
+		StartURL: p.origin + bootstrapPath + "?t=" + p.startToken + "&next=/",
+		Origin:   p.origin,
+		Host:     p.host,
+		Port:     p.port,
 	}
 }
 
@@ -278,7 +289,9 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(r.Header.Values("Content-Length")) > 1 ||
 		len(r.Header.Values("Host")) > 1 ||
 		len(r.Header.Values("Origin")) > 1 ||
-		len(r.Header.Values("Sec-Fetch-Site")) > 1 {
+		len(r.Header.Values("Sec-Fetch-Site")) > 1 ||
+		len(r.Header.Values("Sec-Fetch-Mode")) > 1 ||
+		len(r.Header.Values("Sec-Fetch-Dest")) > 1 {
 		http.Error(w, "duplicate request header", http.StatusBadRequest)
 		return
 	}
@@ -289,19 +302,43 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Refuse Sec-Fetch-Site: cross-site.
-	if p.policy.CheckSecFetchSite && strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
-		http.Error(w, "forbidden cross-site request", http.StatusForbidden)
-		return
-	}
-
-	// 3. One-time bootstrap start address: sets HttpOnly; SameSite=Strict cookie.
+	// 2. One-time bootstrap start address: the ONLY path accepted as cross-site.
 	if r.URL.Path == bootstrapPath {
 		p.handleBootstrap(w, r)
 		return
 	}
 
-	// 4. Refuse Origin: null and any foreign Origin header.
+	// 3. WebSocket upgrade path: browsers always send Origin (Chromium omits
+	// Sec-Fetch-Site on WebSocket upgrades, while WebKit sends same-origin).
+	if isWebSocketUpgrade(r) {
+		if p.policy.CheckOrigin {
+			orig := strings.TrimSpace(r.Header.Get("Origin"))
+			if orig == "" || strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
+				http.Error(w, "forbidden websocket origin", http.StatusForbidden)
+				return
+			}
+		}
+		if p.policy.CheckSecFetchSite {
+			if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && !strings.EqualFold(sfs, "same-origin") {
+				http.Error(w, "forbidden websocket fetch site", http.StatusForbidden)
+				return
+			}
+		}
+		p.handleWebSocket(w, r)
+		return
+	}
+
+	// 4. All non-bootstrap HTTP requests require Sec-Fetch-Site: same-origin
+	// (never missing, none, same-site, or cross-site).
+	if p.policy.CheckSecFetchSite {
+		sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
+		if !strings.EqualFold(sfs, "same-origin") {
+			http.Error(w, "forbidden fetch site", http.StatusForbidden)
+			return
+		}
+	}
+
+	// 5. Refuse Origin: null and any foreign Origin header.
 	if p.policy.CheckOrigin {
 		if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
 			if strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
@@ -311,19 +348,7 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Require the per-tab HttpOnly cookie.
-	if p.policy.CheckCookie && !p.hasValidCookie(r) {
-		http.Error(w, "missing or invalid site session", http.StatusForbidden)
-		return
-	}
-
-	// 6. WebSocket upgrade path.
-	if isWebSocketUpgrade(r) {
-		p.handleWebSocket(w, r)
-		return
-	}
-
-	// 7. Standard streaming HTTP proxy path.
+	// 6. Standard streaming HTTP proxy path.
 	p.handleHTTP(w, r)
 }
 
@@ -337,6 +362,10 @@ func (p *TabProxy) setBaseSecurityHeaders(w http.ResponseWriter) {
 }
 
 func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if p.policy.CheckOrigin {
 		if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
 			if strings.EqualFold(orig, "null") || (!strings.EqualFold(orig, p.appOrigin) && !strings.EqualFold(orig, p.origin)) {
@@ -345,10 +374,25 @@ func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if p.policy.CheckSecFetchSite {
+		sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+		mode := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")))
+		dest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")))
+		if (sfs != "cross-site" && sfs != "same-site" && sfs != "same-origin") ||
+			mode != "navigate" ||
+			(dest != "iframe" && dest != "document") {
+			http.Error(w, "forbidden bootstrap navigation", http.StatusForbidden)
+			return
+		}
+	}
 
 	tok := r.URL.Query().Get("t")
 	if subtle.ConstantTimeCompare([]byte(tok), []byte(p.startToken)) != 1 {
 		http.Error(w, "invalid start token", http.StatusForbidden)
+		return
+	}
+	if time.Now().After(p.startExpiresAt) {
+		http.Error(w, "start link expired", http.StatusForbidden)
 		return
 	}
 	if p.policy.OneTimeStart && !p.startUsed.CompareAndSwap(false, true) {
@@ -357,23 +401,16 @@ func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nextPath := sanitizeNextPath(r.URL.Query().Get("next"))
-	http.SetCookie(w, &http.Cookie{
-		Name:     p.cookieName,
-		Value:    p.cookieVal,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
+	nextJSON, _ := json.Marshal(nextPath)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, nextPath, http.StatusSeeOther)
-}
-
-func (p *TabProxy) hasValidCookie(r *http.Request) bool {
-	c, err := r.Cookie(p.cookieName)
-	if err != nil || c == nil {
-		return false
+	if p.policy.FrameAncestors {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors "+p.appOrigin+"; default-src 'none'; script-src 'unsafe-inline'")
+	} else {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'")
 	}
-	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(p.cookieVal)) == 1
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, "<!doctype html><meta charset=\"utf-8\"><script>location.replace(%s);</script>", string(nextJSON))
 }
 
 func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +424,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	headers := forwardRequestHeaders(r.Header, p.cookieName)
+	headers := forwardRequestHeaders(r.Header)
 	var bodyReader io.Reader
 	var bodyB64 *string
 	streamBody := false
@@ -666,7 +703,7 @@ func validHeaderValue(val string) bool {
 
 func (p *TabProxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	subprotocols := parseSubprotocols(r.Header.Get("Sec-WebSocket-Protocol"))
-	wsHeaders := forwardRequestHeaders(r.Header, p.cookieName)
+	wsHeaders := forwardRequestHeaders(r.Header)
 
 	tunnel, err := p.backend.OpenWS(p.ctx, WSOpenParams{
 		PaneID:       p.paneID,
@@ -945,7 +982,7 @@ func parseSubprotocols(hdr string) []string {
 	return out
 }
 
-func forwardRequestHeaders(hdr http.Header, stripCookie string) []SiteHeader {
+func forwardRequestHeaders(hdr http.Header) []SiteHeader {
 	var out []SiteHeader
 	for k, vals := range hdr {
 		lower := strings.ToLower(k)
@@ -953,14 +990,7 @@ func forwardRequestHeaders(hdr http.Header, stripCookie string) []SiteHeader {
 		case "host", "connection", "keep-alive", "transfer-encoding", "upgrade",
 			"content-length", "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
 			"sec-websocket-protocol", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
-			"origin", "referer":
-			continue
-		case "cookie":
-			// Strip our internal session cookie so the upstream agent server never sees it.
-			filtered := stripNamedCookie(vals, stripCookie)
-			if filtered != "" {
-				out = append(out, SiteHeader{Name: "cookie", Value: filtered})
-			}
+			"origin", "referer", "cookie":
 			continue
 		}
 		for _, v := range vals {
@@ -968,24 +998,6 @@ func forwardRequestHeaders(hdr http.Header, stripCookie string) []SiteHeader {
 		}
 	}
 	return out
-}
-
-func stripNamedCookie(vals []string, stripName string) string {
-	var kept []string
-	for _, line := range vals {
-		for _, part := range strings.Split(line, ";") {
-			p := strings.TrimSpace(part)
-			if p == "" {
-				continue
-			}
-			name, _, _ := strings.Cut(p, "=")
-			if strings.TrimSpace(name) == stripName {
-				continue
-			}
-			kept = append(kept, p)
-		}
-	}
-	return strings.Join(kept, "; ")
 }
 
 // stripFrameAncestors removes every frame-ancestors directive from every
