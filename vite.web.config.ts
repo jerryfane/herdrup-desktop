@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import { katexFonts } from "./scripts/katexFonts.ts";
+import { pdfjsAssets } from "./scripts/pdfjsAssets.ts";
 import { uiTypography } from "./scripts/uiTypography.ts";
 
 // The browser guest build (`bun run build:guest-web`): web/index.html and src/web/main.ts, the
@@ -116,7 +117,7 @@ export default defineConfig(({ command }) => ({
     // interaction.css names the terminal symbols font (public/herdrup/fonts) the same way.
     { find: /^\/herdrup\/fonts\/(.+)$/, replacement: join(root, "public/herdrup/fonts/$1") },
   ] },
-  plugins: [browserBridge(), runtimeFiles(), relayOrigins(), devServer(), katexFonts()],
+  plugins: [browserBridge(), runtimeFiles(), relayOrigins(), devServer(), katexFonts(), pdfjsAssets("/web/")],
   server: { port: 24750, strictPort: true },
   build: {
     outDir: resolve(root, "dist-web"),

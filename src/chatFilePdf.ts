@@ -11,6 +11,8 @@ export const MAX_PDF_PAGES = 500;
 export const MAX_PDF_CANVAS_SIDE = 4096;
 export const MAX_PDF_CANVAS_PIXELS = MAX_PDF_CANVAS_SIDE * MAX_PDF_CANVAS_SIDE;
 const MAX_PDF_RANGE_CHUNK_BYTES = 1024 * 1024; // 1 MiB server cap per fs.read_range call
+const PDF_RANGE_CHUNK_SIZE = 512 * 1024; // 512 KiB pdf.js chunk granularity
+const MAX_PDF_SINGLE_RANGE_BYTES = 50 * 1024 * 1024; // Matches FILE_SIZE_LIMITS.pdf
 const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5];
 
 export interface PdfCanvasMetrics {
@@ -104,9 +106,40 @@ export interface PdfRangeTransportLike {
   abort?: () => void;
 }
 
+/** Resolve local pdf.js asset base URLs (no network) across desktop (mygo://), Android, web (/web/), and Vite dev. */
+export function pdfjsAssetUrls(): {
+  wasmUrl: string;
+  cMapUrl: string;
+  cMapPacked: boolean;
+  standardFontDataUrl: string;
+  useWasm: boolean;
+  isEvalSupported: boolean;
+} {
+  const basePath = (typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/";
+  let base: URL;
+  try {
+    const originHref = typeof location !== "undefined" && location.href ? location.href : import.meta.url;
+    base = new URL(basePath, originHref);
+  } catch {
+    base = new URL("http://localhost/");
+  }
+  return {
+    wasmUrl: new URL("pdfjs/wasm/", base).toString(),
+    cMapUrl: new URL("pdfjs/cmaps/", base).toString(),
+    cMapPacked: true,
+    standardFontDataUrl: new URL("pdfjs/standard_fonts/", base).toString(),
+    // Pure-JS fallbacks (jbig2_nowasm_fallback.js, openjpeg_nowasm_fallback.js) run under
+    // script-src 'self' without adding 'wasm-unsafe-eval' to desktop, Android, or web CSP.
+    useWasm: false,
+    isEvalSupported: false,
+  };
+}
+
 /**
- * Wire a pdf.js PDFDataRangeTransport to ChatFileByteSource, looping over <= 1 MiB
- * reads until the requested end is reached and forwarding range failures to onError.
+ * Wire a pdf.js PDFDataRangeTransport to ChatFileByteSource.
+ * pdf.js accepts exactly one onDataRange(begin, chunk) call per requestDataRange(begin, end):
+ * when a coalesced request exceeds the 1 MiB server cap, read <= 1 MiB pieces in a loop,
+ * join them into one bounded buffer, and deliver once.
  */
 export function attachPdfRangeTransport(
   transport: PdfRangeTransportLike,
@@ -119,10 +152,30 @@ export function attachPdfRangeTransport(
 ): void {
   let version = initialVersion;
   let failed = false;
+  const onAbort = () => {
+    try { transport.abort?.(); } catch {}
+  };
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
   transport.requestDataRange = (begin: number, end: number) => {
+    if (signal.aborted || failed) return;
     const start = Math.max(0, begin);
     const targetEnd = Math.min(totalSize, Math.max(start, end));
+    const expectedLen = targetEnd - start;
+    if (expectedLen === 0) {
+      transport.onDataRange(start, new Uint8Array(0));
+      return;
+    }
     return (async () => {
+      if (expectedLen > MAX_PDF_SINGLE_RANGE_BYTES) {
+        throw new Error(`Requested PDF range (${expectedLen} bytes) exceeds the viewer limit.`);
+      }
+      const pieces: Uint8Array[] = [];
+      let totalRead = 0;
       let cursor = start;
       while (cursor < targetEnd) {
         if (signal.aborted || failed) return;
@@ -131,14 +184,32 @@ export function attachPdfRangeTransport(
         if (signal.aborted || failed) return;
         if (res.version) version = res.version;
         if (res.bytes.length > 0) {
-          transport.onDataRange(cursor, res.bytes);
-          cursor += res.bytes.length;
+          const take = Math.min(res.bytes.length, targetEnd - cursor);
+          pieces.push(take === res.bytes.length ? res.bytes : res.bytes.subarray(0, take));
+          totalRead += take;
+          cursor += take;
         }
         if (res.eof || cursor >= targetEnd) break;
         if (res.bytes.length === 0) {
           throw new Error("Unexpected empty range read.");
         }
       }
+      if (signal.aborted || failed) return;
+      if (totalRead === 0) {
+        throw new Error("Unexpected empty range read.");
+      }
+      let joined: Uint8Array;
+      if (pieces.length === 1) {
+        joined = pieces[0]!;
+      } else {
+        joined = new Uint8Array(totalRead);
+        let pos = 0;
+        for (const p of pieces) {
+          joined.set(p, pos);
+          pos += p.length;
+        }
+      }
+      transport.onDataRange(start, joined);
     })().catch(err => {
       if (signal.aborted || failed) return;
       failed = true;
@@ -155,6 +226,7 @@ async function openPdfDocument(
   onRangeError?: (err: unknown) => void,
 ): Promise<{ doc: PdfDoc; task: PdfTask; cachedBytes?: Uint8Array }> {
   const source = getChatFileSource();
+  const assetOpts = pdfjsAssetUrls();
   // Try stat first so large PDFs can use PDFDataRangeTransport without downloading the whole file.
   let statSize = file.size ?? 0;
   let version = "";
@@ -183,9 +255,11 @@ async function openPdfDocument(
     });
     task = pdfjs.getDocument({
       range: rangeTransport,
+      rangeChunkSize: PDF_RANGE_CHUNK_SIZE,
       useSystemFonts: true,
       disableAutoFetch: true,
       disableStream: true,
+      ...assetOpts,
     });
     const doc = await Promise.race([task.promise, rangeErrorPromise]);
     return { doc, task };
@@ -197,14 +271,35 @@ async function openPdfDocument(
   const task = pdfjs.getDocument({
     data: copy,
     useSystemFonts: true,
+    ...assetOpts,
   });
   const doc = await task.promise;
   return { doc, task, cachedBytes: loaded.bytes };
 }
 
+export interface PdfErrorActions {
+  onRetry: () => void;
+  onSave: () => void;
+  onShare: () => void;
+}
+
+export type PdfErrorRenderer = (
+  container: HTMLElement,
+  fallbackMessage: string,
+  err: unknown,
+  actions: PdfErrorActions,
+) => void;
+
+function describePdfError(err: unknown): unknown {
+  if (err && typeof err === "object" && (err as { name?: string }).name === "PasswordException") {
+    return new Error("This PDF is password-protected and cannot be opened here.");
+  }
+  return err;
+}
+
 export function createPdfViewer(
   file: ChatFile,
-  renderError: (container: HTMLElement, message: string, onSave: () => void, onShare: () => void) => void,
+  renderError: PdfErrorRenderer,
 ): ChatFileViewer {
   const root = document.createElement("div");
   root.className = "cf-viewer cf-viewer--pdf";
@@ -212,9 +307,10 @@ export function createPdfViewer(
   const listeners = new Set<() => void>();
   const notify = () => { for (const cb of listeners) cb(); };
 
-  const abort = new AbortController();
+  let abort = new AbortController();
   let disposed = false;
   let broken = false;
+  let loadSeq = 0;
   let pdfDoc: PdfDoc | null = null;
   let pdfTask: PdfTask | null = null;
   let loadedBytes: Uint8Array | undefined;
@@ -230,13 +326,16 @@ export function createPdfViewer(
   const pageNodes: HTMLElement[] = [];
   let io: IntersectionObserver | null = null;
 
-  const loading = document.createElement("div");
-  loading.className = "cf-state";
-  const loadingMsg = document.createElement("p");
-  loadingMsg.className = "cf-state-msg";
-  loadingMsg.textContent = "Opening PDF…";
-  loading.append(loadingMsg);
-  root.append(loading);
+  const showLoading = () => {
+    const loading = document.createElement("div");
+    loading.className = "cf-state";
+    const loadingMsg = document.createElement("p");
+    loadingMsg.className = "cf-state-msg";
+    loadingMsg.textContent = "Opening PDF…";
+    loading.append(loadingMsg);
+    root.replaceChildren(loading);
+  };
+  showLoading();
 
   // Search bar (hidden until Search control is toggled)
   const searchBar = document.createElement("div");
@@ -279,8 +378,23 @@ export function createPdfViewer(
     onStateChange: notify,
   });
 
-  const onSave = () => { void saveChatFile(file, loadedBytes).catch(() => {}); };
-  const onShare = () => { void shareChatFile(file, loadedBytes).catch(() => {}); };
+  const reportActionError = (label: string, err: unknown) => {
+    if (disposed) return;
+    const note = root.querySelector<HTMLElement>(".cf-state-note");
+    const reason = err instanceof Error ? err.message : String(err);
+    const msg = `${label} failed: ${reason || "unknown error"}`;
+    if (note) {
+      note.textContent = msg;
+      note.hidden = false;
+    } else if (broken) {
+      const p = document.createElement("p");
+      p.className = "cf-state-note";
+      p.textContent = msg;
+      root.querySelector(".cf-state")?.append(p);
+    }
+  };
+  const onSave = () => { void saveChatFile(file, loadedBytes).catch(err => reportActionError("Save", err)); };
+  const onShare = () => { void shareChatFile(file, loadedBytes).catch(err => reportActionError("Share", err)); };
 
   const scrollToPage = (pageNum: number) => {
     const clamped = Math.max(1, Math.min(totalPages, pageNum));
@@ -447,7 +561,7 @@ export function createPdfViewer(
     return list;
   };
 
-  const showBroken = () => {
+  const showBroken = (err?: unknown) => {
     if (disposed || broken) return;
     broken = true;
     abort.abort();
@@ -456,16 +570,44 @@ export function createPdfViewer(
       pdfTask = null;
     }
     pdfDoc = null;
-    renderError(root, "This PDF could not be opened. You can still save it.", onSave, onShare);
+    renderError(
+      root,
+      "This PDF could not be opened. You can still save it.",
+      describePdfError(err),
+      { onRetry: () => { void loadPdf(); }, onSave, onShare },
+    );
     notify();
   };
 
-  void (async () => {
+  const loadPdf = async () => {
+    if (disposed) return;
+    const seq = ++loadSeq;
+    abort.abort();
+    abort = new AbortController();
+    io?.disconnect();
+    io = null;
+    if (pdfTask) {
+      void pdfTask.destroy();
+      pdfTask = null;
+    }
+    pdfDoc = null;
+    broken = false;
+    totalPages = 0;
+    currentPage = 1;
+    pageTextCache.clear();
+    renderedScale.clear();
+    pageNodes.length = 0;
+    scroller.replaceChildren();
+    showLoading();
+    notify();
+
     try {
       const pdfjs = await loadPdfJs();
-      if (disposed) return;
-      const opened = await openPdfDocument(pdfjs, file, abort.signal, showBroken);
-      if (disposed) {
+      if (disposed || seq !== loadSeq) return;
+      const opened = await openPdfDocument(pdfjs, file, abort.signal, err => {
+        if (seq === loadSeq) showBroken(err);
+      });
+      if (disposed || seq !== loadSeq) {
         void opened.task.destroy();
         return;
       }
@@ -474,8 +616,7 @@ export function createPdfViewer(
       loadedBytes = opened.cachedBytes;
       totalPages = Math.min(pdfDoc.numPages, MAX_PDF_PAGES);
       if (totalPages === 0) {
-        renderError(root, "This PDF has no pages.", onSave, onShare);
-        notify();
+        showBroken(new Error("This PDF has no pages."));
         return;
       }
 
@@ -520,10 +661,12 @@ export function createPdfViewer(
       await renderPage(1);
       if (totalPages > 1) void renderPage(2);
       notify();
-    } catch {
-      showBroken();
+    } catch (err) {
+      if (seq === loadSeq) showBroken(err);
     }
-  })();
+  };
+
+  void loadPdf();
 
   return {
     element: root,

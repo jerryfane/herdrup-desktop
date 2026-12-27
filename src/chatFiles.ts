@@ -1,5 +1,6 @@
 import { openViewer, thumbnail } from "./chatFileViewers";
 import { buildChatFileCard, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
+import { isSecretFilename } from "./chatFilePolicy";
 import {
   setActiveChatFileToken,
   setChatFileSource,
@@ -98,6 +99,7 @@ export {
   setChatFileSource,
   saveChatFile,
   shareChatFile,
+  isSecretFilename,
   type ChatFileByteSource,
 };
 
@@ -117,7 +119,7 @@ const BARE_EXTENSIONS = new Set([
  "sql", "graphql", "gql", "proto", "tf", "hcl", "nix", "cmake", "diff", "patch",
  "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
  "png", "jpg", "jpeg", "gif", "webp", "svg",
- "pdf", "xlsx", "xls", "ods", "docx", "doc", "odt", "pptx", "ppt", "odp",
+ "pdf", "xlsx", "docx", "pptx",
  "mp3", "wav", "ogg", "m4a", "aac", "flac", "mp4", "webm", "mov", "m4v",
  "zip", "tar", "gz", "tgz", "7z", "bz2", "xz",
 ]);
@@ -138,18 +140,6 @@ const WEB_TLDS = new Set([
  "com", "org", "net", "io", "dev", "app", "ai", "co", "edu", "gov",
  "uk", "de", "fr", "me", "gg", "tv", "xyz", "cloud", "page", "site", "info", "biz",
 ]);
-
-const SECRET_EXTENSIONS = new Set([
- "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "secret", "secrets",
-]);
-
-const SECRET_BASENAMES = new Set([
- "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
- "authorized_keys", "known_hosts", "shadow", "passwd", "sudoers", "htpasswd", "netrc",
-]);
-
-const SECRET_KEY_PREFIXES = ["id_rsa.", "id_ed25519.", "id_ecdsa.", "id_dsa."];
-const SECRET_DATA_RE = /^(?:auth|cookies|secrets?|credentials?|application_default_credentials|tokens?|private[-_]?key|master[-_]?key|service[-_]?account(?:[-_].+)?|api[-_]?keys?)\.(?:json|ya?ml|toml|xml|ini|conf|cfg|txt|env|properties)$/i;
 
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
@@ -188,18 +178,6 @@ function percentDecodeUtf8(input: string): string | null {
  catch { return null; }
 }
 
-function isSecretBasename(base: string): boolean {
- const lower = base.toLowerCase();
- if (SECRET_BASENAMES.has(lower)) return true;
- for (const prefix of SECRET_KEY_PREFIXES) {
-  if (lower.startsWith(prefix)) return true;
- }
- if (SECRET_DATA_RE.test(lower)) return true;
- const dot = lower.lastIndexOf(".");
- if (dot > 0 && SECRET_EXTENSIONS.has(lower.slice(dot + 1))) return true;
- return false;
-}
-
 function looksLikeDomainSegment(segment: string): boolean {
  const lower = segment.toLowerCase();
  if (lower.startsWith("www.")) return true;
@@ -210,7 +188,7 @@ function looksLikeDomainSegment(segment: string): boolean {
 
 function isValidFilename(base: string, hasDir: boolean): boolean {
  if (!base || base.startsWith(".")) return false;
- if (isSecretBasename(base)) return false;
+ if (isSecretFilename(base)) return false;
  if (hasDir ? PATH_EXTENSIONLESS.has(base) : BARE_EXTENSIONLESS.has(base)) return true;
  const dot = base.lastIndexOf(".");
  if (dot <= 0 || dot === base.length - 1) return false;
@@ -550,14 +528,8 @@ const MIME_BY_EXT: Record<string, string> = {
  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
  csv: "text/csv", tsv: "text/tab-separated-values",
  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
- xls: "application/vnd.ms-excel",
- ods: "application/vnd.oasis.opendocument.spreadsheet",
  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
- doc: "application/msword",
- odt: "application/vnd.oasis.opendocument.text",
  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
- ppt: "application/vnd.ms-powerpoint",
- odp: "application/vnd.oasis.opendocument.presentation",
  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", m4v: "video/mp4",
  html: "text/html", htm: "text/html",
@@ -586,9 +558,9 @@ export function classifyChatFileKind(path: string, mime?: string): ChatFileKind 
 
  if (m === "application/pdf" || ext === "pdf") return "pdf";
  if (m.startsWith("image/") || ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "gif" || ext === "webp" || ext === "svg") return "image";
- if (m === "text/csv" || m === "text/tab-separated-values" || m.includes("spreadsheet") || ext === "csv" || ext === "tsv" || ext === "xlsx" || ext === "xls" || ext === "ods") return "sheet";
- if (m.includes("wordprocessing") || m === "application/msword" || ext === "docx" || ext === "doc" || ext === "odt") return "document";
- if (m.includes("presentation") || m === "application/vnd.ms-powerpoint" || ext === "pptx" || ext === "ppt" || ext === "odp") return "slides";
+ if (m === "text/csv" || m === "text/tab-separated-values" || m.includes("spreadsheetml") || ext === "csv" || ext === "tsv" || ext === "xlsx") return "sheet";
+ if (m.includes("wordprocessingml") || ext === "docx") return "document";
+ if (m.includes("presentationml") || ext === "pptx") return "slides";
  if (m.startsWith("audio/") || ext === "mp3" || ext === "wav" || ext === "ogg" || ext === "m4a" || ext === "aac" || ext === "flac") return "audio";
  if (m.startsWith("video/") || ext === "mp4" || ext === "webm" || ext === "mov" || ext === "m4v") return "video";
  if (m === "text/html" || ext === "html" || ext === "htm") return "page";

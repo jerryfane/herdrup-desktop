@@ -17,11 +17,15 @@ export interface ZipEntry {
 
 export class ZipArchive {
   readonly entries: readonly ZipEntry[];
+  readonly totalEntries: number;
+  readonly truncated: boolean;
   private readonly byName = new Map<string, ZipEntry>();
   private unpackedTotal = 0;
 
-  constructor(private readonly data: Uint8Array, entries: ZipEntry[]) {
+  constructor(private readonly data: Uint8Array, entries: ZipEntry[], totalEntries = entries.length, truncated = false) {
     this.entries = entries;
+    this.totalEntries = totalEntries;
+    this.truncated = truncated;
     for (const e of entries) {
       this.byName.set(e.name, e);
     }
@@ -120,8 +124,20 @@ async function inflateRawBounded(compressed: Uint8Array, maxBytes: number): Prom
   return out;
 }
 
+export interface OpenZipOptions {
+  maxEntries?: number;
+  /** When true (e.g. archive listing only), truncate cleanly at maxEntries instead of failing on large archives. */
+  truncateEntries?: boolean;
+}
+
 /** Parse a ZIP central directory without decompressing entries. */
-export function openZip(data: Uint8Array, maxEntries = MAX_ZIP_ENTRIES): ZipArchive {
+export function openZip(data: Uint8Array, maxEntriesOrOpts: number | OpenZipOptions = MAX_ZIP_ENTRIES): ZipArchive {
+  const opts: OpenZipOptions = typeof maxEntriesOrOpts === "number"
+    ? { maxEntries: maxEntriesOrOpts }
+    : maxEntriesOrOpts;
+  const maxEntries = opts.maxEntries ?? MAX_ZIP_ENTRIES;
+  const truncateEntries = Boolean(opts.truncateEntries);
+
   if (data.length < 22) {
     throw new Error("This file is not a valid archive.");
   }
@@ -143,7 +159,7 @@ export function openZip(data: Uint8Array, maxEntries = MAX_ZIP_ENTRIES): ZipArch
   const entryCount = view.getUint16(eocd + 10, true);
   const cdSize = view.getUint32(eocd + 12, true);
   const cdOffset = view.getUint32(eocd + 16, true);
-  if (entryCount > maxEntries) {
+  if (!truncateEntries && entryCount > maxEntries) {
     throw new Error(`This archive has too many entries (limit ${maxEntries}).`);
   }
   if (cdOffset + cdSize > data.length) {
@@ -152,9 +168,11 @@ export function openZip(data: Uint8Array, maxEntries = MAX_ZIP_ENTRIES): ZipArch
 
   const dec = new TextDecoder("utf-8");
   const entries: ZipEntry[] = [];
+  const limit = Math.min(entryCount, maxEntries);
+  const truncated = truncateEntries && entryCount > maxEntries;
   let pos = cdOffset;
   let declaredTotal = 0;
-  for (let i = 0; i < entryCount; i++) {
+  for (let i = 0; i < limit; i++) {
     if (pos + 46 > data.length || view.getUint32(pos, true) !== 0x02014b50) {
       throw new Error("This archive is damaged and cannot be opened.");
     }
@@ -173,7 +191,7 @@ export function openZip(data: Uint8Array, maxEntries = MAX_ZIP_ENTRIES): ZipArch
     const rawName = dec.decode(data.subarray(nameStart, nameEnd)).replace(/\\/g, "/");
     if (!rawName.split("/").includes("..")) {
       declaredTotal += uncompressedSize;
-      if (declaredTotal > MAX_ZIP_TOTAL_BYTES * 2) {
+      if (!truncateEntries && declaredTotal > MAX_ZIP_TOTAL_BYTES * 2) {
         throw new Error("This archive unpacks past the safety size limit.");
       }
       entries.push({
@@ -188,5 +206,5 @@ export function openZip(data: Uint8Array, maxEntries = MAX_ZIP_ENTRIES): ZipArch
     pos = nameEnd + extraLen + commentLen;
   }
 
-  return new ZipArchive(data, entries);
+  return new ZipArchive(data, entries, entryCount, truncated);
 }

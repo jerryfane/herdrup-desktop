@@ -114,7 +114,6 @@ export function openInteractivePageViewer(
   let loading = false;
   let loadSeq = 0;
   let activeToken = "";
-  let activeOrigin = "";
   let activeFrame: HTMLIFrameElement | null = null;
   let webDispose: (() => void) | null = null;
   let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
@@ -124,7 +123,7 @@ export function openInteractivePageViewer(
     kind: "page",
     container: viewport,
     getIframe: () => activeFrame,
-    getExpectedOrigin: () => activeOrigin || "null",
+    getExpectedOrigin: () => "null",
     captureCrop: captureNativeCommentCrop,
     onSend: async (msg, attachments) => {
       await getActiveCommentSender()?.(msg, attachments);
@@ -226,7 +225,6 @@ export function openInteractivePageViewer(
         const mounted = mountWebSandboxFrame({
           sandboxUrl: options.sandboxUrl ?? DEFAULT_WEB_SANDBOX_URL,
           bundle,
-          commentMode: options.commentMode,
           onMessage: handlePageMessage,
         });
         activeFrame = mounted.iframe;
@@ -252,7 +250,7 @@ export function openInteractivePageViewer(
           if (disposed || stopped) return;
           if (event.source !== iframe.contentWindow) return;
           if (event.origin !== "null") return;
-          const parsed = parsePageHostMessage(event.data, options.commentMode?.() ?? false);
+          const parsed = parsePageHostMessage(event.data);
           if (parsed) handlePageMessage(parsed);
         };
         window.addEventListener("message", desktopMessageListener);

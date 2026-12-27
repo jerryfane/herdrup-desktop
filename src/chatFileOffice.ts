@@ -96,6 +96,69 @@ function colRefToIndex(ref: string): number {
   return Math.max(0, col - 1);
 }
 
+const BUILTIN_DATE_FMT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
+
+function isDateFormatCode(code: string): boolean {
+  // Strip quoted literals, escaped chars, and bracketed locale/color tokens.
+  const stripped = code
+    .replace(/"[^"]*"/g, "")
+    .replace(/\\./g, "")
+    .replace(/\[[^\]]*\]/g, "");
+  return /[ymdhs]/i.test(stripped) && !/[#?0]\.[#?0]/.test(stripped);
+}
+
+function parseXlsxDateStyles(stylesXml: string | null): Set<number> {
+  const dateStyleIndices = new Set<number>();
+  if (!stylesXml) return dateStyleIndices;
+  try {
+    const doc = parseXml(stylesXml);
+    const customFormats = new Map<number, string>();
+    for (const nf of elementsByLocalName(doc, "numFmt")) {
+      const id = Number(attrAny(nf, "numFmtId"));
+      const code = attrAny(nf, "formatCode");
+      if (Number.isInteger(id) && code) customFormats.set(id, code);
+    }
+    const cellXfs = elementsByLocalName(doc, "cellXfs")[0];
+    if (!cellXfs) return dateStyleIndices;
+    const xfs = directChildrenByLocalName(cellXfs, "xf");
+    for (let i = 0; i < xfs.length; i++) {
+      const numFmtId = Number(attrAny(xfs[i]!, "numFmtId"));
+      if (BUILTIN_DATE_FMT_IDS.has(numFmtId)) {
+        dateStyleIndices.add(i);
+      } else {
+        const code = customFormats.get(numFmtId);
+        if (code && isDateFormatCode(code)) dateStyleIndices.add(i);
+      }
+    }
+  } catch {
+    // Ignore malformed styles.xml; fall back to raw cell values.
+  }
+  return dateStyleIndices;
+}
+
+function formatExcelSerialDate(serial: number, date1904: boolean): string {
+  if (!Number.isFinite(serial) || serial < 0 || serial > 2958465) return String(serial);
+  // Excel 1900 system has the Lotus 1-2-3 leap-year bug (serial 60 = 1900-02-29),
+  // so days >= 60 map to epoch 1899-12-30 UTC.
+  const baseMs = date1904
+    ? Date.UTC(1904, 0, 1)
+    : Date.UTC(1899, 11, serial >= 60 ? 30 : 31);
+  const wholeDays = Math.floor(serial);
+  const fracDay = serial - wholeDays;
+  const ms = baseMs + wholeDays * 86_400_000 + Math.round(fracDay * 86_400_000);
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return String(serial);
+  const yyyy = String(d.getUTCFullYear()).padStart(4, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  if (fracDay > 1e-6) {
+    const hh = String(d.getUTCHours()).padStart(2, "0");
+    const mi = String(d.getUTCMinutes()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+  }
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 export async function parseXlsx(
   bytes: Uint8Array,
   opts: { maxSheets?: number; maxRows?: number; maxCols?: number } = {},
@@ -108,6 +171,9 @@ export async function parseXlsx(
   if (!wbXml) throw new Error("This spreadsheet is missing its workbook data.");
   const wbDoc = parseXml(wbXml);
   const rels = parseRels(await zip.readText("xl/_rels/workbook.xml.rels"), "xl");
+  const dateStyleIndices = parseXlsxDateStyles(await zip.readText("xl/styles.xml"));
+  const wbPr = elementsByLocalName(wbDoc, "workbookPr")[0];
+  const date1904 = wbPr ? attrAny(wbPr, "date1904") === "1" || attrAny(wbPr, "date1904") === "true" : false;
 
   const sharedStrings: string[] = [];
   const ssXml = await zip.readText("xl/sharedStrings.xml");
@@ -151,6 +217,7 @@ export async function parseXlsx(
         if (colIdx >= maxCols) continue;
 
         const type = attrAny(c, "t");
+        const styleIdx = Number(attrAny(c, "s"));
         let val = "";
         if (type === "s") {
           const v = firstChildByLocalName(c, "v")?.textContent ?? "";
@@ -161,7 +228,18 @@ export async function parseXlsx(
         } else if (type === "b") {
           val = firstChildByLocalName(c, "v")?.textContent === "1" ? "TRUE" : "FALSE";
         } else {
-          val = firstChildByLocalName(c, "v")?.textContent ?? "";
+          const vText = firstChildByLocalName(c, "v")?.textContent ?? "";
+          if (vText !== "") {
+            if ((!type || type === "n") && Number.isInteger(styleIdx) && dateStyleIndices.has(styleIdx)) {
+              const num = Number(vText);
+              val = Number.isFinite(num) ? formatExcelSerialDate(num, date1904) : vText;
+            } else {
+              val = vText;
+            }
+          } else {
+            const fText = firstChildByLocalName(c, "f")?.textContent?.trim() ?? "";
+            if (fText) val = fText.startsWith("=") ? fText : `=${fText}`;
+          }
         }
 
         if (val.length > MAX_SHEET_CELL_CHARS) {
@@ -196,7 +274,44 @@ export interface DocRun {
 export type DocBlock =
   | { kind: "heading"; level: 1 | 2 | 3; runs: DocRun[] }
   | { kind: "paragraph"; runs: DocRun[]; listItem?: boolean }
-  | { kind: "table"; rows: string[][] };
+  | { kind: "table"; rows: string[][] }
+  | { kind: "image"; mime: string; bytes: Uint8Array; alt: string };
+
+const MAX_DOCX_IMAGES = 24;
+const MAX_DOCX_IMAGE_BYTES = 4 * 1024 * 1024;
+const DOCX_IMAGE_MIMES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+function docxImageMime(target: string): string | null {
+  const dot = target.lastIndexOf(".");
+  if (dot < 0) return null;
+  return DOCX_IMAGE_MIMES[target.slice(dot).toLowerCase()] ?? null;
+}
+
+function collectParagraphImageRelIds(pEl: Element): Array<{ rId: string; alt: string }> {
+  const found: Array<{ rId: string; alt: string }> = [];
+  for (const blip of elementsByLocalName(pEl, "blip")) {
+    const rId = attrAny(blip, "embed") || attrAny(blip, "link");
+    if (!rId) continue;
+    let alt = "";
+    const drawing = blip.closest?.("drawing") ?? blip.parentElement?.parentElement?.parentElement;
+    if (drawing) {
+      const docPr = elementsByLocalName(drawing, "docPr")[0];
+      if (docPr) alt = attrAny(docPr, "descr") || attrAny(docPr, "name") || "";
+    }
+    found.push({ rId, alt });
+  }
+  for (const imgData of elementsByLocalName(pEl, "imagedata")) {
+    const rId = attrAny(imgData, "id");
+    if (rId) found.push({ rId, alt: attrAny(imgData, "title") || "" });
+  }
+  return found;
+}
 
 function extractWordRuns(pEl: Element): DocRun[] {
   const runs: DocRun[] = [];
@@ -222,18 +337,21 @@ function extractWordRuns(pEl: Element): DocRun[] {
 
 export async function parseDocx(
   bytes: Uint8Array,
-  opts: { maxBlocks?: number } = {},
+  opts: { maxBlocks?: number; includeImages?: boolean } = {},
 ): Promise<{ blocks: DocBlock[]; truncated: boolean }> {
   const maxBlocks = Math.min(opts.maxBlocks ?? MAX_DOCX_BLOCKS, MAX_DOCX_BLOCKS);
+  const includeImages = opts.includeImages ?? true;
   const zip = openZip(bytes);
   const xml = await zip.readText("word/document.xml");
   if (!xml) throw new Error("This Word document is missing its body.");
   const doc = parseXml(xml);
   const body = elementsByLocalName(doc, "body")[0];
   if (!body) throw new Error("This Word document has no readable content.");
+  const rels = includeImages ? parseRels(await zip.readText("word/_rels/document.xml.rels"), "word") : new Map<string, string>();
 
   const blocks: DocBlock[] = [];
   let truncated = false;
+  let imageCount = 0;
 
   for (const child of Array.from(body.children)) {
     if (blocks.length >= maxBlocks) {
@@ -243,20 +361,39 @@ export async function parseDocx(
     if (child.localName === "p") {
       const runs = extractWordRuns(child);
       const plain = runs.map(r => r.text).join("").trim();
-      if (!plain) continue;
-      const pPr = firstChildByLocalName(child, "pPr");
-      const pStyle = pPr ? firstChildByLocalName(pPr, "pStyle") : null;
-      const styleVal = (pStyle ? attrAny(pStyle, "val") : "").toLowerCase();
-      const numPr = pPr ? firstChildByLocalName(pPr, "numPr") : null;
+      if (plain) {
+        const pPr = firstChildByLocalName(child, "pPr");
+        const pStyle = pPr ? firstChildByLocalName(pPr, "pStyle") : null;
+        const styleVal = (pStyle ? attrAny(pStyle, "val") : "").toLowerCase();
+        const numPr = pPr ? firstChildByLocalName(pPr, "numPr") : null;
 
-      if (styleVal === "title" || styleVal === "heading1" || styleVal === "1") {
-        blocks.push({ kind: "heading", level: 1, runs });
-      } else if (styleVal === "subtitle" || styleVal === "heading2" || styleVal === "2") {
-        blocks.push({ kind: "heading", level: 2, runs });
-      } else if (styleVal.startsWith("heading") || styleVal === "3") {
-        blocks.push({ kind: "heading", level: 3, runs });
-      } else {
-        blocks.push({ kind: "paragraph", runs, listItem: Boolean(numPr) });
+        if (styleVal === "title" || styleVal === "heading1" || styleVal === "1") {
+          blocks.push({ kind: "heading", level: 1, runs });
+        } else if (styleVal === "subtitle" || styleVal === "heading2" || styleVal === "2") {
+          blocks.push({ kind: "heading", level: 2, runs });
+        } else if (styleVal.startsWith("heading") || styleVal === "3") {
+          blocks.push({ kind: "heading", level: 3, runs });
+        } else {
+          blocks.push({ kind: "paragraph", runs, listItem: Boolean(numPr) });
+        }
+      }
+      if (includeImages && imageCount < MAX_DOCX_IMAGES) {
+        for (const ref of collectParagraphImageRelIds(child)) {
+          if (imageCount >= MAX_DOCX_IMAGES || blocks.length >= maxBlocks) break;
+          const target = rels.get(ref.rId);
+          if (!target) continue;
+          const mime = docxImageMime(target);
+          if (!mime) continue;
+          try {
+            const imgBytes = await zip.readBytes(target, MAX_DOCX_IMAGE_BYTES);
+            if (imgBytes && imgBytes.length > 0) {
+              blocks.push({ kind: "image", mime, bytes: imgBytes, alt: ref.alt });
+              imageCount++;
+            }
+          } catch {
+            // Skip oversized or unreadable embedded image without failing the document.
+          }
+        }
       }
     } else if (child.localName === "tbl") {
       const rows: string[][] = [];

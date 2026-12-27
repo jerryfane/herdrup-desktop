@@ -3,6 +3,7 @@
 // directory, then hands them to the cookie-less sandbox.herdrup.app loader frame.
 
 import { sanitizePageField } from "../commentModeModel";
+import { isSecretFilename } from "../chatFilePolicy";
 
 export const DEFAULT_WEB_SANDBOX_URL = "https://sandbox.herdrup.app/";
 
@@ -29,15 +30,7 @@ export interface PageAssetFetcher {
 export type PageHostMessage =
   | { type: "alive" }
   | { type: "height"; height: number }
-  | { type: "crashed"; reason: string }
-  | {
-      type: "picked";
-      selector: string;
-      role: string;
-      label: string;
-      textExcerpt: string;
-      rect: [number, number, number, number];
-    };
+  | { type: "crashed"; reason: string };
 
 const ALLOWED_ASSET_MIMES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
@@ -66,17 +59,6 @@ const ALLOWED_ASSET_MIMES: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-const SECRET_FILENAMES = new Set([
-  ".env",
-  "id_rsa",
-  "id_ed25519",
-  "id_ecdsa",
-  "credentials.json",
-  "secrets.json",
-  ".netrc",
-  ".npmrc",
-]);
-
 function hasControlChars(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
     const code = s.charCodeAt(i);
@@ -103,8 +85,8 @@ export function sanitizeRelativeAssetPath(raw: string): string | null {
     out.push(seg);
   }
   if (out.length === 0) return null;
-  const base = out[out.length - 1]!.toLowerCase();
-  if (SECRET_FILENAMES.has(base)) return null;
+  const base = out[out.length - 1]!;
+  if (isSecretFilename(base)) return null;
   return out.join("/");
 }
 
@@ -191,10 +173,10 @@ function sanitizeUntrustedString(raw: unknown, maxLen: number): string {
 
 /**
  * Validates incoming postMessage payloads from an interactive page iframe.
- * Implements SPEC-step3-4 section 8.10: only height, alive, crashed, and
- * (when commentMode is true) picked element messages pass; everything else is dropped.
+ * Implements SPEC-step3-4 section 8.10: only height, alive, and crashed messages pass;
+ * everything else is dropped.
  */
-export function parsePageHostMessage(raw: unknown, commentMode: boolean): PageHostMessage | null {
+export function parsePageHostMessage(raw: unknown): PageHostMessage | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
   if (obj.__herdrupPage !== 1) return null;
@@ -211,25 +193,6 @@ export function parsePageHostMessage(raw: unknown, commentMode: boolean): PageHo
       const reason = sanitizeUntrustedString(obj.reason, 160) || "The page encountered an error.";
       return { type: "crashed", reason };
     }
-    case "picked": {
-      if (!commentMode) return null;
-      const rect = obj.rect;
-      if (
-        !Array.isArray(rect) ||
-        rect.length !== 4 ||
-        !rect.every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 32768)
-      ) {
-        return null;
-      }
-      return {
-        type: "picked",
-        selector: sanitizeUntrustedString(obj.selector, 200),
-        role: sanitizeUntrustedString(obj.role, 40),
-        label: sanitizeUntrustedString(obj.label, 80),
-        textExcerpt: sanitizeUntrustedString(obj.textExcerpt, 120),
-        rect: [rect[0] as number, rect[1] as number, rect[2] as number, rect[3] as number],
-      };
-    }
     default:
       return null;
   }
@@ -238,7 +201,6 @@ export function parsePageHostMessage(raw: unknown, commentMode: boolean): PageHo
 export interface MountWebSandboxOptions {
   sandboxUrl?: string;
   bundle: SandboxBundle;
-  commentMode?: () => boolean;
   onMessage?: (msg: PageHostMessage) => void;
 }
 
@@ -275,7 +237,7 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
       activePort = channel.port1;
       channel.port1.onmessage = (event: MessageEvent) => {
         if (disposed) return;
-        const parsed = parsePageHostMessage(event.data, options.commentMode?.() ?? false);
+        const parsed = parsePageHostMessage(event.data);
         if (parsed) options.onMessage?.(parsed);
       };
       channel.port1.start();

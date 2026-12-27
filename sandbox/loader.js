@@ -11,37 +11,36 @@
   // Note: on web browsers without an engine-level WebRTC switch, an untrusted page can
   // still reach an about:blank child Realm via window[0] indexed access; therefore pages
   // only ever receive web-type files from their own directory (never dotfiles or secrets).
-  function hardenWindow(win) {
-    if (!win) return;
-    var rm = [
-      "RTCPeerConnection",
-      "webkitRTCPeerConnection",
-      "mozRTCPeerConnection",
-      "RTCDataChannel",
-      "RTCSessionDescription",
-      "RTCIceCandidate",
-    ];
-    for (var i = 0; i < rm.length; i++) {
+  function hardenEnvironment() {
+    function hardenWindow(win) {
+      if (!win) return;
+      var rm = [
+        "RTCPeerConnection",
+        "webkitRTCPeerConnection",
+        "mozRTCPeerConnection",
+        "RTCDataChannel",
+        "RTCSessionDescription",
+        "RTCIceCandidate",
+      ];
+      for (var i = 0; i < rm.length; i++) {
+        try {
+          Object.defineProperty(win, rm[i], {
+            value: undefined,
+            writable: false,
+            configurable: false,
+          });
+        } catch (_) {}
+      }
       try {
-        Object.defineProperty(win, rm[i], {
-          value: undefined,
-          writable: false,
-          configurable: false,
-        });
+        if (win.navigator) {
+          Object.defineProperty(win.navigator, "sendBeacon", {
+            value: undefined,
+            writable: false,
+            configurable: false,
+          });
+        }
       } catch (_) {}
     }
-    try {
-      if (win.navigator) {
-        Object.defineProperty(win.navigator, "sendBeacon", {
-          value: undefined,
-          writable: false,
-          configurable: false,
-        });
-      }
-    } catch (_) {}
-  }
-
-  function hardenEnvironment() {
     hardenWindow(window);
     try {
       var cw = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow");
@@ -143,12 +142,7 @@
     var keyLit = JSON.stringify(portSenderKey);
     return (
       "<script>(function(){" +
-      'var rm=["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","RTCSessionDescription","RTCIceCandidate"];' +
-      "function strip(w){if(!w)return;for(var i=0;i<rm.length;i++){try{Object.defineProperty(w,rm[i],{value:undefined,writable:false,configurable:false});}catch(_){}}try{if(w.navigator){Object.defineProperty(w.navigator,'sendBeacon',{value:undefined,writable:false,configurable:false});}}catch(_){}}" +
-      "strip(window);" +
-      "try{var cw=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,'contentWindow');if(cw&&cw.get){Object.defineProperty(HTMLIFrameElement.prototype,'contentWindow',{get:function(){var w=cw.get.call(this);strip(w);return w;},configurable:false});}}catch(_){}" +
-      "try{var cd=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,'contentDocument');if(cd&&cd.get){Object.defineProperty(HTMLIFrameElement.prototype,'contentDocument',{get:function(){var d=cd.get.call(this);if(d&&d.defaultView)strip(d.defaultView);return d;},configurable:false});}}catch(_){}" +
-      "try{Object.defineProperty(window,'frames',{get:function(){return undefined;},configurable:false});}catch(_){}" +
+      "(" + hardenEnvironment.toString() + ")();" +
       "var send=window[" + keyLit + "];try{delete window[" + keyLit + "];}catch(_){}" +
       "if(typeof send!=='function')send=function(){};" +
       "var lastH=0;" +

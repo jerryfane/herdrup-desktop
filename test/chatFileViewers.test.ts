@@ -602,8 +602,9 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
-  test("PDF range transport loops over 1 MiB capped reads until end and reports range errors", async () => {
-    const pdfMod = await import("../src/chatFilePdf") as any;
+  test("PDF range transport joins >1 MiB reads into one onDataRange delivery per request and reports errors", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const pdfjs = await import("pdfjs-dist");
     expect(typeof pdfMod.attachPdfRangeTransport).toBe("function");
 
     const MiB = 1024 * 1024;
@@ -623,25 +624,44 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       },
     };
 
-    const delivered = new Uint8Array(totalSize);
-    let deliveredBytes = 0;
-    const transport: any = {
+    // Simulate pdf.js PDFDataTransportStream's exact contract: exactly ONE onDataRange call
+    // per requestDataRange(begin, end); a second call throws like #onReceiveData.
+    let deliveries = 0;
+    let deliveredBegin = -1;
+    let deliveredChunk: Uint8Array | null = null;
+    const strictTransport: any = {
       onDataRange(begin: number, chunk: Uint8Array) {
-        delivered.set(chunk, begin);
-        deliveredBytes += chunk.length;
+        deliveries++;
+        if (deliveries > 1) {
+          throw new Error("#onReceiveData - no `PDFDataTransportStreamRangeReader` instance found.");
+        }
+        deliveredBegin = begin;
+        deliveredChunk = chunk;
       },
       abort() {},
     };
+
     const errors: unknown[] = [];
     const ctrl = new AbortController();
     const file = chatFileFromPath("scan.pdf", { paneId: "p1", hostId: "h1" });
-    pdfMod.attachPdfRangeTransport(transport, source, file, totalSize, "v1", ctrl.signal, (err: unknown) => errors.push(err));
+    pdfMod.attachPdfRangeTransport(strictTransport, source, file, totalSize, "v1", ctrl.signal, (err: unknown) => errors.push(err));
 
-    await transport.requestDataRange(0, totalSize);
+    await strictTransport.requestDataRange(0, totalSize);
     expect(errors).toEqual([]);
     expect(requested.length).toBe(3);
-    expect(deliveredBytes).toBe(totalSize);
-    expect(delivered[totalSize - 1]).toBe(full[totalSize - 1]);
+    expect(deliveries).toBe(1);
+    expect(deliveredBegin).toBe(0);
+    expect(deliveredChunk!.length).toBe(totalSize);
+    expect(deliveredChunk![totalSize - 1]).toBe(full[totalSize - 1]);
+
+    // Verify local pdf.js asset URLs use no-wasm JS fallbacks (zero CSP changes) and CMaps/fonts.
+    const assets = pdfMod.pdfjsAssetUrls();
+    expect(assets.useWasm).toBe(false);
+    expect(assets.isEvalSupported).toBe(false);
+    expect(assets.cMapPacked).toBe(true);
+    expect(assets.wasmUrl.endsWith("/pdfjs/wasm/")).toBe(true);
+    expect(assets.cMapUrl.endsWith("/pdfjs/cmaps/")).toBe(true);
+    expect(assets.standardFontDataUrl.endsWith("/pdfjs/standard_fonts/")).toBe(true);
 
     // A failing range read must report the error rather than hanging silently.
     let aborted = false;
@@ -658,6 +678,82 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(aborted).toBe(true);
     expect(errors.length).toBe(1);
     expect((errors[0] as Error).message).toBe("network_lost");
+  });
+
+  test("viewer errors show the real failure reason and recover via Try again (Finding 12)", async () => {
+    let attempt = 0;
+    setChatFileSource({
+      async stat() {
+        attempt++;
+        if (attempt === 1) throw new Error("Permission denied on host");
+        return { size: 5, mime: "text/plain", version: "v1" };
+      },
+      async readRange() {
+        return { bytes: new TextEncoder().encode("hello"), size: 5, eof: true, version: "v1" };
+      },
+    });
+    try {
+      const file = chatFileFromPath("notes.txt", { paneId: "p1", hostId: "h1" });
+      const viewer = openViewer(file);
+      await new Promise(r => setTimeout(r, 20));
+      const msg = viewer.element.querySelector(".cf-state-msg")?.textContent ?? "";
+      expect(msg).toContain("Permission denied on host");
+      const retryBtn = Array.from(viewer.element.querySelectorAll("button")).find(b => b.textContent === "Try again") as HTMLButtonElement | undefined;
+      expect(retryBtn).toBeTruthy();
+      retryBtn!.onclick?.(new Event("click") as MouseEvent);
+      await new Promise(r => setTimeout(r, 30));
+      expect(viewer.element.querySelector(".cfp-source")?.textContent).toContain("hello");
+      viewer.dispose();
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("Office, ZIP, UTF-16 and unsupported legacy extensions work cleanly", async () => {
+    const { decodeTextBytes } = await import("../src/chatFilePreview");
+    // UTF-16LE BOM decoding
+    const utf16le = new Uint8Array([0xff, 0xfe, 0x48, 0x00, 0x69, 0x00]);
+    expect(decodeTextBytes(utf16le)).toBe("Hi");
+    // UTF-16BE BOM decoding
+    const utf16be = new Uint8Array([0xfe, 0xff, 0x00, 0x4f, 0x00, 0x4b]);
+    expect(decodeTextBytes(utf16be)).toBe("OK");
+
+    // XLSX dates (t="n" with date style) + formula fallback
+    const xlsxZip = makeStoredZip({
+      "xl/workbook.xml": '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      "xl/styles.xml": '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>',
+      "xl/worksheets/sheet1.xml": '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1" t="n"><v>46357</v></c><c r="B1"><f>SUM(C1:C2)</f><v/></c></row></sheetData></worksheet>',
+    });
+    const sheets = await parseXlsx(xlsxZip);
+    expect(sheets[0]!.rows[0]).toEqual(["2026-12-01", "=SUM(C1:C2)"]);
+
+    // DOCX embedded raster image
+    const docxZip = makeStoredZip({
+      "word/document.xml": '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Chart:</w:t></w:r><w:r><w:drawing><a:blip r:embed="rIdImg1"/></w:drawing></w:r></w:p></w:body></w:document>',
+      "word/_rels/document.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg1" Target="media/chart.png"/></Relationships>',
+      "word/media/chart.png": "PNGDATA!",
+    });
+    const parsedDoc = await parseDocx(docxZip);
+    expect(parsedDoc.blocks.some(b => b.kind === "image" && b.mime === "image/png" && b.bytes.length === 8)).toBe(true);
+
+    // Large ZIP listing truncates cleanly without failing
+    const manyEntries: Record<string, string> = {};
+    for (let i = 0; i < 1200; i++) manyEntries[`f${i}.txt`] = "x";
+    const bigZip = makeStoredZip(manyEntries);
+    const listed = openZip(bigZip, { maxEntries: 500, truncateEntries: true });
+    expect(listed.entries.length).toBe(500);
+    expect(listed.totalEntries).toBe(1200);
+    expect(listed.truncated).toBe(true);
+
+    // Unsupported legacy Office extensions (.doc, .xls, .ppt, .odt) are not linked (Finding 11)
+    const p = document.createElement("p") as unknown as FakeElement;
+    p.append(document.createTextNode("See old.doc, sheet.xls, deck.ppt, notes.odt, and report.docx") as unknown as FakeText);
+    linkChatFiles(p as unknown as HTMLElement, () => {});
+    const linked = p.all()
+      .filter((n: any) => typeof n.className === "string" && n.className.includes("chat-file-link"))
+      .map((a: any) => a.getAttribute("data-file-path"));
+    expect(linked).toEqual(["report.docx"]);
   });
 
   test("media viewer uses seeking media URL without MediaSource and does not cache big videos in byteCache", async () => {

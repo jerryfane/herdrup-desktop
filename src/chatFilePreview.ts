@@ -157,6 +157,18 @@ function decodeBase64Bytes(dataBase64: string): Uint8Array<ArrayBuffer> {
  return bytes;
 }
 
+export function decodeTextBytes(bytes: Uint8Array): string {
+ if (bytes.length >= 2) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+   return new TextDecoder("utf-16le").decode(bytes);
+  }
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+   return new TextDecoder("utf-16be").decode(bytes);
+  }
+ }
+ return new TextDecoder("utf-8").decode(bytes);
+}
+
 export interface PreviewShowHooks {
  onMetaChange?: (detail: string) => void;
  /** Why a clicked link did not open; empty when a link is clicked again. */
@@ -248,7 +260,7 @@ export class ChatFilePreview {
    return formatBytes(file.size);
   }
   const bytes = decodeBase64Bytes(file.dataBase64);
-  const text = new TextDecoder().decode(bytes);
+  const text = decodeTextBytes(bytes);
   const source = () => sourceView(text, path.split(".").pop()!.toLowerCase());
   if (kind === "html") {
    const stage = document.createElement("div");
