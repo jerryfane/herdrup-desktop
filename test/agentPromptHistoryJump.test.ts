@@ -17,6 +17,11 @@ mock.module("../src/chatMarkdown", () => ({
   body.textContent = text;
   return body;
  },
+ inlineMarkdown: (text: string) => {
+  const span = document.createElement("span");
+  span.textContent = text;
+  return span;
+ },
 }));
 
 const doc = new FakeDocument();
