@@ -55,7 +55,7 @@ func TestOpeningTwoLinksAtOnceDoesNotFreeze(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("the second link waits for the first for ever")
+		panic("the second link waits for the first for ever") // t.Fatal's cleanup would wait too
 	}
 	if !inherited() {
 		t.Error("the switch was not restored for this app's own WebKit")
