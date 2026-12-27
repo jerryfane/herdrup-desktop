@@ -2599,7 +2599,7 @@ func (h *windowHandler) WillNavigate(nav platform.Navigation) bool {
 		})
 		return false
 	}
-	if nav.IsMainFrame && nav.Unasked {
+	if nav.IsMainFrame && nav.Unasked && (h.w.origin == "" || pageOrigin(nav.URL) == h.w.origin) {
 		return true
 	}
 	if !nav.IsMainFrame && h.w.onWillFrameNavigate.len() == 0 {

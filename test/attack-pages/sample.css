@@ -1,0 +1,36 @@
+body {
+  margin: 0;
+  padding: 20px;
+  font-family: system-ui, sans-serif;
+  background: #13162a;
+  color: #eef0f7;
+}
+.card {
+  max-width: 320px;
+  padding: 16px;
+  border-radius: 12px;
+  background: #1d2038;
+  border: 1px solid #2e3358;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.value {
+  font-size: 32px;
+  font-weight: 700;
+  margin: 12px 0;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+}
+button {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #2e3358;
+  background: #262a45;
+  color: #eef0f7;
+  cursor: pointer;
+}

@@ -64,6 +64,7 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  stateChanged: event("stateChanged"),
  machineStatusChanged: event("machineStatusChanged"),
  paneToolRequested: event("paneToolRequested"),
+ agentFilesChanged: event("agentFilesChanged"),
  agentActionRequested: event("agentActionRequested"),
  paneActionChosen: event("paneActionChosen"),
  gramChanged: event("gramChanged"),

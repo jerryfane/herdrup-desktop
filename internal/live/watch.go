@@ -63,7 +63,9 @@ type Update struct {
 	// PaneShowTool is capabilities.pane_show_tool from the same ping.
 	PaneShowTool bool
 	// SiteProxy is capabilities.site_proxy from the same ping (herdr#1056).
-	SiteProxy    bool
+	SiteProxy bool
+	// AgentFiles is capabilities.agent_files from the same ping.
+	AgentFiles bool
 	Live         bool // true when events_v2 drives updates, false when polling
 	Listed       time.Time
 	// Lifecycle alerts come from actual stream events, never a pane merely
@@ -72,6 +74,8 @@ type Update struct {
 	FinishedPaneID string
 	// ToolRequested is non-nil when an agent requested opening a Chat tool.
 	ToolRequested *PaneToolRequested
+	// AgentFilesChanged is non-nil when an agent's file list changed.
+	AgentFilesChanged *AgentFilesChanged
 }
 
 // Watch lists agents and keeps them current, calling update after every
@@ -96,6 +100,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	gramReply := c.CachedGramReply()
 	agentBgWork := c.CachedAgentBackgroundWork()
 	paneShowTool := c.CachedPaneShowTool()
+	agentFiles := c.CachedAgentFiles()
 	paneHibernation := c.CachedPaneHibernation()
 	siteProxy := c.CachedSiteProxy()
 	live := herdrapi.CapabilityEventsV2.Supported(pong.Capabilities)
@@ -137,6 +142,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			GramReply:        gramReply,
 			PaneShowTool:     paneShowTool,
 			SiteProxy:        siteProxy,
+			AgentFiles:       agentFiles,
 			Live:             live,
 			Listed:           at,
 		}
@@ -202,7 +208,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	stream := make(chan streamMsg)
 	streamErr := make(chan error, 1)
 	if live {
-		go func() { streamErr <- follow(ctx, c, t, agentBgWork, paneShowTool, paneHibernation, stream) }()
+		go func() { streamErr <- follow(ctx, c, t, agentBgWork, paneShowTool, paneHibernation, agentFiles, stream) }()
 	}
 	interval := t.Poll
 	if live {
@@ -229,6 +235,14 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 				if paneShowTool {
 					u := snapshot(m.at)
 					u.ToolRequested = m.toolRequested
+					update(u)
+				}
+				continue
+			}
+			if m.agentFilesChanged != nil {
+				if agentFiles {
+					u := snapshot(m.at)
+					u.AgentFilesChanged = m.agentFilesChanged
 					update(u)
 				}
 				continue
@@ -304,11 +318,12 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 // streamMsg is one thing the stream says: a change, or that the agents
 // must be re-listed.
 type streamMsg struct {
-	change        *Change
-	reload        bool
-	at            time.Time
-	exitedPaneID  string
-	toolRequested *PaneToolRequested
+	change            *Change
+	reload            bool
+	at                time.Time
+	exitedPaneID      string
+	toolRequested     *PaneToolRequested
+	agentFilesChanged *AgentFilesChanged
 }
 
 // follow keeps an events.subscribe open (engine.Subscribe) and passes on
@@ -316,7 +331,7 @@ type streamMsg struct {
 // event, a lag notice and a reopened stream, since events may have been
 // missed while it was down. The watcher lists itself, so Subscribe's own
 // re-lists are off.
-func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneShowTool, paneHibernation bool, out chan<- streamMsg) error {
+func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneShowTool, paneHibernation, agentFiles bool, out chan<- streamMsg) error {
 	send := func(m streamMsg) {
 		m.at = time.Now()
 		select {
@@ -325,8 +340,8 @@ func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneSh
 		}
 	}
 	opts := engine.SubscribeOptions{Silence: t.Silence, Backoff: t.Reconnect, NoList: true}
-	if agentBgWork || paneShowTool || paneHibernation {
-		opts.Subscriptions = engine.BoardSubscriptionsFor(agentBgWork, paneShowTool, paneHibernation)
+	if agentBgWork || paneShowTool || paneHibernation || agentFiles {
+		opts.Subscriptions = engine.BoardSubscriptionsFor(agentBgWork, paneShowTool, paneHibernation, agentFiles)
 	}
 	first := true
 	return c.Subscribe(ctx, opts, func(e engine.Event) {
@@ -347,6 +362,12 @@ func follow(ctx context.Context, c *engine.Client, t Timing, agentBgWork, paneSh
 			if paneShowTool {
 				if req := DecodeToolRequested(*e.Line); req != nil {
 					send(streamMsg{toolRequested: req})
+					return
+				}
+			}
+			if agentFiles {
+				if ch := DecodeAgentFilesChanged(*e.Line); ch != nil {
+					send(streamMsg{agentFilesChanged: ch})
 					return
 				}
 			}

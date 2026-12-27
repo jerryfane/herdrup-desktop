@@ -1,4 +1,5 @@
 import { parseAttachmentPrompt } from "./chatAttachments";
+import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { isMine } from "./chatJumpMine";
 import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
@@ -223,4 +224,265 @@ export class PreviewHistory {
   }
   return [];
  }
+}
+
+export type RememberedTab =
+ | { kind: "file"; file: ChatFile }
+ | { kind: "preview"; path: string }
+ | { kind: "tool"; tool: Exclude<ChatToolName, "preview"> };
+
+const EXT_TO_KIND: Readonly<Record<string, ChatFileKind>> = {
+ // image
+ png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image",
+ svg: "image", bmp: "image", ico: "image", heic: "image", avif: "image", tif: "image", tiff: "image",
+ // pdf
+ pdf: "pdf",
+ // sheet
+ csv: "sheet", tsv: "sheet", xlsx: "sheet", xls: "sheet", ods: "sheet", numbers: "sheet",
+ // document
+ doc: "document", docx: "document", odt: "document", rtf: "document", pages: "document",
+ // slides
+ ppt: "slides", pptx: "slides", odp: "slides", key: "slides",
+ // audio
+ mp3: "audio", wav: "audio", ogg: "audio", m4a: "audio", aac: "audio", flac: "audio", opus: "audio",
+ // video
+ mp4: "video", mov: "video", mkv: "video", avi: "video", m4v: "video", webm: "video",
+ // page
+ html: "page", htm: "page",
+ // text / code
+ md: "text", mdx: "text", markdown: "text", txt: "text", rst: "text", adoc: "text", tex: "text",
+ json: "text", jsonc: "text", jsonl: "text", yaml: "text", yml: "text", toml: "text", ini: "text", xml: "text",
+ ts: "text", tsx: "text", js: "text", jsx: "text", mjs: "text", cjs: "text",
+ css: "text", scss: "text", py: "text", rs: "text", go: "text", rb: "text",
+ java: "text", kt: "text", swift: "text", c: "text", h: "text", cpp: "text", hpp: "text",
+ sh: "text", bash: "text", zsh: "text", sql: "text", diff: "text", patch: "text", log: "text",
+ // archive
+ zip: "archive", tar: "archive", gz: "archive", tgz: "archive", bz2: "archive", xz: "archive", "7z": "archive", rar: "archive",
+};
+
+const EXT_TO_MIME: Readonly<Record<string, string>> = {
+ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
+ pdf: "application/pdf",
+ csv: "text/csv", tsv: "text/tab-separated-values",
+ xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+ xls: "application/vnd.ms-excel", ods: "application/vnd.oasis.opendocument.spreadsheet",
+ doc: "application/msword",
+ docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+ odt: "application/vnd.oasis.opendocument.text", rtf: "application/rtf",
+ ppt: "application/vnd.ms-powerpoint",
+ pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+ odp: "application/vnd.oasis.opendocument.presentation",
+ mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", opus: "audio/opus",
+ mp4: "video/mp4", mov: "video/quicktime", mkv: "video/x-matroska", webm: "video/webm", m4v: "video/x-m4v",
+ html: "text/html", htm: "text/html",
+ md: "text/markdown", markdown: "text/markdown", txt: "text/plain", json: "application/json",
+ yaml: "application/yaml", yml: "application/yaml", toml: "application/toml", xml: "application/xml",
+ zip: "application/zip", tar: "application/x-tar", gz: "application/gzip", tgz: "application/gzip",
+};
+
+const KIND_LABELS: Readonly<Record<ChatFileKind, string>> = {
+ image: "Image",
+ pdf: "PDF",
+ sheet: "Table",
+ document: "Document",
+ slides: "Slides",
+ audio: "Audio",
+ video: "Video",
+ page: "Web page",
+ text: "Text",
+ archive: "Archive",
+ other: "File",
+};
+
+function pathExtension(path: string): string {
+ const base = path.slice(path.lastIndexOf("/") + 1);
+ const dot = base.lastIndexOf(".");
+ if (dot <= 0 || dot === base.length - 1) return "";
+ return base.slice(dot + 1).toLowerCase();
+}
+
+export function classifyFileKind(path: string, mime?: string): ChatFileKind {
+ const m = (mime ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
+ if (m === "application/pdf") return "pdf";
+ if (m === "text/html") return "page";
+ if (m.startsWith("image/")) return "image";
+ if (m.startsWith("audio/")) return "audio";
+ if (m.startsWith("video/")) return "video";
+ if (m === "text/csv" || m === "text/tab-separated-values" || m.includes("spreadsheet") || m.includes("ms-excel")) return "sheet";
+ if (m.includes("wordprocessingml") || m === "application/msword" || m.includes("opendocument.text") || m === "application/rtf") return "document";
+ if (m.includes("presentation") || m.includes("powerpoint")) return "slides";
+ if (m === "application/zip" || m === "application/gzip" || m === "application/x-tar" || m === "application/x-7z-compressed") return "archive";
+ const ext = pathExtension(path);
+ if (ext && EXT_TO_KIND[ext]) return EXT_TO_KIND[ext]!;
+ if (m.startsWith("text/") || m === "application/json" || m === "application/xml") return "text";
+ return "other";
+}
+
+export function inferMimeFromPath(path: string): string {
+ const ext = pathExtension(path);
+ if (ext && EXT_TO_MIME[ext]) return EXT_TO_MIME[ext]!;
+ const kind = EXT_TO_KIND[ext];
+ if (kind === "text") return "text/plain";
+ return "application/octet-stream";
+}
+
+export function fileKindLabel(kind: ChatFileKind): string {
+ return KIND_LABELS[kind];
+}
+
+const WEEKDAY_FMT = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const SHORT_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+export function formatFileDateLabel(ms: number, now = new Date()): string {
+ if (!ms) return "";
+ const d = new Date(ms);
+ const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+ const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+ const diffDays = Math.round((startOfToday - startOfDay) / 86_400_000);
+ if (diffDays === 0) return "today";
+ if (diffDays === 1) return "yesterday";
+ if (diffDays > 1 && diffDays < 7) return WEEKDAY_FMT.format(d);
+ return SHORT_DATE_FMT.format(d);
+}
+
+export function formatChatFileSubtitle(file: Pick<ChatFile, "kind" | "namedAt">, now = new Date()): string {
+ const parts = [fileKindLabel(file.kind)];
+ const date = formatFileDateLabel(file.namedAt, now);
+ if (date) parts.push(date);
+ return parts.join(", ");
+}
+
+const REPLY_SECRET_EXT = new Set(["pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "secret", "secrets"]);
+const REPLY_WEB_TLDS = new Set(["com", "org", "net", "io", "dev", "app", "ai", "co", "edu", "gov", "uk", "de", "fr", "me", "gg", "tv"]);
+const REPLY_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const REPLY_LINE_SUFFIX_RE = /(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?::\d+)?(?:-\d+(?::\d+)?)?)$/i;
+
+function normalizeMentionPath(raw: string): string | null {
+ let s = raw.trim();
+ if (s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1).trim();
+ if (!s || s.length > 4096) return null;
+ if (s.toLowerCase().startsWith("file://")) {
+  const rest = s.slice(7);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return null;
+  const auth = rest.slice(0, slash).toLowerCase();
+  if (auth !== "" && auth !== "localhost") return null;
+  try { s = decodeURIComponent(rest.slice(slash)); } catch { return null; }
+ } else if (REPLY_SCHEME_RE.test(s.replace(REPLY_LINE_SUFFIX_RE, ""))) {
+  return null;
+ }
+ const hashIdx = s.indexOf("#");
+ if (hashIdx >= 0) s = s.slice(0, hashIdx);
+ const qIdx = s.indexOf("?");
+ if (qIdx >= 0) s = s.slice(0, qIdx);
+ s = s.replace(REPLY_LINE_SUFFIX_RE, "");
+ if (!s || s.endsWith("/") || s.includes("\\") || s.startsWith("//") || s.includes("@")) return null;
+ if (/(?:^|\/)\$(?:[a-zA-Z_]|\{)/.test(s)) return null;
+
+ let prefix = "";
+ let body = s;
+ if (s.startsWith("/")) { prefix = "/"; body = s.slice(1); }
+ else if (s.startsWith("~/")) { prefix = "~/"; body = s.slice(2); }
+ else { while (body.startsWith("./")) body = body.slice(2); }
+ if (!body) return null;
+
+ const segments = body.split("/").filter(Boolean);
+ if (segments.length === 0) return null;
+ for (const seg of segments) {
+  if (seg === "." || seg === ".." || seg.startsWith(".")) return null;
+  if (/[<>"|?*`\s]/.test(seg)) return null;
+ }
+ if (prefix === "" && segments.length > 1) {
+  const first = segments[0]!.toLowerCase();
+  const dot = first.lastIndexOf(".");
+  if (first.startsWith("www.") || (dot > 0 && REPLY_WEB_TLDS.has(first.slice(dot + 1)))) return null;
+ }
+ const base = segments[segments.length - 1]!;
+ const dot = base.lastIndexOf(".");
+ if (dot <= 0 || dot === base.length - 1) return null;
+ const ext = base.slice(dot + 1).toLowerCase();
+ if (REPLY_SECRET_EXT.has(ext) || !EXT_TO_KIND[ext]) return null;
+ return prefix + segments.join("/");
+}
+
+function stripFencedCodeBlocks(text: string): string {
+ return text.replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2[ \t]*(?=\n|$)|$)/g, "\n");
+}
+
+function defaultTitleForPath(path: string): string {
+ const base = path.slice(path.lastIndexOf("/") + 1);
+ const dot = base.lastIndexOf(".");
+ if (dot > 0) return base.slice(0, dot).replace(/[-_]+/g, " ").trim() || base;
+ return base;
+}
+
+const MD_LINK_OR_IMG_RE = /(!?)\[([^\]]*)\]\(([^)\n]+)\)/g;
+const INLINE_PATH_RE = /(?:^|[\s(`"'\u201c\u2018([{,;])((?:\/|~\/|\.\/)?(?:[A-Za-z0-9_][\w.-]*\/)*[A-Za-z0-9_][\w.-]*\.[A-Za-z0-9]{1,8}(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)?)/g;
+
+/** Fallback for when the server does not advertise `agent_files`: extract files the
+ *  agent named in its replies (links, images, inline paths) plus any `pane.show_tool` paths.
+ *  Never scans thinking, tool output, or user messages. Newest mention wins, newest first. */
+export function extractChatFilesFromEntries(
+ entries: readonly Entry[],
+ scope: { paneId: string; hostId: string },
+ extraToolPaths?: readonly { path: string; namedAt: number; title?: string }[],
+): ChatFile[] {
+ const byPath = new Map<string, { file: ChatFile; order: number }>();
+ let order = 0;
+
+ const record = (rawPath: string, namedAt: number, explicitTitle?: string) => {
+  const path = normalizeMentionPath(rawPath);
+  if (!path) return;
+  const kind = classifyFileKind(path);
+  const mime = inferMimeFromPath(path);
+  const cleanTitle = explicitTitle?.trim();
+  const useExplicit = !!cleanTitle && cleanTitle !== path && !cleanTitle.includes("/");
+  const prev = byPath.get(path);
+  const ts = namedAt || prev?.file.namedAt || 0;
+  const title = useExplicit ? cleanTitle! : (prev?.file.title ?? defaultTitleForPath(path));
+  byPath.set(path, {
+   order: ++order,
+   file: {
+    id: `chatfile:${scope.paneId}:${path}`,
+    title,
+    path,
+    kind,
+    mime,
+    namedAt: Math.max(ts, prev?.file.namedAt ?? 0),
+    exists: true,
+    paneId: scope.paneId,
+    hostId: scope.hostId,
+   },
+  });
+ };
+
+ for (const entry of entries) {
+  if (entry.kind !== "reply" || !entry.text) continue;
+  const text = stripFencedCodeBlocks(entry.text);
+  const ts = entry.ts_ms || 0;
+
+  MD_LINK_OR_IMG_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = MD_LINK_OR_IMG_RE.exec(text)) !== null) {
+   const label = m[2] ?? "";
+   const rawTarget = (m[3] ?? "").trim().replace(/\s+"[^"]*"$/, "");
+   record(rawTarget, ts, label);
+  }
+
+  INLINE_PATH_RE.lastIndex = 0;
+  while ((m = INLINE_PATH_RE.exec(text)) !== null) {
+   const raw = m[1] ?? "";
+   record(raw, ts);
+  }
+ }
+
+ if (extraToolPaths) {
+  for (const item of extraToolPaths) {
+   record(item.path, item.namedAt, item.title);
+  }
+ }
+
+ return [...byPath.values()]
+  .sort((a, b) => (b.file.namedAt - a.file.namedAt) || (b.order - a.order))
+  .map(v => v.file);
 }

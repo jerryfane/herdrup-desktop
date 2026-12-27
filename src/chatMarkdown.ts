@@ -111,6 +111,33 @@ let diagramID = 0;
 export function linkTarget(link: Element): string {
  return link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? link.getAttribute("xlink:href") ?? "";
 }
+
+function isLocalFileHref(href: string): boolean {
+ const s = href.trim();
+ if (!s || s.startsWith("#") || s.startsWith("//")) return false;
+ if (/^file:\/\//i.test(s)) return true;
+ if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return false;
+ return true;
+}
+
+function normalizeLocalHref(href: string): string | null {
+ let s = href.trim();
+ if (/^file:\/\//i.test(s)) {
+  const rest = s.slice(7);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return null;
+  const auth = rest.slice(0, slash).toLowerCase();
+  if (auth !== "" && auth !== "localhost") return null;
+  s = rest.slice(slash);
+ }
+ const hash = s.indexOf("#");
+ if (hash >= 0) s = s.slice(0, hash);
+ const query = s.indexOf("?");
+ if (query >= 0) s = s.slice(0, query);
+ try { s = decodeURIComponent(s); } catch { return null; }
+ if (!s || s.endsWith("/") || s.split("/").includes("..")) return null;
+ return s;
+}
 function mermaid(): Promise<Mermaid> {
  if (!loading) {
   const { promise, resolve, reject } = Promise.withResolvers<Mermaid>();
@@ -130,7 +157,7 @@ function mermaid(): Promise<Mermaid> {
  }
  return loading;
 }
-export function markdown(text: string, options?: { replyImageLoader?: ReplyImageLoader }): HTMLElement {
+export function markdown(text: string, options?: { replyImageLoader?: ReplyImageLoader; onOpenFile?: (path: string) => void }): HTMLElement {
  const body = document.createElement("div"); body.className = "chat-markdown";
  const { result: rawHtml, key: chartKey, charts } = withChartCollector(() => marked.parse(text, { async: false }) as string);
  body.innerHTML = DOMPurify.sanitize(rawHtml, MESSAGE_SANITIZE_CONFIG);
@@ -138,7 +165,20 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
   const link = (e.target as HTMLElement).closest("a");
   if (!link) return;
   e.preventDefault();
-  void Desk.openExternalURL(linkTarget(link)).catch(() => {});
+  const target = linkTarget(link);
+  if (!target) return;
+  // Local file links (e.g. [Report](report.pdf), [Spec](/tmp/spec.pdf), file:///...) open
+  // in the side panel instead of being silently dropped by openExternalURL's scheme allow-list.
+  const localPath = link.getAttribute("data-file-path") || (isLocalFileHref(target) ? normalizeLocalHref(target) : null);
+  if (localPath) {
+   if (options?.onOpenFile) {
+    options.onOpenFile(localPath);
+   } else {
+    link.dispatchEvent(new CustomEvent("herdrup:open-chat-file", { bubbles: true, detail: { path: localPath } }));
+   }
+   return;
+  }
+  void Desk.openExternalURL(target).catch(() => {});
  });
  // A fenced block is GramCodeBlock (ChatMarkdownView.swift 51); a diagram replaces
  // its block once drawn, else its source stays as one (ChatMermaidView.swift 190).

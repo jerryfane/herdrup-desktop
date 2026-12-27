@@ -1,0 +1,289 @@
+import { Desk } from "./mygo";
+import type { ChatFile, ChatFileKind } from "./chatFiles";
+
+export const RANGE_CHUNK_BYTES = 512 * 1024; // 512 KiB per range call (<= 1 MiB server cap)
+
+export const FILE_SIZE_LIMITS: Record<ChatFileKind, number> = {
+  image: 10 * 1024 * 1024,
+  pdf: 50 * 1024 * 1024,
+  sheet: 25 * 1024 * 1024,
+  document: 25 * 1024 * 1024,
+  slides: 25 * 1024 * 1024,
+  audio: 100 * 1024 * 1024,
+  video: 100 * 1024 * 1024,
+  page: 2 * 1024 * 1024,
+  text: 2 * 1024 * 1024,
+  archive: 100 * 1024 * 1024,
+  other: 100 * 1024 * 1024,
+};
+
+export interface FileStatResult {
+  size: number;
+  mime: string;
+  version: string;
+}
+
+export interface FileRangeResult {
+  bytes: Uint8Array;
+  size: number;
+  eof: boolean;
+  version: string;
+}
+
+export interface FileFullResult {
+  bytes: Uint8Array;
+  mime: string;
+  size: number;
+  mediaUrl?: string;
+}
+
+export interface ChatFileByteSource {
+  stat(file: ChatFile, signal?: AbortSignal): Promise<FileStatResult>;
+  readRange(file: ChatFile, offset: number, length: number, version?: string, signal?: AbortSignal): Promise<FileRangeResult>;
+  readAll?(file: ChatFile, maxBytes: number, signal?: AbortSignal): Promise<FileFullResult>;
+}
+
+let activeViewToken = "";
+let customSource: ChatFileByteSource | null = null;
+
+/** Bind the active agent view token so the default Desk byte source can read files. */
+export function setActiveChatFileToken(token: string): void {
+  activeViewToken = token;
+}
+
+export function getActiveChatFileToken(): string {
+  return activeViewToken;
+}
+
+/** Override the byte source (used by tests, standalone viewers, or custom hosts). */
+export function setChatFileSource(source: ChatFileByteSource | null): void {
+  customSource = source;
+  byteCache.clear();
+  cachedBytesTotal = 0;
+}
+
+export function getChatFileSource(): ChatFileByteSource {
+  return customSource ?? deskByteSource;
+}
+
+export function decodeBase64(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const deskByteSource: ChatFileByteSource = {
+  async stat(file, signal) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const token = activeViewToken || file.paneId;
+    if (typeof Desk.chatFileStat === "function") {
+      try {
+        const res = await Desk.chatFileStat(token, file.path);
+        return { size: res.size, mime: res.mime || file.mime, version: res.version || "" };
+      } catch {
+        // Fall through to Desk.chatFile if chatFileStat is unavailable on an older host.
+      }
+    }
+    const res = await Desk.chatFile(token, file.path);
+    return { size: res.size, mime: res.mime || file.mime, version: "" };
+  },
+  async readRange(file, offset, length, version, signal) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const token = activeViewToken || file.paneId;
+    if (typeof Desk.chatFileRange === "function") {
+      const res = await Desk.chatFileRange(token, file.path, offset, length, version ?? "");
+      return {
+        bytes: decodeBase64(res.dataBase64),
+        size: res.size,
+        eof: res.eof,
+        version: res.version || version || "",
+      };
+    }
+    const full = await Desk.chatFile(token, file.path);
+    const all = decodeBase64(full.dataBase64);
+    if (offset >= all.length) {
+      return { bytes: new Uint8Array(0), size: all.length, eof: true, version: "" };
+    }
+    const end = Math.min(all.length, offset + length);
+    return {
+      bytes: all.subarray(offset, end),
+      size: all.length,
+      eof: end >= all.length,
+      version: "",
+    };
+  },
+  async readAll(file, maxBytes, signal) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const token = activeViewToken || file.paneId;
+    // Prefer range reads when available so large files don't hit single-call caps.
+    if (typeof Desk.chatFileRange === "function" && typeof Desk.chatFileStat === "function") {
+      return readFullViaRanges(deskByteSource, file, maxBytes, signal);
+    }
+    const res = await Desk.chatFile(token, file.path);
+    const bytes = decodeBase64(res.dataBase64);
+    if (bytes.length > maxBytes) {
+      throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+    }
+    return { bytes, mime: res.mime || file.mime, size: res.size, mediaUrl: res.mediaUrl };
+  },
+};
+
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const byteCache = new Map<string, FileFullResult>();
+let cachedBytesTotal = 0;
+
+function cacheKey(file: ChatFile): string {
+  return `${file.hostId}\0${file.paneId}\0${file.path}`;
+}
+
+function putCache(file: ChatFile, result: FileFullResult): void {
+  if (result.bytes.length === 0 || result.bytes.length > MAX_CACHE_BYTES / 2) return;
+  const key = cacheKey(file);
+  const existing = byteCache.get(key);
+  if (existing) {
+    cachedBytesTotal -= existing.bytes.length;
+    byteCache.delete(key);
+  }
+  while (cachedBytesTotal + result.bytes.length > MAX_CACHE_BYTES && byteCache.size > 0) {
+    const oldest = byteCache.keys().next().value;
+    if (oldest === undefined) break;
+    const item = byteCache.get(oldest)!;
+    cachedBytesTotal -= item.bytes.length;
+    byteCache.delete(oldest);
+  }
+  byteCache.set(key, result);
+  cachedBytesTotal += result.bytes.length;
+}
+
+export function getCachedFileBytes(file: ChatFile): FileFullResult | null {
+  return byteCache.get(cacheKey(file)) ?? null;
+}
+
+export async function readFullViaRanges(
+  source: ChatFileByteSource,
+  file: ChatFile,
+  maxBytes: number,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<FileFullResult> {
+  const attempt = async (retry: boolean): Promise<FileFullResult> => {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const st = await source.stat(file, signal);
+    if (st.size > maxBytes) {
+      throw new Error(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+    }
+    const parts: Uint8Array[] = [];
+    let offset = 0;
+    let version = st.version;
+    let total = st.size;
+    while (true) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      let chunk: FileRangeResult;
+      try {
+        chunk = await source.readRange(file, offset, RANGE_CHUNK_BYTES, version, signal);
+      } catch (err) {
+        if (!retry && err instanceof Error && err.message === "file_changed") {
+          return attempt(true);
+        }
+        throw err;
+      }
+      if (chunk.version) version = chunk.version;
+      if (chunk.size > maxBytes) {
+        throw new Error(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      }
+      total = chunk.size || total;
+      if (chunk.bytes.length > 0) {
+        parts.push(chunk.bytes);
+        offset += chunk.bytes.length;
+        onProgress?.(offset, total);
+      }
+      if (offset > maxBytes) {
+        throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      }
+      if (chunk.eof || chunk.bytes.length === 0) break;
+    }
+    const merged = new Uint8Array(offset);
+    let pos = 0;
+    for (const p of parts) {
+      merged.set(p, pos);
+      pos += p.length;
+    }
+    return { bytes: merged, mime: st.mime || file.mime, size: merged.length };
+  };
+  return attempt(false);
+}
+
+/** Read the full bytes of a file up to its kind's limit, using the cache when available. */
+export async function loadFileBytes(
+  file: ChatFile,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<FileFullResult> {
+  const cached = getCachedFileBytes(file);
+  if (cached) return cached;
+  const limit = FILE_SIZE_LIMITS[file.kind] ?? FILE_SIZE_LIMITS.other;
+  const source = getChatFileSource();
+  const result = source.readAll
+    ? await source.readAll(file, limit, signal)
+    : await readFullViaRanges(source, file, limit, signal, onProgress);
+  putCache(file, result);
+  return result;
+}
+
+export function formatFileSize(bytes?: number): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 10 * 1024 ? 0 : 1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function safeDownloadName(name: string): string {
+  const base = name.slice(name.lastIndexOf("/") + 1).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, "_").trim();
+  return base || "file";
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safeDownloadName(filename);
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Save any ChatFile to disk (uses already-loaded bytes or fetches via range reads). */
+export async function saveChatFile(file: ChatFile, bytes?: Uint8Array): Promise<void> {
+  const data = bytes ?? (await loadFileBytes(file)).bytes;
+  const copy = new Uint8Array(data.length);
+  copy.set(data);
+  const blob = new Blob([copy], { type: file.mime || "application/octet-stream" });
+  triggerBlobDownload(blob, file.title || file.path);
+}
+
+/** Share any ChatFile via Web Share API when supported, falling back to Save. */
+export async function shareChatFile(file: ChatFile, bytes?: Uint8Array): Promise<void> {
+  const data = bytes ?? (await loadFileBytes(file)).bytes;
+  const copy = new Uint8Array(data.length);
+  copy.set(data);
+  const filename = safeDownloadName(file.title || file.path);
+  const mime = file.mime || "application/octet-stream";
+  if (typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
+    const shareFile = new File([copy], filename, { type: mime });
+    try {
+      if (!navigator.canShare || navigator.canShare({ files: [shareFile] })) {
+        await navigator.share({ files: [shareFile], title: file.title || filename });
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+    }
+  }
+  triggerBlobDownload(new Blob([copy], { type: mime }), filename);
+}

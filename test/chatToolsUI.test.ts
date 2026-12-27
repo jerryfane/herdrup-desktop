@@ -74,7 +74,7 @@ afterEach(() => {
  events.chatFileProgress.on = origProgressOn;
 });
 
-test("ChatTools hides browser bar for non-HTML files and shows open-document tabs + contextual footer", async () => {
+test("ChatTools uses a single top tab row with floating controls and no second row or bottom size bar", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const root = document.createElement("div");
  (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
@@ -98,33 +98,168 @@ test("ChatTools hides browser bar for non-HTML files and shows open-document tab
  await tools.read("/work/app.ts");
  const previewPane = findAll(tools.element, "section[aria-label=\"Preview\"]")[0]!;
  expect(previewPane.querySelector(".tool-strip")).toBeNull();
- expect(findAll(previewPane, ".tool-doctab").length).toBe(1);
- const footerName = () => findAll(previewPane, ".tool-footer")[0]?.querySelector(".tool-name")?.textContent ?? "";
- expect(footerName()).toContain("TS");
- expect(footerName()).toContain("2 lines");
+ expect(previewPane.querySelector(".tool-doctab")).toBeNull();
+ expect(previewPane.querySelector(".tool-footer")).toBeNull();
 
- // Non-HTML previews keep a reload control in the footer.
- const footerEl = findAll(previewPane, ".tool-footer")[0]!;
- const reloadBtn = findAll(footerEl, "button[aria-label=\"Reload from machine\"]")[0];
+ const headerTabs = () => findAll(tools.element, ".panel-tab-btn");
+ expect(headerTabs().length).toBe(1);
+ expect(headerTabs()[0]?.querySelector(".panel-tab-label")?.textContent).toBe("app.ts");
+ expect(headerTabs()[0]?.getAttribute("aria-selected")).toBe("true");
+
+ // Reload lives in the floating controls capsule at the bottom.
+ const floatBar = findAll(tools.element, ".panel-float-controls")[0]!;
+ expect(floatBar.hidden).toBe(false);
+ const reloadBtn = findAll(floatBar, "button[aria-label=\"Reload from machine\"]")[0];
  expect(reloadBtn).toBeDefined();
  reloadBtn!.click();
  await Bun.sleep(1);
  expect(readPaths).toEqual(["/work/app.ts", "/work/app.ts"]);
 
  await tools.read("/work/pic.png");
- expect(previewPane.querySelector(".tool-strip")).toBeNull();
- const tabs = findAll(previewPane, ".tool-doctab");
+ const tabs = headerTabs();
  expect(tabs.length).toBe(2);
- expect(tabs[0]?.textContent).toBe("pic.png");
- expect(tabs[0]?.getAttribute("role")).toBe("tab");
- expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
- expect(tabs[1]?.textContent).toBe("app.ts");
- expect(tabs[1]?.getAttribute("role")).toBe("tab");
- expect(tabs[1]?.getAttribute("aria-selected")).toBe("false");
+ expect(tabs[0]?.querySelector(".panel-tab-label")?.textContent).toBe("app.ts");
+ expect(tabs[0]?.getAttribute("aria-selected")).toBe("false");
+ expect(tabs[1]?.querySelector(".panel-tab-label")?.textContent).toBe("pic.png");
+ expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
 
- // Clicking the second open-document tab switches back to app.ts
- tabs[1]!.click();
- expect(footerName()).toContain("TS");
+ // Clicking the first tab switches back to app.ts.
+ tabs[0]!.click();
+ expect(tools.currentPreviewPath).toBe("/work/app.ts");
+ expect(headerTabs()[0]?.getAttribute("aria-selected")).toBe("true");
+
+ tools.dispose();
+});
+
+test("ChatTools start page fills from loaded reply messages, opens ChatFile via seam, and updates floating controls", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ let page = 1;
+ let notifyControls: (() => void) | null = null;
+ let sharedPath = "";
+ let disposed = false;
+
+ const tools = new ChatTools({
+  changed() {},
+  share: info => { sharedPath = info.path; },
+  openViewer: file => {
+   const el = document.createElement("div");
+   el.textContent = `Viewer for ${file.title}`;
+   return {
+    element: el,
+    controls: () => [
+     { id: "prev", label: "Previous page", icon: "back", disabled: page <= 1, run: () => { page--; notifyControls?.(); } },
+     { id: "page", label: "Page", icon: "", value: `${page} of 2`, run: () => {} },
+     { id: "next", label: "Next page", icon: "next", disabled: page >= 2, run: () => { page++; notifyControls?.(); } },
+    ],
+    onControlsChanged: cb => { notifyControls = cb; },
+    dispose: () => { disposed = true; },
+   };
+  },
+  read: async () => { throw new Error("unused"); },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ const now = Date.now();
+ tools.update([
+  { kind: "user", id: "u1", ts_ms: now - 5000, text: "Check /secret/user-upload.pdf please" },
+  { kind: "thinking", id: "th1", ts_ms: now - 4000, text: "Maybe look at /tmp/internal.csv" },
+  { kind: "step", id: "s1", ts_ms: now - 3000, tool: "read", detail: "/var/log/tool.txt" },
+  { kind: "reply", id: "r1", ts_ms: now - 1000, text: "Here is [Shop report](/shop/report.pdf) and /shop/orders.csv." },
+ ], false);
+
+ tools.toggle();
+ expect(tools.element.hidden).toBe(false);
+ expect(findAll(tools.element, ".panel-start-title")[0]?.textContent).toBe("Made in this chat");
+
+ // Only reply files appear; user, thinking, and tool output are excluded.
+ const cards = findAll(tools.element, ".panel-file-card");
+ expect(cards.map(c => c.querySelector(".panel-file-title")?.textContent)).toEqual(["orders", "Shop report"]);
+
+ // "Open something else" has Files, Your messages, Terminal (Browser hidden until step 4).
+ const otherLabels = findAll(tools.element, ".panel-other-label").map(r => r.textContent);
+ expect(otherLabels).toEqual(["Files", "Your messages", "Terminal"]);
+
+ // Clicking a card opens it in the single tab row via openViewer with floating controls and Share.
+ cards[1]!.click();
+ expect(findAll(tools.element, ".panel-tab-label").map(t => t.textContent)).toEqual(["Shop report"]);
+ expect(findAll(tools.element, ".panel-float-value")[0]?.textContent).toBe("1 of 2");
+
+ // Floating next-page control updates the readout via onControlsChanged.
+ findAll(tools.element, ".panel-float-btn[data-control-id=\"next\"]")[0]!.click();
+ expect(findAll(tools.element, ".panel-float-value")[0]?.textContent).toBe("2 of 2");
+
+ // Share and Full size buttons work in the top bar.
+ findAll(tools.element, "button[aria-label=\"Share\"]")[0]!.click();
+ expect(sharedPath).toBe("/shop/report.pdf");
+ const expandBtn = findAll(tools.element, "button[aria-label=\"Full size\"]")[0]!;
+ expandBtn.click();
+ expect(tools.isExpanded).toBe(true);
+ expect(findAll(tools.element, "button[aria-label=\"Exit full size\"]")[0]?.getAttribute("aria-pressed")).toBe("true");
+
+ // Closing the last tab disposes the viewer and returns to the Start page.
+ findAll(tools.element, ".panel-tab-close")[0]!.click();
+ expect(disposed).toBe(true);
+ expect(tools.activeTabId).toBe("start");
+ expect(findAll(tools.element, ".panel-start-title")[0]?.textContent).toBe("Made in this chat");
+
+ // Android sheet mode toggles half/full detents cleanly.
+ tools.setSheetMode(true, "half");
+ expect(tools.element.dataset.sheet).toBe("true");
+ expect(tools.element.dataset.sheetDetent).toBe("half");
+ tools.setExpanded(true);
+ expect(tools.element.dataset.sheetDetent).toBe("full");
+
+ tools.dispose();
+});
+
+test("ChatTools falls back to loaded messages without agent_files capability and refreshes on event when capable", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = doc.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ doc.body.append(root);
+ const termEl = doc.createElement("div");
+ let capable = false;
+ let serverList = [
+  { id: "s1", title: "Server report", path: "/shop/server.pdf", kind: "pdf" as const, mime: "application/pdf", namedAt: Date.now(), exists: true, paneId: "w1:p1", hostId: "m1" },
+ ];
+ const tools = new ChatTools({
+  changed: () => {},
+  read: async () => ({ name: "a.txt", mime: "text/plain", size: 1, dataBase64: "YQ==" }),
+  listFiles: async () => (capable ? serverList : null),
+  jump: () => {},
+  latest: () => {},
+  reuse: () => {},
+  earlier: async () => false,
+  terminalView: { element: termEl, setVisible: () => {}, refresh: () => {}, dispose: () => {} } as never,
+ }, { token: "t1", paneID: "w1:p1" } as never, root as unknown as HTMLElement);
+ root.append(tools.element as unknown as FakeElement);
+
+ tools.update([
+  { kind: "reply", id: "r1", ts_ms: Date.now() - 500, text: "Saved /shop/local.csv for you." },
+ ], false);
+
+ // Without agent_files capability, falls back to loaded messages and notes it is not complete.
+ tools.toggle();
+ await Promise.resolve();
+ await Promise.resolve();
+ expect(findAll(tools.element, ".panel-file-title").map(n => n.textContent)).toEqual(["local"]);
+ expect(findAll(tools.element, ".panel-files-note")[0]?.textContent).toContain("loaded messages");
+
+ // When server advertises agent_files and emits agent.files_changed, refreshAgentFiles switches to server list.
+ capable = true;
+ tools.refreshAgentFiles();
+ await Promise.resolve();
+ await Promise.resolve();
+ expect(findAll(tools.element, ".panel-file-title").map(n => n.textContent)).toEqual(["Server report"]);
+ expect(findAll(tools.element, ".panel-files-note").length).toBe(0);
 
  tools.dispose();
 });

