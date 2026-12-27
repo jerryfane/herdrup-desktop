@@ -3177,7 +3177,7 @@ class Detail {
     if (!this.reconnecting) void this.refreshChat(generation);
    }
   } else if (!this.terminalOpened) {
-   if (!this.reconnecting) await this.ensureTerminal(generation, { focus: this.initialFocus });
+   if (!this.reconnecting) await this.ensureTerminal(generation);
   } else if (!this.reconnecting && !this.focusInOtherTextField()) {
    this.focusTerminal();
   }

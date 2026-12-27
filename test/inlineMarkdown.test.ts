@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import DOMPurify from "dompurify";
 import { FakeDocument, FakeElement } from "./fakeDom";
-import { inlineMarked, readableMarkdown } from "../src/chatMarkdown";
+
+// Its own copy: other test files replace this module for the whole run.
+const { inlineMarked, readableMarkdown } = await import("../src/chatMarkdown?own" as string) as typeof import("../src/chatMarkdown");
 
 const line = (text: string) => inlineMarked.parseInline(text, { async: false });
 
@@ -75,4 +77,10 @@ test("readableMarkdown drops formatting tags and HTML comments while keeping Pro
  expect(text).toContain("More");
  expect(text).toContain("Body with");
  expect(text).toContain("Return Promise<string> from load().");
+});
+
+test("copied text keeps type arguments that share a name with an HTML tag (#1482)", () => {
+ const copy = (text: string) => (readableMarkdown(text) as unknown as FakeElement).text();
+ for (const text of ["Returns Promise<object> and Array<Object>.", "List<Button> or Vec<Option> or Signal<Data>"]) expect(copy(text)).toBe(text);
+ expect(copy("**Promise<object>** and H<sub>2</sub>O")).toBe("Promise<object> and H2O");
 });
