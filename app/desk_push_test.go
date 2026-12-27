@@ -862,11 +862,58 @@ func TestPlainAlertIsNotRoutedWhileAnotherMachineMaySendAlerts(t *testing.T) {
 			t.Errorf("%s: alert opened %+v though the removed machine may have sent it", name, target)
 		}
 	}
-	// Added again and then removed cleanly, it sends no more.
-	d.mobilePush.markRegistered(machineID(gone))
-	d.mobilePush.clearRegistered(machineID(gone))
+	// Added again and removed cleanly before it could register, it sends no more.
+	d.unregisterMobilePush(engine.New(&fakePushTransport{}), machineID(gone), "gone")
 	if target, ok := newDesk(dir).handleMobilePushOpened(alert); !ok || target.MachineID != machineID(alpha) {
 		t.Errorf("after a clean removal = (%+v, %v), want alpha", target, ok)
+	}
+
+	// The registrations of an old token send nothing to a new one.
+	d.mobilePush.markRegistered(machineID(gone))
+	d.mobilePush.init("http://127.0.0.1:1")
+	_ = d.onMobilePushToken(context.Background(), "new-token") // cannot enroll
+	if ids := newDesk(dir).mobilePush.registeredOwners(); len(ids) != 0 {
+		t.Errorf("a new token keeps %v as senders", ids)
+	}
+}
+
+func TestPlainAlertStillOpensAfterAMachineChangesAddress(t *testing.T) {
+	dir := t.TempDir()
+	d := newDesk(dir)
+	old := Machine{Host: "old.example", Port: 22, User: "root", KeyPath: "/tmp/k1"}
+	if err := d.store(machineStore{Machines: []Machine{old}}); err != nil {
+		t.Fatal(err)
+	}
+	d.mobilePush.markRegistered(machineID(old))
+	moved := old
+	moved.Host = "new.example"
+	if err := d.SaveMachine(moved, machineID(old)); err != nil {
+		t.Fatal(err)
+	}
+	target, ok := newDesk(dir).handleMobilePushOpened([]byte(`{"pane_id":"w1:p1"}`))
+	if !ok || target.MachineID != machineID(moved) {
+		t.Errorf("alert = (%+v, %v), want the machine at its new address", target, ok)
+	}
+}
+
+func TestFailedRemovalIsReportedWhenAnEarlierBuildMayHaveRegistered(t *testing.T) {
+	old := Machine{Host: "old.example", Port: 22, User: "root"} // password only: cannot be reached
+	dir := t.TempDir()
+	if err := newDesk(dir).store(machineStore{Machines: []Machine{old}}); err != nil {
+		t.Fatal(err)
+	}
+	d := newDesk(dir)
+	d.mobilePush.mu.Lock()
+	d.mobilePush.deviceToken = "device"
+	d.mobilePush.mu.Unlock()
+	notices := make(chan PushStillRegistered, 1)
+	d.publishPushStillRegistered = func(p PushStillRegistered) { notices <- p }
+	if err := d.RemoveMachine(machineID(old)); err != nil {
+		t.Fatal(err)
+	}
+	expectStillRegistered(t, notices, "old.example")
+	if ids := newDesk(dir).mobilePush.registeredOwners(); len(ids) != 1 {
+		t.Errorf("remembered senders = %v, want the removed machine", ids)
 	}
 }
 
@@ -877,8 +924,8 @@ func TestRemovingAMachineThatNeverSentAlertsSaysNothing(t *testing.T) {
 	d.mobilePush.deviceToken = "device"
 	d.mobilePush.mu.Unlock()
 	d.unregisterMobilePush(engine.New(&fakePushTransport{err: errors.New("unknown method")}), "root@old.example:22", "old")
-	if d.mobilePush.removedMaySend() {
-		t.Error("a machine that never registered counts as a sender")
+	if ids := d.mobilePush.registeredOwners(); len(ids) != 0 {
+		t.Errorf("machines that never registered count as senders: %v", ids)
 	}
 }
 
@@ -898,7 +945,7 @@ func TestFailedUnregisterRequestIsReportedAndForgotten(t *testing.T) {
 	if d.mobilePush.wasRegistered("guest:g1") {
 		t.Error("a share that is gone still counts as registered")
 	}
-	if d.mobilePush.removedMaySend() {
-		t.Error("a share's alerts name the share, so it does not make a machine's ambiguous")
+	if ids := d.mobilePush.registeredOwners(); len(ids) != 0 {
+		t.Errorf("a share's alerts name the share, yet %v count as machines that may send", ids)
 	}
 }

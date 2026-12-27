@@ -471,6 +471,7 @@ func (d *Desk) applyCommit(c syncCommit) error {
 	for from, to := range c.Renamed {
 		d.boards.forget(from)
 		d.boards.allow(to)
+		d.mobilePush.renameRegistered(from, to)
 	}
 	return os.Remove(d.commitPath())
 }
