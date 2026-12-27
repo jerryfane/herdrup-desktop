@@ -1066,6 +1066,13 @@ func TestGramStagedImageIsTheAttachedPictureInFull(t *testing.T) {
 	if got, err := d.GramStagedImage(path); err != nil || got != want {
 		t.Fatalf("%d bytes, %v; want the picture's %d", len(got), err, len(want))
 	}
+	// #1424: the file as it is now counts, not its size when it was attached.
+	if err := os.Truncate(path, attachmentThumbMaxFileSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.GramStagedImage(path); err == nil || !strings.Contains(err.Error(), "too large to show") {
+		t.Fatalf("a picture that grew past the limit: %d bytes, %v", len(got), err)
+	}
 	if err := d.GramCancelAttachment(path); err != nil {
 		t.Fatal(err)
 	}

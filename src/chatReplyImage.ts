@@ -305,11 +305,16 @@ export const chatReplyImageExtension: MarkedExtension = {
 
 // ---- Client cache & DOM hydration ----
 
-/** A loaded image: its metadata (the base64 payload dropped once the Blob holds the bytes) and
- *  its object URL. The URL is revoked when the entry leaves the cache, so a view that shows the
- *  image later asks the cache again (loadCached) rather than keeping the URL. */
-interface CachedImage {
+/** A loaded image: its metadata, and its bytes in a Blob instead of the base64 payload. */
+interface LoadedImage {
  image: Omit<ChatReplyImage, "dataBase64">;
+ blob: Blob;
+}
+
+/** A cache's entry for an image, with an object URL of its own. The URL is revoked when the entry
+ *  leaves the cache, so a view that shows the image later asks the cache again (loadCached)
+ *  rather than keeping the URL. */
+interface CachedImage extends LoadedImage {
  url: string;
 }
 
@@ -347,19 +352,19 @@ export function clearReplyImageCache() {
  inFlightFull.clear();
 }
 
-function base64ToBlobUrl(b64: string, mime: string): string {
- const safeMime = /^image\/(png|jpeg|gif|webp)$/.test(mime) ? mime : "image/png";
- const binary = atob(b64);
+function decoded({ dataBase64, ...image }: ChatReplyImage): LoadedImage {
+ const safeMime = /^image\/(png|jpeg|gif|webp)$/.test(image.mime) ? image.mime : "image/png";
+ const binary = atob(dataBase64);
  const bytes = new Uint8Array(binary.length);
  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
- return URL.createObjectURL(new Blob([bytes], { type: safeMime }));
+ return { image, blob: new Blob([bytes], { type: safeMime }) };
 }
 
 function loadCached(
  cache: Map<string, CachedImage>,
  inflight: Map<string, Promise<CachedImage>>,
  key: string,
- fetchFn: () => Promise<ChatReplyImage>,
+ fetchFn: () => Promise<LoadedImage>,
 ): Promise<CachedImage> {
  const hit = cache.get(key);
  if (hit) {
@@ -370,8 +375,8 @@ function loadCached(
  const existing = inflight.get(key);
  if (existing) return existing;
  const promise = fetchFn()
-  .then(({ dataBase64, ...image }) => {
-   const entry: CachedImage = { image, url: base64ToBlobUrl(dataBase64, image.mime) };
+  .then(({ image, blob }) => {
+   const entry: CachedImage = { image, blob, url: URL.createObjectURL(blob) };
    touchCache(cache, key, entry);
    return entry;
   })
@@ -435,7 +440,7 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
   figure.append(loadingRow);
   slot.replaceWith(figure);
 
-  const loadThumbnail = () => loadCached(thumbCache, inFlightThumbs, `${loader.cacheScope}\0thumb\0${path}`, () => loader.loadThumbnail(path, THUMBNAIL_MAX_PX));
+  const loadThumbnail = () => loadCached(thumbCache, inFlightThumbs, `${loader.cacheScope}\0thumb\0${path}`, () => loader.loadThumbnail(path, THUMBNAIL_MAX_PX).then(decoded));
   void loadThumbnail()
    .then(cached => {
     if (!figure.isConnected && !body.contains(figure)) return;
@@ -466,9 +471,10 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
       return { url: latest.url, name: latest.image.name || name };
      },
      loadFull: async () => {
-      // A GIF or WebP has no thumbnail: the chat already shows, and caches, the whole file.
+      // A GIF or WebP has no thumbnail: the chat already holds the whole file. The viewer's entry
+      // goes in fullCache all the same, as its filmstrip's previews can evict thumbCache's.
       const fullKey = `${loader.cacheScope}\0full\0${path}`;
-      const full = await (cached.image.full ? loadThumbnail() : loadCached(fullCache, inFlightFull, fullKey, () => loader.loadFull(path)));
+      const full = await loadCached(fullCache, inFlightFull, fullKey, cached.image.full ? loadThumbnail : () => loader.loadFull(path).then(decoded));
       return { url: full.url, name: full.image.name || name };
      },
     };

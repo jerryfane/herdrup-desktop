@@ -11,6 +11,7 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -715,6 +716,21 @@ const (
 	attachmentThumbRawFallback = 512 << 10
 )
 
+// readFileUpTo reads the file at path, or returns nil when it holds more than
+// limit bytes now: it can have grown since its size was taken.
+func readFileUpTo(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, err
+	}
+	return data, nil
+}
+
 func attachmentThumbnailDataURL(path, mime string, isImage bool, size int64) string {
 	if !isImage || path == "" || size <= 0 || size > attachmentThumbMaxFileSize {
 		return ""
@@ -731,8 +747,8 @@ func attachmentThumbnailDataURL(path, mime string, isImage bool, size int64) str
 	}
 	attachmentThumbMu.Unlock()
 
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) == 0 || len(raw) > attachmentThumbMaxFileSize {
+	raw, err := readFileUpTo(path, attachmentThumbMaxFileSize)
+	if err != nil || len(raw) == 0 {
 		return ""
 	}
 

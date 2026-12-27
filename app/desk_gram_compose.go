@@ -246,12 +246,12 @@ func stagedImage(c *gramstore.Composer, path string) (string, error) {
 	if !ok || !chip.IsImage {
 		return "", errors.New("This picture is no longer attached")
 	}
-	if chip.Size > attachmentThumbMaxFileSize {
-		return "", gramThumbnailTooLargeError(chip.Name)
-	}
-	data, err := os.ReadFile(chip.Path)
+	data, err := readFileUpTo(chip.Path, attachmentThumbMaxFileSize)
 	if err != nil {
 		return "", err
+	}
+	if data == nil {
+		return "", fmt.Errorf("%s is too large to show", chip.Name)
 	}
 	return "data:" + imageMime(chip.Mime) + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
