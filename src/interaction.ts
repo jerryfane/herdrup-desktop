@@ -67,7 +67,7 @@ import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?u
 import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
 import stopCircleIcon from "../third_party/phosphor/web/stop-circle-bold.svg?url";
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
-import { errorText } from "./errors";
+import { errorText, herdrErrorCode } from "./errors";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
@@ -930,7 +930,9 @@ class Detail {
    if (!this.ctrlArmed || !event.data || event.isComposing) return;
    const code = this.controlByte(event.data);
    if (code === null) return;
-   event.preventDefault(); this.setCtrl(false); this.queueTerminalInput(code);
+   event.preventDefault(); this.setCtrl(false);
+   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+   this.queueTerminalInput(code);
   });
   // Every change to the field is an edit, typed or the page's (a saved prompt, dictation).
   this.input.addEventListener("input", () => this.saveDraft());
@@ -1745,8 +1747,14 @@ class Detail {
   // The terminal is unmounted while paused and remounted fresh on resume (:441-445, streamGen).
   void this.reconnectTerminal();
   // The chat reads no more while paused (live: false, :133) and polls again on resume.
-  if (next) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; this.clearColdCiDeadlineTimer(); }
-  else if (this.mode === "chat") void this.refreshChat(this.generation);
+  if (next) {
+   clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0; this.clearColdCiDeadlineTimer();
+   this.clearChatRecoveryTimer();
+  } else if (this.mode === "chat") {
+   void this.refreshChat(this.generation);
+  } else if (this.chatRecoveryNeeded) {
+   this.wakeChatRecovery();
+  }
  }
  /** Nothing can be sent or attached: the share is paused, or the connection dropped. */
  private get composerBlocked() { return !!this.guestPaused || this.reconnecting; }
@@ -3081,7 +3089,7 @@ class Detail {
   modeChoices.set(JSON.stringify(this.target), this.asked);
   await this.switchMode(this.resolvedChoice());
  }
- async switchMode(choice: PageChoice) {
+ async switchMode(choice: PageChoice, opts: { preserveFocus?: boolean } = {}) {
   const { mode, sidebar } = choice;
   const generation = this.generation;
   const wasMounted = this.mounted;
@@ -3136,8 +3144,8 @@ class Detail {
     if (!this.reconnecting) void this.refreshChat(generation);
    }
   } else if (!this.terminalOpened) {
-   if (!this.reconnecting) await this.ensureTerminal(generation);
-  } else if (!this.reconnecting) {
+   if (!this.reconnecting) await this.ensureTerminal(generation, opts.preserveFocus ? { focus: false } : {});
+  } else if (!this.reconnecting && !opts.preserveFocus && !this.focusInOtherTextField()) {
    this.focusTerminal();
   }
   if (mode === "chat" && !this.topicOpen) this.consumePendingToolRequest();
@@ -3336,6 +3344,10 @@ class Detail {
   term.loadAddon(new WebLinksAddon((_event, uri) => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); }));
   term.open(canvas);
   term.textarea?.addEventListener("focus", () => { this.needsInitialTerminalFocus = false; });
+  term.textarea?.addEventListener("compositionend", event => {
+   if (generation !== this.generation || term !== this.terminal) return;
+   if (this.chatRecoveryNeeded && (event as CompositionEvent).data) this.terminalTypedSinceFallback = true;
+  });
   // Route clipboard text pastes on term.textarea synchronously through term.paste() under a
   // local provenance scope (avoids Chromium's per-listener microtask checkpoint on trusted
   // paste events and eliminates byte-guessing so IME commits stay non-paste while unbracketed
@@ -3347,6 +3359,7 @@ class Detail {
    if (!text) return;
    event.preventDefault();
    event.stopPropagation();
+   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
    this.terminalPasteActive = true;
    try { term.paste(text); } finally {
     if (generation === this.generation && term === this.terminal) this.terminalPasteActive = false;
@@ -3380,9 +3393,12 @@ class Detail {
    if (e.type === "keydown" && e.shiftKey && (e.key === "PageUp" || e.key === "Home")) armHistory();
    return true;
   });
-  term.onData(text => {
+  term.onKey(() => {
    if (generation !== this.generation || term !== this.terminal) return;
    if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+  });
+  term.onData(text => {
+   if (generation !== this.generation || term !== this.terminal) return;
    const isPaste = this.terminalPasteActive;
    this.terminalPasteActive = false;
    if (this.ctrlArmed) { const code = this.controlByte(text); this.setCtrl(false); if (code !== null) text = code; }
@@ -3864,7 +3880,7 @@ class Detail {
   void this.syncPromptHistoryControl();
   this.asked = { mode: "terminal", sidebar: false };
   this.renderStatus();
-  void this.switchMode({ mode: "terminal", sidebar: false });
+  void this.switchMode({ mode: "terminal", sidebar: false }, { preserveFocus: true });
   this.syncToolbarInset();
   this.positionModeThumb(true);
   this.chatRecoveryNeeded = true;
@@ -3903,6 +3919,7 @@ class Detail {
   this.chatRecoveryInFlight = true;
   this.chatRecoveryDirty = false;
   this.lastChatRecoveryAt = Date.now();
+  let transientError = false;
   try {
    const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", "", "", ""));
    if (this.disposed || this.reconnecting || generation !== this.generation || !this.chatRecoveryNeeded) return;
@@ -3934,18 +3951,26 @@ class Detail {
   } catch (e) {
    if (this.disposed || this.reconnecting || generation !== this.generation || !this.chatRecoveryNeeded) return;
    const message = errorText(e);
-   if (!isTranscriptUnsupportedError(message)) {
-    // Permanent refusal (e.g. guest_forbidden): stop recovery polling.
+   const code = herdrErrorCode(e);
+   const permanentRefusal = (e instanceof Error && e.name === "ErrUnsupported")
+    || code === "guest_forbidden" || code === "owner_forbidden"
+    || code === "unknown_method" || code === "method_not_found";
+   if (permanentRefusal) {
     this.chatRecoveryNeeded = false;
     this.clearChatRecoveryTimer();
+   } else if (this.view?.guest && isGuestPaused(message)) {
+    this.applyGuestAvailability("paused");
+   } else if (!isTranscriptUnsupportedError(message)) {
+    transientError = true;
    }
   } finally {
    this.chatRecoveryInFlight = false;
    if (!this.disposed && !this.reconnecting && !this.guestPaused && this.chatRecoveryNeeded && generation === this.generation && !isDocumentHidden()) {
-    if (this.chatRecoveryDirty) {
+    if (this.chatRecoveryDirty && !transientError) {
      this.chatRecoveryDirty = false;
      void this.probeChatRecovery(generation);
     } else {
+     this.chatRecoveryDirty = false;
      this.scheduleChatRecovery(generation, CHAT_RECOVERY_INTERVAL_MS);
     }
    }

@@ -37,17 +37,26 @@ let docHidden = false;
 let timers: ScheduledTimer[] = [];
 let nextTimerId = 1;
 let lastTerminalOnData: ((data: string) => void) | null = null;
+let lastTerminalOnKey: ((ev: { key: string; domEvent: KeyboardEvent }) => void) | null = null;
+let terminalFocusCalls = 0;
+const mygoListeners = new Map<string, Set<(...args: unknown[]) => void>>();
 const docListeners = new Map<string, Set<() => void>>();
 
 const realTerminalOpen = Terminal.prototype.open;
+const realTerminalFocus = Terminal.prototype.focus;
 const realTerminalOnDataDesc = Object.getOwnPropertyDescriptor(Terminal.prototype, "onData");
+const realTerminalOnKeyDesc = Object.getOwnPropertyDescriptor(Terminal.prototype, "onKey");
 
 async function settle() {
  for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve));
 }
 
-function makeTarget(paneID: string): AgentTarget {
- return { machineID: "m1", session: "", paneID } as unknown as AgentTarget;
+function makeTarget(paneID: string, machineID = "m1"): AgentTarget {
+ return { machineID, session: "", paneID } as unknown as AgentTarget;
+}
+
+function emitMygo(event: string, ...args: unknown[]) {
+ for (const fn of mygoListeners.get(event) ?? []) fn(...args);
 }
 
 function pageJSON(over: Record<string, unknown> = {}) {
@@ -141,7 +150,11 @@ beforeAll(async () => {
   },
   mygo: {
    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
-   on: () => () => {},
+   on: (event: string, fn: (...args: unknown[]) => void) => {
+    if (!mygoListeners.has(event)) mygoListeners.set(event, new Set());
+    mygoListeners.get(event)!.add(fn);
+    return () => { mygoListeners.get(event)?.delete(fn); };
+   },
    once: () => () => {},
    call: (method: string, ...args: unknown[]) => {
     calls.push({ method, args });
@@ -157,11 +170,23 @@ beforeAll(async () => {
   (parent as unknown as FakeElement).append(screen);
   Object.defineProperty(this, "element", { value: parent, configurable: true });
  };
+ Terminal.prototype.focus = function () {
+  terminalFocusCalls++;
+ };
  Object.defineProperty(Terminal.prototype, "onData", {
   configurable: true,
   get() {
    return (listener: (data: string) => void) => {
     lastTerminalOnData = listener;
+    return { dispose() {} };
+   };
+  },
+ });
+ Object.defineProperty(Terminal.prototype, "onKey", {
+  configurable: true,
+  get() {
+   return (listener: (ev: { key: string; domEvent: KeyboardEvent }) => void) => {
+    lastTerminalOnKey = listener;
     return { dispose() {} };
    };
   },
@@ -175,7 +200,9 @@ beforeAll(async () => {
 afterAll(() => {
  page.closeInteraction();
  Terminal.prototype.open = realTerminalOpen;
+ Terminal.prototype.focus = realTerminalFocus;
  if (realTerminalOnDataDesc) Object.defineProperty(Terminal.prototype, "onData", realTerminalOnDataDesc);
+ if (realTerminalOnKeyDesc) Object.defineProperty(Terminal.prototype, "onKey", realTerminalOnKeyDesc);
  for (const [k, v] of Object.entries(saved)) G[k] = v;
 });
 
@@ -186,12 +213,15 @@ beforeEach(() => {
  timers = [];
  docHidden = false;
  lastTerminalOnData = null;
+ lastTerminalOnKey = null;
+ terminalFocusCalls = 0;
 });
 
 async function openAgent(
  paneID: string,
  view: Record<string, unknown>,
  extraAnswers: Record<string, Answer> = {},
+ machineID = "m1",
 ) {
  stored.set("chat.ompOpensIn", "chat");
  answers = {
@@ -221,7 +251,7 @@ async function openAgent(
   "Desk.TerminalInput": () => undefined,
   ...extraAnswers,
  };
- await page.selectInteraction(makeTarget(paneID));
+ await page.selectInteraction(makeTarget(paneID, machineID));
  await settle();
 }
 
@@ -309,10 +339,10 @@ test("claude recovery does not move someone already typing in the terminal, but 
 
  expect(bodyEl().dataset.mode).toBe("terminal");
  expect(modeSwitchEl().hidden).toBe(true);
- expect(lastTerminalOnData).not.toBeNull();
+ expect(lastTerminalOnKey).not.toBeNull();
 
  // User types in the terminal before recovery fires.
- lastTerminalOnData!("ls\r");
+ lastTerminalOnKey!({ key: "l", domEvent: {} as KeyboardEvent });
  const recovery = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
  expect(recovery.length).toBe(1);
  fireTimer(recovery[0]!);
@@ -430,4 +460,174 @@ test("sleeping claude agent keeps sleeping-degraded note on transcript_unsupport
  expect(statusEl().text().trim()).toBe("");
  const degraded = detail.all().find(n => n.dataset.testid === "sleeping-transcript-degraded");
  expect(degraded).toBeDefined();
+});
+
+test("transient error during recovery probe reschedules and still recovers; permanent refusal stops (#1442)", async () => {
+ let attempt = 0;
+ await openAgent("p-claude-transient", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => {
+   attempt++;
+   if (attempt === 1) throw new Error("herdr: transcript_unsupported: no session yet");
+   if (attempt === 2) throw new Error("request timed out");
+   return pageJSON({
+    entries: [{ id: "e1", kind: "reply", text: "Recovered after timeout.", ts_ms: 1_700_000_000_000 }],
+    model: { id: "claude-sonnet-4-5", provider: "anthropic", harness: "claude" },
+   });
+  },
+ });
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ const first = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
+ expect(first.length).toBe(1);
+
+ // Transient error on probe 2 must NOT stop recovery.
+ fireTimer(first[0]!);
+ await settle();
+ expect(attempt).toBe(2);
+ expect(bodyEl().dataset.mode).toBe("terminal");
+
+ const second = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
+ expect(second.length).toBe(1);
+ fireTimer(second[0]!);
+ await settle();
+
+ expect(attempt).toBeGreaterThanOrEqual(3);
+ expect(modeSwitchEl().hidden).toBe(false);
+ expect(bodyEl().dataset.mode).toBe("chat");
+ expect(detail.all().some(n => n.text().includes("Recovered after timeout."))).toBe(true);
+
+ // Known permanent refusal stops recovery polling.
+ page.closeInteraction();
+ timers = [];
+ let permAttempt = 0;
+ await openAgent("p-claude-forbidden", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => {
+   permAttempt++;
+   if (permAttempt === 1) throw new Error("herdr: transcript_unsupported: no session yet");
+   throw new Error("herdr: guest_forbidden: transcript access refused");
+  },
+ });
+ const permTimer = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
+ expect(permTimer.length).toBe(1);
+ fireTimer(permTimer[0]!);
+ await settle();
+ expect(permAttempt).toBe(2);
+ expect(activeTimers(CHAT_RECOVERY_INTERVAL_MS).length).toBe(0);
+});
+
+test("xterm automatic onData replies (focus reports, DA/DSR) do not block Chat recovery (#1443)", async () => {
+ let attempt = 0;
+ await openAgent("p-claude-xterm-reply", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => {
+   attempt++;
+   if (attempt === 1) throw new Error("herdr: transcript_unsupported: no session yet");
+   return pageJSON({
+    entries: [{ id: "e1", kind: "reply", text: "Auto-reply ignored.", ts_ms: 1_700_000_000_000 }],
+    model: { id: "claude-sonnet-4-5", provider: "anthropic", harness: "claude" },
+   });
+  },
+ });
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(lastTerminalOnData).not.toBeNull();
+
+ // xterm emits focus-in and device-attributes replies via onData without user key/paste input.
+ lastTerminalOnData!("\x1b[I");
+ lastTerminalOnData!("\x1b[?62;c");
+
+ const recovery = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
+ expect(recovery.length).toBe(1);
+ fireTimer(recovery[0]!);
+ await settle();
+
+ expect(attempt).toBeGreaterThanOrEqual(2);
+ expect(modeSwitchEl().hidden).toBe(false);
+ expect(bodyEl().dataset.mode).toBe("chat");
+ expect(detail.all().some(n => n.text().includes("Auto-reply ignored."))).toBe(true);
+});
+
+test("guest pause and resume restarts Chat recovery polling (#1444)", async () => {
+ let attempt = 0;
+ const guestAccess = { endpoint: { hostID: "h1" }, guestID: "g1" };
+ await openAgent("p-claude-guest-pause", { harness: "claude", guest: true }, {
+  "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: false, transcriptClaude: true }),
+  "Desk.State": () => ({ phase: "connected", guest: { access: guestAccess, availability: "available", features: { gram: false } } }),
+  "Desk.ChatTranscript": () => {
+   attempt++;
+   if (attempt === 1) throw new Error("herdr: transcript_unsupported: no session yet");
+   return pageJSON({
+    entries: [{ id: "e1", kind: "reply", text: "Recovered after resume.", ts_ms: 1_700_000_000_000 }],
+    model: { id: "claude-sonnet-4-5", provider: "anthropic", harness: "claude" },
+   });
+  },
+ }, "guest:h1/g1");
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ const beforePause = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
+ expect(beforePause.length).toBe(1);
+
+ // Guest pauses: timer is cleared (and even if one fired while paused, resume must recover).
+ emitMygo("state:changed", { phase: "connected", guest: { access: guestAccess, availability: "paused", features: { gram: false } } });
+ await settle();
+ // Fire any remaining timer while paused (old code leaves it armed and drops it).
+ for (const t of activeTimers(CHAT_RECOVERY_INTERVAL_MS)) fireTimer(t);
+ await settle();
+ expect(attempt).toBe(1);
+
+ // Guest resumes: recovery restarts and restores Chat.
+ emitMygo("state:changed", { phase: "connected", guest: { access: guestAccess, availability: "available", features: { gram: false } } });
+ await settle();
+ for (const t of activeTimers(CHAT_RECOVERY_INTERVAL_MS)) fireTimer(t);
+ await settle();
+
+ expect(attempt).toBeGreaterThanOrEqual(2);
+ expect(modeSwitchEl().hidden).toBe(false);
+ expect(bodyEl().dataset.mode).toBe("chat");
+ expect(detail.all().some(n => n.text().includes("Recovered after resume."))).toBe(true);
+});
+
+test("mid-session fallback to terminal does not steal focus from the reply composer (#1445)", async () => {
+ let attempt = 0;
+ await openAgent("p-claude-focus", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => {
+   attempt++;
+   if (attempt <= 2) {
+    return pageJSON({
+     entries: [{ id: "e1", kind: "reply", text: "Working chat.", ts_ms: 1_700_000_000_000 }],
+     model: { id: "claude-sonnet-4-5", provider: "anthropic", harness: "claude" },
+    });
+   }
+   throw new Error("herdr: transcript_unsupported: session restarted");
+  },
+ });
+
+ expect(bodyEl().dataset.mode).toBe("chat");
+
+ // Open Terminal once so terminalOpened is true, then return to Chat.
+ const buttons = modeSwitchEl().all().filter(n => n.tagName.toLowerCase() === "button");
+ const termBtn = buttons.find(b => b.text().trim() === "Terminal")!;
+ const chatBtn = buttons.find(b => b.text().trim() === "Chat")!;
+ termBtn.click();
+ await settle();
+ expect(bodyEl().dataset.mode).toBe("terminal");
+
+ chatBtn.click();
+ await settle();
+ expect(bodyEl().dataset.mode).toBe("chat");
+
+ // User is typing in the reply composer.
+ const composer = detail.all().find(n => n.className.split(" ").includes("chat-input"))!;
+ composer.focus();
+ expect(doc.activeElement).toBe(composer);
+ terminalFocusCalls = 0;
+
+ // Next Chat poll gets transcript_unsupported -> mid-session fallback to Terminal.
+ const pollTimers = activeTimers(1000);
+ expect(pollTimers.length).toBeGreaterThan(0);
+ fireTimer(pollTimers[pollTimers.length - 1]!);
+ await settle();
+
+ expect(bodyEl().dataset.mode).toBe("terminal");
+ expect(terminalFocusCalls).toBe(0);
+ expect(doc.activeElement).toBe(composer);
 });
