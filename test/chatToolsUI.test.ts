@@ -603,3 +603,48 @@ test("ChatTools reloads an open file tab on explicit reopen via openChatFile", a
 
  tools.dispose();
 });
+
+test("ChatTools routes pane.show_tool preview requests for PDF, Office and ZIP through openChatFile", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const opened: Array<{ path: string; kind: string }> = [];
+ const legacyReads: string[] = [];
+
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: file => {
+   opened.push({ path: file.path, kind: file.kind });
+   return {
+    element: document.createElement("div"),
+    controls: () => [],
+    onControlsChanged() {},
+    dispose() {},
+   };
+  },
+  read: async path => {
+   legacyReads.push(path);
+   return { name: path, mime: "application/octet-stream", size: 4, dataBase64: "AAAA" };
+  },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ tools.showRequest({ paneID: "p1", tool: "preview", path: "/work/report.pdf", requestedAtMs: 100 });
+ tools.showRequest({ paneID: "p1", tool: "preview", path: "/work/budget.xlsx", requestedAtMs: 200 });
+ tools.showRequest({ paneID: "p1", tool: "preview", path: "/work/bundle.zip", requestedAtMs: 300 });
+
+ expect(legacyReads).toEqual([]);
+ expect(opened).toEqual([
+  { path: "/work/report.pdf", kind: "pdf" },
+  { path: "/work/budget.xlsx", kind: "sheet" },
+  { path: "/work/bundle.zip", kind: "archive" },
+ ]);
+
+ tools.dispose();
+});

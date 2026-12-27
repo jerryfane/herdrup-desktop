@@ -1,5 +1,6 @@
 import { ChatFilePreview } from "./chatFilePreview";
 import {
+ chatFileFromPath,
  openViewer as defaultOpenViewer,
  setActiveChatFileToken,
  setActiveCommentSender,
@@ -585,9 +586,16 @@ export class ChatTools {
  showRequest(request: PaneToolRequest) {
   if (request.tool === "preview") {
    if (request.path) {
-    this.toolMentionedPaths.push({ path: request.path, namedAt: request.requestedAtMs || Date.now() });
+    const namedAt = request.requestedAtMs || Date.now();
+    this.toolMentionedPaths.push({ path: request.path, namedAt });
     this.rebuildFallbackFiles();
-    void this.read(request.path, undefined, { focus: false });
+    const file = this.findChatFile(request.path) ?? chatFileFromPath(request.path, {
+     paneId: this.paneId,
+     hostId: this.hostId,
+     viewToken: this.viewToken,
+     namedAt,
+    });
+    this.openChatFile(file, { focus: false });
    }
    return;
   }
