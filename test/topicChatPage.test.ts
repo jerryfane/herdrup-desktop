@@ -5818,5 +5818,27 @@ test("background prompt-send verification keeps neutral state until settled, sur
   await settle();
   expect(status().text()).toContain("Waiting for Enter in terminal");
   expect(pressBtn()).toBeDefined();
+
+  // 10. A message the draft store refused is the newer one: the send before it leaves its reason (#1441).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-11" });
+  send("sent before the store failed");
+  await settle();
+  const store = G.localStorage as { setItem: (k: string, v: string) => void }, setItem = store.setItem;
+  try {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = "never sent"; input.dispatchEvent(new Event("input"));
+   store.setItem = () => { throw new Error("quota"); };
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+   await settle();
+  } finally { store.setItem = setItem; }
+  expect(status().text()).toBe("Couldn't save the draft; not sent.");
+  emit("prompt-send:settled", { token, verifyID: "pv-11", delivery: "unconfirmed", note: "Sent to terminal; agent submission not verified" });
+  await settle();
+  expect(status().text()).toBe("Couldn't save the draft; not sent.");
+  // The next message that goes out takes the reason away.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "submitted" });
+  send("goes out");
+  await settle();
+  expect(status().text()).toBe("");
  });
 });

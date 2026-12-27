@@ -13,7 +13,7 @@ import "./interaction.css";
 import "./promptLog.css";
 import { Desk, events } from "./mygo";
 import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, PromptSendOutcome, TerminalEvent, TopicsUpdate } from "./mygo";
-import { initialHibernationState, isTranscriptUnsupportedError, reduceHibernation, sleepingBanner, sleepingStatusLabel, type HibernationState } from "./hibernation";
+import { initialHibernationState, isPaneWakingError, isTranscriptUnsupportedError, reduceHibernation, sleepingBanner, sleepingStatusLabel, type HibernationState } from "./hibernation";
 import { voiceTellComposer } from "./voiceCommand";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
 import { COMPOSER_LINE, COMPOSER_TEXT_PITCH } from "./composerMetrics";
@@ -460,6 +460,10 @@ type PaneQueuePrune =
  | { mode: "retireEpoch"; maxStreamEpoch: number; reason: string }
  | { mode: "dropBuffered"; reason: string };
 type TerminalStatusKind = "" | "reconnect" | "warning" | "pasteRefused" | "asyncInputError";
+/** Until when a footer text stays through a send's outcome. "send": it says why the newest message
+ *  wasn't sent, until the next is. "stream": it says why the terminal stopped, until another stream
+ *  opens. "": it doesn't stay. */
+type StatusHold = "" | "send" | "stream";
 const utf8Encoder = new TextEncoder();
 /** How far a finger on the chat moves before it is the reader scrolling it (#824 review), not a
  *  tap's wobble. */
@@ -562,6 +566,7 @@ class Detail {
  /** Explicit non-send footer status message (errors, copy notices, terminal disconnects),
   *  independent from transient `connectionStatus`, `terminalStatus`, `chatError`, and pane send receipts (`statusSend`). */
  statusText = "";
+ private statusHold: StatusHold = "";
  /** Subtle neutral status while the terminal is reconnecting or showing a non-sticky input warning. */
  terminalStatus = "";
  private terminalStatusKind: TerminalStatusKind = "";
@@ -952,10 +957,10 @@ class Detail {
  private composerScope(): string { return this.sendsToTopic()?.topicID ?? ""; }
  /** What the composer has to say (a send's, a file's, the draft's): under the open topic it
   *  writes to, else on the page's note line. */
- private composerNote(text: string) { this.noteTo(this.sendsToTopic(), text); }
+ private composerNote(text: string, hold: StatusHold = "") { this.noteTo(this.sendsToTopic(), text, hold); }
  /** A note for one destination: under that topic (shown again when it is), else the page's line. */
- private noteTo(topic: TopicComposer | null, text: string) {
-  if (topic) topic.note(text); else this.setStatus(text);
+ private noteTo(topic: TopicComposer | null, text: string, hold: StatusHold = "") {
+  if (topic) topic.note(text); else this.setStatus(text, hold);
  }
  /** Whether the inline Press Enter action can send CR straight to the pane's terminal. */
  private canPressEnter(): boolean {
@@ -1005,9 +1010,19 @@ class Detail {
  }
  /** Writes an explicit non-send footer status caption (Notice=N3), clearing any active send
   *  receipt without disturbing transient `connectionStatus` or `chatError`. */
- setStatus(text: string) {
+ setStatus(text: string, hold: StatusHold = "") {
   this.statusText = text;
+  this.statusHold = hold;
   this.statusSend = null;
+  this.renderStatus();
+ }
+ /** Why the terminal has no stream. Chat sends, and presses Enter, without one: there a send's
+  *  receipt may replace it. */
+ private setStreamEnd(text: string) { this.setStatus(text, this.mode === "terminal" ? "stream" : ""); }
+ /** Shows `send`'s receipt: now, or under a held text until that ends. */
+ private showReceipt(send: PaneSendRecord) {
+  if (!this.statusHold) this.statusText = "";
+  this.statusSend = send;
   this.renderStatus();
  }
  /** Updates transient relay/connection status (`RELAY_RECONNECTING`) without disturbing
@@ -1118,7 +1133,7 @@ class Detail {
   if (streamEpoch === this.terminalStreamEpoch) {
    this.inputFailed = true;
    if (send) send.receipt = "unconfirmed";
-   this.setStatus(errorText(error) + " Reconnect before typing again.");
+   this.setStatus(errorText(error) + " Reconnect before typing again.", "stream");
    return;
   }
   if (send && this.statusSend === send) {
@@ -1557,7 +1572,7 @@ class Detail {
    try {
     const reply = await Desk.guestMenuKey(this.token, key);
     if (this.disposed || generation !== this.generation) return;
-    this.setStatus("");
+    if (!this.statusHold) this.setStatus("");
     if (reply.ownerAnswers) this.refuseAnswers();
    } catch (error) { if (!this.disposed) this.setStatus(errorText(error)); }
   });
@@ -1917,7 +1932,7 @@ class Detail {
    } catch (e) {
     const error = errorText(e);
     // herdr waits 30 s per request, while a wake's tries can take minutes: asking again waits on.
-    if (error.includes("pane_waking")) continue;
+    if (isPaneWakingError(error)) continue;
     if (!this.disposed) this.setHibernation(reduceHibernation(this.hibernation, { type: "wake_failed", error }));
     return;
    }
@@ -3175,6 +3190,7 @@ class Detail {
   this.terminalStreamEpoch++;
   this.terminalID = streamID;
   this.inputFailed = false;
+  if (this.statusHold === "stream") { this.statusText = ""; this.statusHold = ""; this.renderStatus(); }
   this.lastSentTerminalSize = null;
   clearTimeout(this.resizeTimer);
   clearTimeout(this.historyTimer);
@@ -3248,7 +3264,7 @@ class Detail {
     // Refused at the start because the agent isn't running (guest_paused, a chat-scope owner's
     // owner_paused): paused, as when the stream ends for it (frame), not an error line.
     if (this.view?.guest && isGuestPaused(errorText(e))) this.applyGuestAvailability("paused");
-    else this.setStatus(errorText(e));
+    else this.setStreamEnd(errorText(e));
    }
   })().finally(resolve);
   return promise;
@@ -3469,7 +3485,7 @@ class Detail {
   if (event.error) {
    this.prediction?.reset();
    this.setTerminalStatus("");
-   this.setStatus("Terminal disconnected: " + event.error);
+   this.setStreamEnd("Terminal disconnected: " + event.error);
    this.setTerminalState({ kind: "disconnected" });
    this.clearPendingTerminalInput();
    this.updateHistoryPaging(true);
@@ -3479,7 +3495,7 @@ class Detail {
   if (!this.sequence.accept(f)) {
    this.prediction?.reset();
    this.setTerminalStatus("");
-   this.setStatus("Terminal stream changed. Reconnect to obtain a fresh screen.");
+   this.setStreamEnd("Terminal stream changed. Reconnect to obtain a fresh screen.");
    this.setTerminalState({ kind: "disconnected" });
    this.clearPendingTerminalInput();
    this.updateHistoryPaging(true);
@@ -3509,14 +3525,14 @@ class Detail {
    else if (f.frame === "exited") {
     this.prediction?.reset();
     this.setTerminalStatus("");
-    this.setStatus("Pane exited.");
+    this.setStatus("Pane exited.", "stream");
     this.setTerminalState({ kind: "disconnected" });
     this.clearPendingTerminalInput();
    }
   } catch(e) {
    this.prediction?.reset();
    this.setTerminalStatus("");
-   this.setStatus("Invalid terminal frame: " + errorText(e));
+   this.setStreamEnd("Invalid terminal frame: " + errorText(e));
    this.setTerminalState({ kind: "disconnected" });
    this.clearPendingTerminalInput();
   }
@@ -6241,12 +6257,12 @@ class Detail {
   if (this.disposed || this.reconnecting || this.guestPaused || this.sending || this.dictation.busy || topic?.closed() || (!text.trim() && !this.attachments.length)) return;
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
-  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE); return; }
+  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return; }
   const hasAttachments = this.attachments.length > 0;
   // The send settles where it was sent from (#532): its draft and its topic as at the click, not
   // whichever the composer shows when the reply comes back.
   const draftKey = this.draftKey, draft = this.draft;
-  const note = (text: string) => this.noteTo(topic, text);
+  const refuse = (text: string) => this.noteTo(topic, text, "send");
   // Motion spec §1, all in the tap's frame: the composer clearing (its height shrinking on the
   // bubble's curve), the press, the bubble entering and the chat gliding to it.
   const mode = motionMode();
@@ -6258,7 +6274,7 @@ class Detail {
   // draft shows without the text). Refused by storage, the text stays in the field, unsent.
   const send = hasAttachments ? null : this.draft.reserve(text);
   if (send && send.outcome !== "reserved") {
-   if (send.outcome === "refused") this.composerNote("Couldn't save the draft; not sent.");
+   if (send.outcome === "refused") refuse("Couldn't save the draft; not sent.");
    return;
   }
   this.queuedSend = send;
@@ -6306,7 +6322,8 @@ class Detail {
   if (!topic) {
    this.latestPaneSend = record;
    if (record.tracking === "outbox") this.paneSends.set(record.id, record);
-   if (this.statusSend && this.statusSend !== record) { this.statusSend = null; this.renderStatus(); }
+   if (this.statusHold === "send") this.setStatus("");
+   else if (this.statusSend) { this.statusSend = null; this.renderStatus(); }
   }
   const setOutgoing = (state: Outgoing["state"] | null) => {
    if (!outgoing || this.disposed) return;
@@ -6368,7 +6385,7 @@ class Detail {
    if (!outcome.sent) {
     this.sendFollow = null;
     setOutgoing(null);
-    if (outcome.outcome === "refused" && !this.disposed) note("Couldn't save the draft; not sent.");
+    if (outcome.outcome === "refused" && !this.disposed) refuse("Couldn't save the draft; not sent.");
     return;
    }
    dispatched = true;
@@ -6405,10 +6422,8 @@ class Detail {
      if (matched) {
       if (this.statusSend === record) { this.statusSend = null; this.renderStatus(); }
      } else if (record.receipt === "needsEnter" || record.receipt === "unconfirmed" || record.note || (record.receipt === "submitted" && record.tracking === "detached" && this.mode === "chat" && !this.plainTerminal)) {
-      this.statusText = "";
-      this.statusSend = record;
-      this.renderStatus();
-     } else {
+      this.showReceipt(record);
+     } else if (!this.statusHold) {
       this.setStatus("");
      }
     }
@@ -6423,7 +6438,7 @@ class Detail {
    if (dispatched) {
     // The text went out: the failure is this page's (the receipt, the drawing), not the send's.
     console.error("after a send", e);
-    if (!this.disposed) note(errorText(e));
+    if (!this.disposed) this.noteTo(topic, errorText(e));
     return;
    }
    this.sendFollow = null;
@@ -6431,8 +6446,8 @@ class Detail {
    setOutgoing(null);
    if (!this.disposed) {
     const message = errorText(e);
-    stillWaking = message.includes("pane_waking");
-    note((this.view?.guest && guestSendFailure(message, this.view.name)) || message);
+    stillWaking = isPaneWakingError(message);
+    refuse((this.view?.guest && guestSendFailure(message, this.view.name)) || message);
     // A refused send moves the page to paused at once (failureNote's apply, GuestPaneView.swift:915-917).
     if (this.view?.guest && isGuestPaused(message)) this.applyGuestAvailability("paused");
    }
@@ -6503,9 +6518,7 @@ class Detail {
   }
   // After a later send, what the footer says is that send's (its refusal or receipt) and stays.
   if (record !== this.latestPaneSend && (this.statusText || this.statusSend && this.statusSend !== record)) return false;
-  this.statusText = "";
-  this.statusSend = record;
-  this.renderStatus();
+  this.showReceipt(record);
   return true;
  }
  /** The Inbox's send, to the open topic (Desk.topicsSend: agent.topics.send, the composer's files

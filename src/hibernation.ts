@@ -218,6 +218,11 @@ export function sleepingBanner(state: HibernationState, now: Date, locale?: stri
   }
 }
 
+/** True when herdr gave up waiting for a wake that is still running. */
+export function isPaneWakingError(message: string): boolean {
+  return message.includes("pane_waking");
+}
+
 /** True when a transcript RPC failure is the older-server refusal for a sleeping pane. */
 export function isTranscriptUnsupportedError(message: string): boolean {
   const lower = message.toLowerCase();
