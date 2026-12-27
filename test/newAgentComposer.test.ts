@@ -355,6 +355,8 @@ test("a started agent whose label wasn't set opens, with a notice saying so", as
   expect(opened).toHaveLength(1);
   expect(body.contains(c.dialog)).toBe(false);
   expect(notices()).toContain("Agent started, but its label could not be set");
+  // Its dismiss timer reads `document` 5 s later, in another test file; off the page it returns early.
+  body.replaceChildren();
 });
 
 test("a page denied storage still opens on the first agent and starts it", async () => {
