@@ -1030,7 +1030,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
           }
         : undefined;
       return openInteractivePageViewer(file, {
-        viewToken: getActiveChatFileToken() || file.paneId,
+        viewToken: file.viewToken || getActiveChatFileToken() || file.paneId,
         webFetcher,
       });
     }

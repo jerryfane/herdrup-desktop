@@ -309,8 +309,10 @@ export class ChatTools {
  get rememberedTabs(): RememberedTab[] {
   const out: RememberedTab[] = [];
   for (const t of this.openTabs) {
-   if (t.kind === "file") out.push({ kind: "file", file: t.file });
-   else if (t.kind === "preview" && !t.attachment) out.push({ kind: "preview", path: t.path });
+   if (t.kind === "file") {
+    const { viewToken: _omit, ...persisted } = t.file;
+    out.push({ kind: "file", file: persisted });
+   } else if (t.kind === "preview" && !t.attachment) out.push({ kind: "preview", path: t.path });
    else if (t.kind === "files" || t.kind === "prompts" || t.kind === "terminal") out.push({ kind: "tool", tool: t.kind });
   }
   return out;
@@ -367,8 +369,13 @@ export class ChatTools {
   this.actions.changed({ focus: false });
  }
 
+ private bindViewToken(file: ChatFile): ChatFile {
+  if (!this.viewToken || file.viewToken === this.viewToken) return file;
+  return { ...file, viewToken: this.viewToken };
+ }
+
  setChatFiles(files: readonly ChatFile[] | null) {
-  this.serverFiles = files ? [...files] : null;
+  this.serverFiles = files ? files.map(f => this.bindViewToken(f)) : null;
   this.renderStartPage();
  }
 
@@ -456,13 +463,14 @@ export class ChatTools {
  }
 
  openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
+  const bound = this.bindViewToken(file);
   setActiveChatFileToken(this.viewToken);
   setActiveCommentSender(this.actions.sendComment ?? null);
-  const id = `file:${file.id}`;
+  const id = `file:${bound.id}`;
   let existing = this.openTabs.find(t => t.id === id);
   if (!existing) {
    const factory = this.actions.openViewer ?? defaultOpenViewer;
-   const viewer = factory(file);
+   const viewer = factory(bound);
    const slot = part("div", "panel-file-slot");
    slot.dataset.tabId = id;
    slot.append(viewer.element);
@@ -479,16 +487,16 @@ export class ChatTools {
    existing = {
     id,
     kind: "file",
-    title: file.title || nameOf(file.path),
-    icon: kindIcon(file.kind),
-    file,
+    title: bound.title || nameOf(bound.path),
+    icon: kindIcon(bound.kind),
+    file: bound,
     viewer,
     slot,
    };
    this.openTabs.push(existing);
   }
   this.tab = "preview";
-  this.setPreviewPath(file.path);
+  this.setPreviewPath(bound.path);
   this.activateTab(existing.id, opts);
  }
 
@@ -711,7 +719,7 @@ export class ChatTools {
  private rebuildFallbackFiles() {
   this.fallbackFiles = extractChatFilesFromEntries(
    this.lastEntries,
-   { paneId: this.paneId, hostId: this.hostId },
+   { paneId: this.paneId, hostId: this.hostId, viewToken: this.viewToken },
    this.toolMentionedPaths,
   );
  }
@@ -725,7 +733,7 @@ export class ChatTools {
     this.serverFiles = null;
     this.serverFilesSupported = false;
    } else {
-    this.serverFiles = list;
+    this.serverFiles = list.map(f => this.bindViewToken(f));
     this.serverFilesSupported = true;
    }
    if (this.activeId === "start") this.renderStartPage();

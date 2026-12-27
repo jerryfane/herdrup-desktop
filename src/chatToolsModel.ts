@@ -447,7 +447,7 @@ const INLINE_PATH_RE = /(?:^|[\s(`"'\u201c\u2018([{,;])((?:\/|~\/|\.\/)?(?:[A-Za
  *  Never scans thinking, tool output, or user messages. Newest mention wins, newest first. */
 export function extractChatFilesFromEntries(
  entries: readonly Entry[],
- scope: { paneId: string; hostId: string },
+ scope: { paneId: string; hostId: string; viewToken?: string },
  extraToolPaths?: readonly { path: string; namedAt: number; title?: string }[],
 ): ChatFile[] {
  const byPath = new Map<string, { file: ChatFile; order: number }>();
@@ -475,6 +475,7 @@ export function extractChatFilesFromEntries(
     exists: true,
     paneId: scope.paneId,
     hostId: scope.hostId,
+    ...(scope.viewToken ? { viewToken: scope.viewToken } : {}),
    },
   });
  };

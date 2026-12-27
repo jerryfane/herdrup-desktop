@@ -521,4 +521,43 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       (Desk as any).chatFile = origFile;
     }
   });
+
+  test("thumbnails and file reads use file.viewToken instead of paneId or a stale global token", async () => {
+    const { Desk } = await import("../src/mygo");
+    const { setActiveChatFileToken } = await import("../src/chatFileReader");
+    const origStat = Desk.chatFileStat;
+    const origRange = Desk.chatFileRange;
+    const origFile = Desk.chatFile;
+    setChatFileSource(null);
+    clearThumbPreviewCache();
+    // Simulate switching from another agent whose token was left in the global.
+    setActiveChatFileToken("stale-other-agent-token");
+
+    const seenTokens: string[] = [];
+    const csv = "item,price\napple,2\n";
+    (Desk as any).chatFileStat = async (token: string) => {
+      seenTokens.push(`stat:${token}`);
+      return { path: "orders.csv", name: "orders.csv", mime: "text/csv", size: csv.length, modifiedUnixMs: 1, version: "v1" };
+    };
+    (Desk as any).chatFileRange = async (token: string) => {
+      seenTokens.push(`range:${token}`);
+      return { offset: 0, size: csv.length, dataBase64: btoa(csv), eof: true, version: "v1" };
+    };
+    (Desk as any).chatFile = async (token: string) => {
+      seenTokens.push(`file:${token}`);
+      return { name: "orders.csv", mime: "text/csv", size: csv.length, dataBase64: btoa(csv) };
+    };
+
+    try {
+      const file = chatFileFromPath("orders.csv", { paneId: "w1:p1", hostId: "h1", viewToken: "live-view-tok-2" });
+      const preview = await loadThumbPreview(file);
+      expect(preview).not.toBeNull();
+      expect(seenTokens).toEqual(["stat:live-view-tok-2", "range:live-view-tok-2"]);
+    } finally {
+      setActiveChatFileToken("");
+      (Desk as any).chatFileStat = origStat;
+      (Desk as any).chatFileRange = origRange;
+      (Desk as any).chatFile = origFile;
+    }
+  });
 });

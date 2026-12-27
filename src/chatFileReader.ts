@@ -80,10 +80,14 @@ export function isRangeUnsupportedError(err: unknown): boolean {
   return err instanceof Error && err.message.includes(RANGE_UNSUPPORTED_ERROR);
 }
 
+export function resolveChatFileToken(file: ChatFile): string {
+  return file.viewToken || activeViewToken || file.paneId;
+}
+
 const deskByteSource: ChatFileByteSource = {
   async stat(file, signal) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const token = activeViewToken || file.paneId;
+    const token = resolveChatFileToken(file);
     if (typeof Desk.chatFileStat === "function") {
       const res = await Desk.chatFileStat(token, file.path);
       return { size: res.size, mime: res.mime || file.mime, version: res.version || "" };
@@ -93,7 +97,7 @@ const deskByteSource: ChatFileByteSource = {
   },
   async readRange(file, offset, length, version, signal) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const token = activeViewToken || file.paneId;
+    const token = resolveChatFileToken(file);
     if (typeof Desk.chatFileRange === "function") {
       const res = await Desk.chatFileRange(token, file.path, offset, length, version ?? "");
       return {
@@ -107,7 +111,7 @@ const deskByteSource: ChatFileByteSource = {
   },
   async readAll(file, maxBytes, signal) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const token = activeViewToken || file.paneId;
+    const token = resolveChatFileToken(file);
     // Prefer range reads when available so large files don't hit single-call caps.
     if (typeof Desk.chatFileRange === "function" && typeof Desk.chatFileStat === "function") {
       try {
