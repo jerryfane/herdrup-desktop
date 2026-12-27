@@ -2981,6 +2981,11 @@ export const Desk = {
    */
   gramSetVisible: bind<[boolean], void>("Desk.GramSetVisible", (visible: boolean) => [visible]),
   /**
+   * GramStagedImage is an attached picture in full, as a data: URL, for its
+   * chip's viewer (the chip itself carries a small thumbnail).
+   */
+  gramStagedImage: bind<[string], string>("Desk.GramStagedImage", (path: string) => [path]),
+  /**
    * GramState returns the owner's Gram as the page draws it (GuestGramState
    * has the shared agents').
    */
@@ -3259,6 +3264,11 @@ export const Desk = {
   panePickFiles: bind<[string, string], void>("Desk.PanePickFiles", (token: string, scope: string) => [token, scope]),
   paneRemoveAttachment: bind<[string, string, string], void>("Desk.PaneRemoveAttachment", (token: string, scope: string, path: string) => [token, scope, path]),
   paneRetryAttachment: bind<[string, string, string], void>("Desk.PaneRetryAttachment", (token: string, scope: string, path: string) => [token, scope, path]),
+  /**
+   * PaneStagedImage is GramStagedImage for a picture attached in an agent's
+   * chat, or in the topic scope names.
+   */
+  paneStagedImage: bind<[string, string, string], string>("Desk.PaneStagedImage", (token: string, scope: string, path: string) => [token, scope, path]),
   /**
    * Peers lists the federation peers among the current board's agents,
    * sorted by alias; none before the first list. Saved machines match them

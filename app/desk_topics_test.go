@@ -666,6 +666,22 @@ func topicFilesDesk(t *testing.T, scope string) (d *Desk, g *fakeherdr.Gram, vie
 	}
 }
 
+// #1205: a picture attached in a chat or a topic opens in full, not as its
+// 160 px thumbnail, and only from the composer that holds it.
+func TestPaneStagedImageIsTheAttachedPictureInFull(t *testing.T) {
+	d, _, _, _ := topicFilesDesk(t, "")
+	path, want := bigPicture(t)
+	if err := d.PaneAttachFiles("view", "t1", []string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.PaneStagedImage("view", "t1", path); err != nil || got != want {
+		t.Fatalf("%d bytes, %v; want the picture's %d", len(got), err, len(want))
+	}
+	if _, err := d.PaneStagedImage("view", "", path); err == nil {
+		t.Fatal("the Inbox read a picture attached in the topic")
+	}
+}
+
 // Per-topic composer scoping: a file attached in Topic A must never leak into
 // Topic B or Inbox, nor theirs into it, and stays attached to Topic A.
 func TestTopicAttachmentsAreScopedPerTopicAndInbox(t *testing.T) {

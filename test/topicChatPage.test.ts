@@ -3023,6 +3023,16 @@ test("a running command stays visible past a later reply (#890) and clears when 
  expect(transcript.text()).toContain("Started in background.");
 });
 
+test("a picture attached in a topic opens in full from that topic's composer (#1205)", async () => {
+ const { slot, token } = await openTopic();
+ answers["Desk.PaneStagedImage"] = (...asked: unknown[]) => `full:${asked.join("|")}`;
+ const picture = { ...file("shot.png"), mime: "image/png", isImage: true, thumbnail: "data:image/jpeg;base64,AAAA" };
+ emit("pane:attachments", { token, scope: "t1", files: [picture], note: "" });
+ withClass(slot, "gchip-thumb")[0]!.click();
+ await settle();
+ expect(withClass(doc.body, "chat-reply-image-lightbox-img")[0]!.src).toBe(`full:${token}|t1|${picture.path}`);
+});
+
 test("staged composer attachments are isolated per topic and Inbox", async () => {
  const { slot, token } = await openTopic();
  twoTopics(token);

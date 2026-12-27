@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -226,6 +227,33 @@ func (d *Desk) GramAttachFiles(paths []string) ([]string, error) {
 	staged, note := d.gramStage(c, paths)
 	d.gramNote(l, note)
 	return staged, nil
+}
+
+// GramStagedImage is an attached picture in full, as a data: URL, for its
+// chip's viewer (the chip itself carries a small thumbnail).
+func (d *Desk) GramStagedImage(path string) (string, error) {
+	_, c, err := d.gramComposer()
+	if err != nil {
+		return "", err
+	}
+	return stagedImage(c, path)
+}
+
+// stagedImage reads path only while it is a picture attached to c: the page
+// never names another file to read.
+func stagedImage(c *gramstore.Composer, path string) (string, error) {
+	chip, ok := c.Chip(path)
+	if !ok || !chip.IsImage {
+		return "", errors.New("This picture is no longer attached")
+	}
+	if chip.Size > attachmentThumbMaxFileSize {
+		return "", gramThumbnailTooLargeError(chip.Name)
+	}
+	data, err := os.ReadFile(chip.Path)
+	if err != nil {
+		return "", err
+	}
+	return "data:" + imageMime(chip.Mime) + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
 // GramCancelAttachment removes an attached file: its upload stops, and one

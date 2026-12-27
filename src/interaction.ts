@@ -3554,7 +3554,8 @@ class Detail {
    nextSeen.add(file.path);
    const node = composerAttachment(file, this.sending,
     () => { void Desk.paneRemoveAttachment(this.token, scope, file.path).catch(failed); },
-    () => { void Desk.paneRetryAttachment(this.token, scope, file.path).catch(failed); });
+    () => { void Desk.paneRetryAttachment(this.token, scope, file.path).catch(failed); },
+    deskOffers("paneStagedImage") ? () => Desk.paneStagedImage(this.token, scope, file.path) : undefined);
    if (!this.seenAttachmentPaths.has(file.path) && mode !== "still") {
     const ms = mode === "reduced" ? SPEC.fade.duration : Math.round((motionSeconds("quick") || 0.15) * 1000);
     node.animate?.(

@@ -36,6 +36,7 @@ import { guestGramView, type GuestGramView } from "./guestGramView";
 import type { GuestGramGrantInfo } from "./guestGramMerge";
 import type { FolderGramMember } from "./folderGram";
 import { searchField } from "./searchField";
+import { deskOffers } from "./shellModel";
 import { menuSelectionReader } from "./selectionCopy";
 import {
   Desk,
@@ -2389,7 +2390,8 @@ let prevGramHasSend: boolean | null = null;
 function chip(a: GramAttachment): HTMLElement {
   return composerAttachment(model.mergeChip(a, uploads.get(a.path)), snap?.sending ?? false,
     () => void Desk.gramCancelAttachment(a.path).catch(() => undefined),
-    () => void Desk.gramRetryAttachment(a.path).catch(() => undefined));
+    () => void Desk.gramRetryAttachment(a.path).catch(() => undefined),
+    deskOffers("gramStagedImage") ? () => Desk.gramStagedImage(a.path) : undefined);
 }
 
 /** ComposerActionIcon: a 40 pt circle in a 44 pt target. */
