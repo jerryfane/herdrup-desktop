@@ -3,6 +3,7 @@ package fakeherdr
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,9 @@ type Accounts struct {
 	panes    map[string]*accountPane
 }
 type accountPane struct{ pending, output, account string }
+
+// logoutMarker is the start of the line a logout prints once claude has exited.
+var logoutMarker = regexp.MustCompile(`claude auth logout; echo "(herdrup-logout-\w+-)\$\?"`)
 
 func NewAccounts() *Accounts {
 	return &Accounts{panes: make(map[string]*accountPane), accounts: []map[string]any{
@@ -121,16 +125,16 @@ func (x *Accounts) Handle(method string, raw json.RawMessage) (any, *APIError, b
 		}
 		text := pane.pending
 		pane.pending = ""
-		if strings.HasPrefix(text, "env -u CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR=") {
+		if strings.HasPrefix(text, `sh -c 'env -u CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR="$1" claude `) {
 			for _, account := range x.accounts {
 				if !strings.Contains(text, "'"+account["config_dir"].(string)+"'") {
 					continue
 				}
 				pane.account = account["id"].(string)
-				if strings.HasSuffix(text, " auth logout") {
+				if marker := logoutMarker.FindStringSubmatch(text); marker != nil {
 					delete(account, "email")
 					account["readiness"] = map[string]any{"ready": false}
-					pane.output = "Logged out\n"
+					pane.output = text + "\nLogged out\n" + marker[1] + "0\n"
 				} else {
 					pane.output = "Open https://example.invalid/fixture-sign-in\nAwaiting authorization code\n"
 				}

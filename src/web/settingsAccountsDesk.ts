@@ -40,7 +40,7 @@ export const LOGIN_TIMEOUT_MS = 10 * 60_000;
 export const SUBMIT_TIMEOUT_MS = 45_000;
 /** The logout's confirmation: the screen is read every LOGOUT_POLL_MS for the command's end, all
  *  of it, from the pane's split to the result, within LOGOUT_TIMEOUT_MS (one deadline, a stalled
- *  split or read included). (desk_settings.go waits a fixed 2.5 s instead.) */
+ *  split or read included). */
 export const LOGOUT_POLL_MS = 500;
 export const LOGOUT_TIMEOUT_MS = 15_000;
 const LOGOUT_UNCONFIRMED = "Couldn't confirm the logout. Check Accounts — it may not have finished.";

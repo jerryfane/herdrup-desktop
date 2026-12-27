@@ -3,6 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,13 +18,20 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
-func accountSettingsDesk(t *testing.T) *Desk {
+type accountsHandler func(method string, raw json.RawMessage) (any, *fakeherdr.APIError, bool)
+
+// accountSettingsDesk is a desk with Settings open on the Accounts fixture,
+// whose answers wrap, if given, may change.
+func accountSettingsDesk(t *testing.T, wrap ...func(next accountsHandler) accountsHandler) *Desk {
 	t.Helper()
-	fixture := fakeherdr.NewAccounts()
+	var handle accountsHandler = fakeherdr.NewAccounts().Handle
+	for _, w := range wrap {
+		handle = w(handle)
+	}
 	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
 		previous := s.Handle
 		s.Handle = func(method string, raw json.RawMessage) (any, *fakeherdr.APIError) {
-			if result, err, handled := fixture.Handle(method, raw); handled {
+			if result, err, handled := handle(method, raw); handled {
 				return result, err
 			}
 			return previous(method, raw)
@@ -80,6 +92,140 @@ func TestAccountLoginRequiresObservedIdentity(t *testing.T) {
 		t.Fatalf("unchanged identity confirmed a new login: %+v, %v", state, err)
 	}
 	d.CloseSettings("settings")
+}
+
+// The logout command, run by a stand-in claude in every shell a pane may have:
+// each must hand over the same directory and print the same end.
+func TestLogoutCommandRunsTheSameInEveryPaneShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("herdr's panes run a Unix shell")
+	}
+	bin := t.TempDir()
+	stand := "#!/bin/sh\nprintf 'dir=[%s] args=[%s] token=[%s]\\n' \"$CLAUDE_CONFIG_DIR\" \"$*\" \"${CLAUDE_CODE_OAUTH_TOKEN-unset}\"\nexit 3\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(stand), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := `/h/o'brien \\ \' "x" $HOME;*`
+	line, err := accountCommand(herdrapi.AccountInfo{Kind: "claude", ConfigDir: dir}, logoutScript("n0nce"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "dir=[" + dir + "] args=[auth logout] token=[unset]\nherdrup-logout-n0nce-3\n"
+	for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
+		path, err := exec.LookPath(shell)
+		if err != nil {
+			continue
+		}
+		cmd := exec.Command(path, "-c", line)
+		cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + bin, "CLAUDE_CODE_OAUTH_TOKEN=leak"}
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("%s printed %q (%v), want %q", shell, out, err, want)
+		}
+	}
+}
+
+// slowLogout holds the logout's Enter back until the pane was read twice, as a
+// claude that takes its time does; answer, if set, replaces what a held Enter
+// or a read of the pane gets. closed counts the panes closed.
+func slowLogout(closed *atomic.Int32, answer func(method, typed string) (any, bool)) func(accountsHandler) accountsHandler {
+	return func(next accountsHandler) accountsHandler {
+		var mu sync.Mutex
+		var typed string
+		var enter json.RawMessage
+		reads := 0
+		return func(method string, raw json.RawMessage) (any, *fakeherdr.APIError, bool) {
+			mu.Lock()
+			switch method {
+			case "pane.send_text":
+				var p herdrapi.PaneSendTextParams
+				_ = json.Unmarshal(raw, &p)
+				typed = p.Text
+			case "pane.send_keys":
+				enter = raw
+			case "pane.read":
+				if reads++; reads == 3 && answer == nil {
+					next("pane.send_keys", enter)
+				}
+			case "pane.close":
+				closed.Add(1)
+			}
+			line := typed
+			mu.Unlock()
+			if answer != nil {
+				if result, ok := answer(method, line); ok {
+					return result, nil, true
+				}
+			}
+			if method == "pane.send_keys" {
+				return map[string]any{"type": "ok"}, nil, true
+			}
+			return next(method, raw)
+		}
+	}
+}
+
+func screen(text string) map[string]any {
+	return map[string]any{"type": "pane_read", "read": map[string]any{"pane_id": "auth:1", "tab_id": "fixture", "source": "recent_unwrapped", "format": "text", "revision": 1, "text": text}}
+}
+
+func TestLogoutListsTheAccountsOnceClaudeHasFinished(t *testing.T) {
+	var closed atomic.Int32
+	d := accountSettingsDesk(t, slowLogout(&closed, nil))
+	accounts, err := d.LogoutSettingsAccount(context.Background(), "settings", "claude-ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(accounts, "ready@example.invalid") {
+		t.Fatalf("the account still looks signed in: %s", accounts)
+	}
+	if closed.Load() != 1 {
+		t.Fatalf("closed %d panes, want 1", closed.Load())
+	}
+}
+
+func TestLogoutReportsAFailureOrAnEndThatNeverShows(t *testing.T) {
+	previous := logoutTimeout
+	t.Cleanup(func() { logoutTimeout = previous })
+	marker := regexp.MustCompile(`herdrup-logout-\w+-`)
+	for _, test := range []struct {
+		name, want string
+		timeout    time.Duration
+		answer     func(method, typed string, ended <-chan struct{}) (any, bool)
+	}{
+		{"claude fails", "claude auth logout failed (exit status 1)", previous, func(method, typed string, _ <-chan struct{}) (any, bool) {
+			return screen(typed + "\n" + marker.FindString(typed) + "1\n"), method == "pane.read"
+		}},
+		{"only the typed line shows", "Couldn't confirm the logout", 700 * time.Millisecond, func(method, typed string, _ <-chan struct{}) (any, bool) {
+			return screen(typed + "\n"), method == "pane.read"
+		}},
+		{"enter is never acknowledged", "Couldn't confirm the logout", 700 * time.Millisecond, func(method, _ string, ended <-chan struct{}) (any, bool) {
+			if method == "pane.send_keys" {
+				<-ended
+			}
+			return nil, false
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logoutTimeout = test.timeout
+			var closed atomic.Int32
+			ended := make(chan struct{})
+			d := accountSettingsDesk(t, slowLogout(&closed, func(method, typed string) (any, bool) {
+				return test.answer(method, typed, ended)
+			}))
+			t.Cleanup(func() { close(ended) }) // before the fixture's server stops
+			started := time.Now()
+			_, err := d.LogoutSettingsAccount(context.Background(), "settings", "claude-ready")
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("logout returned %v, want %q", err, test.want)
+			}
+			if waited := time.Since(started); waited > 10*time.Second {
+				t.Fatalf("logout took %v", waited)
+			}
+			if closed.Load() != 1 {
+				t.Fatalf("closed %d panes, want 1", closed.Load())
+			}
+		})
+	}
 }
 
 func TestSettingsRejectsClosedScopeMutations(t *testing.T) {
