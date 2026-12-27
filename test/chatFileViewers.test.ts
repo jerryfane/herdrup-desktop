@@ -659,4 +659,40 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(errors.length).toBe(1);
     expect((errors[0] as Error).message).toBe("network_lost");
   });
+
+  test("media viewer uses seeking media URL without MediaSource and does not cache big videos in byteCache", async () => {
+    const { getCachedFileBytes } = await import("../src/chatFileReader");
+    const origMediaSource = (globalThis as any).MediaSource;
+    let mediaSourceConstructed = 0;
+    (globalThis as any).MediaSource = class {
+      static isTypeSupported() { return true; }
+      constructor() { mediaSourceConstructed++; }
+    };
+
+    const bigSize = 2 * 1024 * 1024;
+    let rangeCalls = 0;
+    setChatFileSource({
+      async stat() { return { size: bigSize, mime: "video/webm", version: "v1" }; },
+      async readRange() { rangeCalls++; return { bytes: new Uint8Array(0), size: bigSize, eof: true, version: "v1" }; },
+      async readAll() {
+        return { bytes: new Uint8Array(0), mime: "video/webm", size: bigSize, mediaUrl: "herdrup-media://localhost/tok-webm" };
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("recording.webm", { paneId: "p1", hostId: "h1", mime: "video/webm", size: bigSize });
+      const viewer = openViewer(file);
+      await Bun.sleep(10);
+      const video = (viewer.element as unknown as FakeElement).all().find((n: FakeElement) => n.tagName === "video");
+      expect(video).toBeDefined();
+      expect((video as any).src).toBe("herdrup-media://localhost/tok-webm");
+      expect(mediaSourceConstructed).toBe(0);
+      expect(rangeCalls).toBe(0);
+      expect(getCachedFileBytes(file)).toBeNull();
+      viewer.dispose();
+    } finally {
+      (globalThis as any).MediaSource = origMediaSource;
+      setChatFileSource(null);
+    }
+  });
 });
