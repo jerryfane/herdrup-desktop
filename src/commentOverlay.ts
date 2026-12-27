@@ -72,21 +72,91 @@ export class CommentOverlay {
   private activeLocalRect: RectTuple | null = null;
   private activeBlob: Blob | null = null;
   private activeDataUrl: string | null = null;
+  private activeCapturePromise: Promise<void> | null = null;
   private dragStart: { x: number; y: number } | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private trackedIframe: HTMLIFrameElement | null = null;
   private disposed = false;
+
+  private readonly handleIframeLoad = () => {
+    if (!this.disposed && (!this.popoverEl.hidden || !this.highlightEl.hidden)) {
+      this.hidePopover();
+    }
+  };
+
+  private readonly handleContainerScroll = () => {
+    if (!this.disposed && (!this.popoverEl.hidden || !this.highlightEl.hidden)) {
+      this.hidePopover();
+    }
+  };
+
+  private readonly handleWindowResize = () => {
+    if (!this.disposed && (!this.popoverEl.hidden || !this.highlightEl.hidden)) {
+      this.hidePopover();
+    }
+  };
 
   private readonly handleWindowMessage = (ev: MessageEvent) => {
     if (this.disposed || this.desc.kind !== "page") return;
     const iframe = this.desc.getIframe?.() ?? null;
     const expectedOrigin = this.desc.getExpectedOrigin?.() ?? "";
+    const sourceMatches = Boolean(iframe && ev.source === iframe.contentWindow);
+
+    // Close stale outline & popover if the proxied page scrolled.
+    if (
+      sourceMatches &&
+      (expectedOrigin === "*" || ev.origin === expectedOrigin) &&
+      ev.data &&
+      typeof ev.data === "object" &&
+      (ev.data as { type?: unknown }).type === "herdrup-page-scrolled"
+    ) {
+      if (!this.popoverEl.hidden || !this.highlightEl.hidden) {
+        this.hidePopover();
+      }
+      return;
+    }
+
+    const overlayBounds = this.overlayEl.getBoundingClientRect();
+    const iframeBounds = iframe?.getBoundingClientRect();
+    const iframeOffset = iframeBounds
+      ? { x: iframeBounds.left - overlayBounds.left, y: iframeBounds.top - overlayBounds.top }
+      : { x: 0, y: 0 };
+
     const target = this.gate.acceptReply(ev.data as PickReplyPayload, {
       origin: ev.origin,
       expectedOrigin,
-      sourceMatches: Boolean(iframe && ev.source === iframe.contentWindow),
+      sourceMatches,
+      iframeOffset,
+      containerBounds: {
+        width: overlayBounds.width || this.desc.container.clientWidth || 640,
+        height: overlayBounds.height || this.desc.container.clientHeight || 480,
+      },
     });
     if (!target) return;
     this.activeTarget = target;
     this.updatePopoverSubtitle(target.uiSubtitle);
+
+    // If the gate snapped to the clicked element's rect, align the highlight
+    // box, popover position, and screenshot crop to the exact same region.
+    const snapped: RectTuple = {
+      x: target.rect[0],
+      y: target.rect[1],
+      w: target.rect[2],
+      h: target.rect[3],
+    };
+    const prev = this.activeLocalRect;
+    const changed =
+      !prev ||
+      Math.round(prev.x) !== snapped.x ||
+      Math.round(prev.y) !== snapped.y ||
+      Math.round(prev.w) !== snapped.w ||
+      Math.round(prev.h) !== snapped.h;
+    if (changed) {
+      this.activeLocalRect = snapped;
+      this.setBoxStyle(this.highlightEl, snapped);
+      this.positionPopover(snapped);
+      this.startCaptureForRect(snapped);
+    }
   };
 
   private readonly handleKeyDown = (ev: KeyboardEvent) => {
@@ -128,6 +198,28 @@ export class CommentOverlay {
 
     window.addEventListener("message", this.handleWindowMessage);
     window.addEventListener("keydown", this.handleKeyDown);
+    window.addEventListener("resize", this.handleWindowResize);
+    this.desc.container.addEventListener("scroll", this.handleContainerScroll, true);
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (!this.disposed && (!this.popoverEl.hidden || !this.highlightEl.hidden)) {
+          this.hidePopover();
+        }
+      });
+      this.resizeObserver.observe(this.desc.container);
+    }
+  }
+
+  private bindIframeLoad(): void {
+    const iframe = this.desc.getIframe?.() ?? null;
+    if (iframe === this.trackedIframe) return;
+    if (this.trackedIframe) {
+      this.trackedIframe.removeEventListener("load", this.handleIframeLoad);
+    }
+    this.trackedIframe = iframe;
+    if (iframe) {
+      iframe.addEventListener("load", this.handleIframeLoad);
+    }
   }
 
   isActive(): boolean {
@@ -204,6 +296,8 @@ export class CommentOverlay {
     const dy = Math.abs(endY - start.y);
 
     let localRect: RectTuple;
+    let clickPoint: { x: number; y: number } | undefined;
+    let allowSnap = false;
     if (dx >= MIN_DRAG_PX && dy >= MIN_DRAG_PX) {
       localRect = {
         x: Math.min(start.x, endX),
@@ -212,7 +306,9 @@ export class CommentOverlay {
         h: dy,
       };
     } else {
-      // Single click: create a focused target box centered on OUR click coordinates.
+      // Single click: create a fallback target box centered on OUR click
+      // coordinates, and allow snapping to the clicked element's rect once
+      // verified to contain (endX, endY).
       const w = Math.min(DEFAULT_CLICK_BOX.w, Math.max(40, bounds.width));
       const h = Math.min(DEFAULT_CLICK_BOX.h, Math.max(32, bounds.height));
       localRect = {
@@ -221,12 +317,31 @@ export class CommentOverlay {
         w,
         h,
       };
+      clickPoint = { x: endX, y: endY };
+      allowSnap = true;
     }
 
-    void this.commitSelectionRect(localRect);
+    void this.commitSelectionRect(localRect, undefined, { clickPoint, allowSnap });
   };
 
-  private async commitSelectionRect(localRect: RectTuple, fallbackSubtitle?: string): Promise<void> {
+  private startCaptureForRect(localRect: RectTuple): void {
+    this.activeBlob = null;
+    this.activeDataUrl = null;
+    const p = this.captureAtOurRect(localRect).then(async (blob) => {
+      if (!this.disposed && this.activeLocalRect === localRect && blob) {
+        this.activeBlob = blob;
+        this.activeDataUrl = await blobToDataUrl(blob);
+      }
+    });
+    this.activeCapturePromise = p;
+  }
+
+  private async commitSelectionRect(
+    localRect: RectTuple,
+    fallbackSubtitle?: string,
+    snapOpts?: { clickPoint?: { x: number; y: number }; allowSnap?: boolean },
+  ): Promise<void> {
+    this.bindIframeLoad();
     this.activeLocalRect = localRect;
     this.highlightEl.hidden = false;
     this.setBoxStyle(this.highlightEl, localRect);
@@ -236,9 +351,16 @@ export class CommentOverlay {
     const containerH = Math.max(1, bounds.height || 1);
 
     if (this.desc.kind === "page") {
-      const pending = this.gate.beginPick(localRect);
-      const clickX = Math.round(localRect.x + localRect.w / 2);
-      const clickY = Math.round(localRect.y + localRect.h / 2);
+      const clickX = snapOpts?.clickPoint
+        ? snapOpts.clickPoint.x
+        : localRect.x + localRect.w / 2;
+      const clickY = snapOpts?.clickPoint
+        ? snapOpts.clickPoint.y
+        : localRect.y + localRect.h / 2;
+      const pending = this.gate.beginPick(localRect, {
+        clickPoint: { x: clickX, y: clickY },
+        allowSnap: Boolean(snapOpts?.allowSnap),
+      });
       this.activeTarget = {
         kind: "page",
         url_path: "/",
@@ -255,9 +377,12 @@ export class CommentOverlay {
       const iframe = this.desc.getIframe?.() ?? null;
       const expectedOrigin = this.desc.getExpectedOrigin?.() ?? "";
       if (pending && iframe?.contentWindow && expectedOrigin) {
+        const iframeBounds = iframe.getBoundingClientRect();
+        const iframeClickX = Math.round(clickX - (iframeBounds.left - bounds.left));
+        const iframeClickY = Math.round(clickY - (iframeBounds.top - bounds.top));
         try {
           iframe.contentWindow.postMessage(
-            { type: "herdrup-pick-query", nonce: pending.nonce, x: clickX, y: clickY },
+            { type: "herdrup-pick-query", nonce: pending.nonce, x: iframeClickX, y: iframeClickY },
             expectedOrigin === "null" ? "*" : expectedOrigin,
           );
         } catch {
@@ -286,15 +411,10 @@ export class CommentOverlay {
       });
     }
 
-    this.activeBlob = null;
-    this.activeDataUrl = null;
     this.showPopover(localRect, this.activeTarget.uiSubtitle);
-
-    // Capture cropped screenshot at OUR coordinates.
-    const blob = await this.captureAtOurRect(localRect);
-    if (!this.disposed && this.activeLocalRect === localRect && blob) {
-      this.activeBlob = blob;
-      this.activeDataUrl = await blobToDataUrl(blob);
+    this.startCaptureForRect(localRect);
+    if (this.activeCapturePromise) {
+      await this.activeCapturePromise;
     }
   }
 
@@ -364,7 +484,10 @@ export class CommentOverlay {
       return item;
     };
 
-    addBtn.onclick = () => {
+    addBtn.onclick = async () => {
+      if (this.activeCapturePromise) {
+        await this.activeCapturePromise;
+      }
       if (!commitCurrentDraft()) {
         input.focus();
         return;
@@ -372,7 +495,11 @@ export class CommentOverlay {
       this.hidePopover();
     };
 
-    sendBtn.onclick = () => {
+    sendBtn.onclick = async () => {
+      const hadExistingDrafts = this.drafts.length > 0;
+      if (this.activeCapturePromise) {
+        await this.activeCapturePromise;
+      }
       if (input.value.trim()) {
         commitCurrentDraft();
       }
@@ -381,6 +508,17 @@ export class CommentOverlay {
         return;
       }
       this.hidePopover();
+      // Single comment with Send goes out directly (the Send click is the consent).
+      // Multiple collected comments open the review window.
+      if (!hadExistingDrafts && this.drafts.length === 1) {
+        sendBtn.disabled = true;
+        try {
+          await this.sendCurrentDrafts();
+        } finally {
+          sendBtn.disabled = false;
+        }
+        return;
+      }
       this.openPreviewModal();
     };
 
@@ -394,7 +532,11 @@ export class CommentOverlay {
     actions.append(addBtn, sendBtn);
     footer.append(sub, actions);
     this.popoverEl.append(input, footer);
+    this.positionPopover(localRect);
+    input.focus();
+  }
 
+  private positionPopover(localRect: RectTuple): void {
     // Anchor cleanly beside the highlighted region if room on the right;
     // otherwise place below (or above if near bottom) so it never covers the selection.
     const containerW = this.desc.container.clientWidth || 640;
@@ -417,8 +559,19 @@ export class CommentOverlay {
     }
     this.popoverEl.style.left = `${Math.round(left)}px`;
     this.popoverEl.style.top = `${Math.round(top)}px`;
+  }
 
-    input.focus();
+  private async sendCurrentDrafts(): Promise<void> {
+    if (this.drafts.length === 0) return;
+    const msg = formatCommentMessage(this.drafts);
+    const attachments = this.drafts
+      .filter((d): d is CommentDraftItem & { screenshotBlob: Blob } => Boolean(d.screenshotBlob))
+      .map((d) => ({ name: d.attachmentName, blob: d.screenshotBlob }));
+    await this.desc.onSend(msg, attachments);
+    this.drafts = [];
+    this.renderBatchBar();
+    this.previewModalEl.hidden = true;
+    this.setActive(false);
   }
 
   private updatePopoverSubtitle(subtitle: string): void {
@@ -460,7 +613,7 @@ export class CommentOverlay {
     this.batchBarEl.append(countLabel, reviewBtn, clearBtn);
   }
 
-  /** Shows the EXACT message (including <untrusted-page-context>) before sending. */
+  /** Shows collected comments with cropped thumbnails and a closed fold for the raw payload. */
   openPreviewModal(): void {
     if (this.drafts.length === 0) return;
     this.previewModalEl.replaceChildren();
@@ -469,13 +622,31 @@ export class CommentOverlay {
     const card = el("div", "lb-preview-card");
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-modal", "true");
-    card.setAttribute("aria-label", "Review comment message");
+    card.setAttribute("aria-label", "Review comments before sending");
 
-    const title = el("h3", "lb-preview-title", "Review before sending");
+    const title = el(
+      "h3",
+      "lb-preview-title",
+      this.drafts.length === 1 ? "Review comment" : `Review ${this.drafts.length} comments`,
+    );
     const list = el("ul", "lb-preview-items");
     this.drafts.forEach((d, idx) => {
       const li = el("li", "lb-preview-item");
-      const text = el("span", "lb-preview-item-text", `${idx + 1}. ${d.comment}`);
+      const main = el("div", "lb-preview-item-main");
+      if (d.screenshotDataUrl) {
+        const thumb = document.createElement("img");
+        thumb.className = "lb-preview-thumb";
+        thumb.src = d.screenshotDataUrl;
+        thumb.alt = `Cropped preview for comment ${idx + 1}`;
+        main.append(thumb);
+      }
+      const copy = el("div", "lb-preview-item-copy");
+      copy.append(
+        el("span", "lb-preview-item-text", `${idx + 1}. ${d.comment}`),
+        el("span", "lb-preview-item-sub", d.target.uiSubtitle),
+      );
+      main.append(copy);
+
       const remove = el("button", "lb-btn lb-btn-quiet", "Remove");
       remove.type = "button";
       remove.onclick = () => {
@@ -488,13 +659,16 @@ export class CommentOverlay {
           this.openPreviewModal();
         }
       };
-      li.append(text, remove);
+      li.append(main, remove);
       list.append(li);
     });
 
     const formatted = formatCommentMessage(this.drafts);
-    const codeLabel = el("div", "lb-preview-label", "Exact message sent to the agent:");
+    const details = document.createElement("details");
+    details.className = "lb-preview-details";
+    const summary = el("summary", "lb-preview-summary", "What the agent gets");
     const pre = el("pre", "lb-preview-payload", formatted);
+    details.append(summary, pre);
 
     const actions = el("div", "lb-preview-actions");
     const cancelBtn = el("button", "lb-btn lb-btn-quiet", "Cancel");
@@ -507,23 +681,15 @@ export class CommentOverlay {
     confirmBtn.type = "button";
     confirmBtn.onclick = async () => {
       confirmBtn.disabled = true;
-      const msg = formatCommentMessage(this.drafts);
-      const attachments = this.drafts
-        .filter((d): d is CommentDraftItem & { screenshotBlob: Blob } => Boolean(d.screenshotBlob))
-        .map((d) => ({ name: d.attachmentName, blob: d.screenshotBlob }));
       try {
-        await this.desc.onSend(msg, attachments);
-        this.drafts = [];
-        this.renderBatchBar();
-        this.previewModalEl.hidden = true;
-        this.setActive(false);
+        await this.sendCurrentDrafts();
       } finally {
         confirmBtn.disabled = false;
       }
     };
 
     actions.append(cancelBtn, confirmBtn);
-    card.append(title, list, codeLabel, pre, actions);
+    card.append(title, list, details, actions);
     this.previewModalEl.append(card);
   }
 
@@ -540,6 +706,14 @@ export class CommentOverlay {
     this.gate.setActive(false);
     window.removeEventListener("message", this.handleWindowMessage);
     window.removeEventListener("keydown", this.handleKeyDown);
+    window.removeEventListener("resize", this.handleWindowResize);
+    this.desc.container.removeEventListener("scroll", this.handleContainerScroll, true);
+    if (this.trackedIframe) {
+      this.trackedIframe.removeEventListener("load", this.handleIframeLoad);
+      this.trackedIframe = null;
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.overlayEl.remove();
     this.popoverEl.remove();
     this.batchBarEl.remove();

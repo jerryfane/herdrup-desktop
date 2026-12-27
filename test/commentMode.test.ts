@@ -166,6 +166,66 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
     ).not.toBeNull();
   });
 
+  test("single-click snap aligns to clicked element rect only when it contains our click point", () => {
+    const gate = new CommentPickGate();
+    gate.setActive(true);
+
+    // 1. Click at (100, 320); button bounding box is [32, 300, 140, 44] which contains (100, 320).
+    const p1 = gate.beginPick(
+      { x: 26, y: 296, w: 148, h: 48 },
+      { clickPoint: { x: 100, y: 320 }, allowSnap: true },
+    );
+    const snapped = gate.acceptReply(
+      {
+        type: "herdrup-pick-result",
+        nonce: p1!.nonce,
+        url_path: "/",
+        viewport: [760, 800],
+        selector: "button.cta",
+        role: "button",
+        label: "Order now",
+        text_excerpt: "Order now",
+        rect: [32, 300, 140, 44],
+      },
+      {
+        origin: "http://127.0.0.1:41234",
+        expectedOrigin: "http://127.0.0.1:41234",
+        sourceMatches: true,
+        iframeOffset: { x: 0, y: 0 },
+        containerBounds: { width: 760, height: 800 },
+      },
+    );
+    expect(snapped).not.toBeNull();
+    expect(snapped!.rect).toEqual([32, 300, 140, 44]);
+
+    // 2. Hostile page returns rect [500, 600, 100, 40] that does NOT contain clickPoint (100, 320).
+    const p2 = gate.beginPick(
+      { x: 26, y: 296, w: 148, h: 48 },
+      { clickPoint: { x: 100, y: 320 }, allowSnap: true },
+    );
+    const rejectedSnap = gate.acceptReply(
+      {
+        type: "herdrup-pick-result",
+        nonce: p2!.nonce,
+        url_path: "/",
+        viewport: [760, 800],
+        selector: "button.cta",
+        role: "button",
+        label: "Order now",
+        text_excerpt: "Order now",
+        rect: [500, 600, 100, 40],
+      },
+      {
+        origin: "http://127.0.0.1:41234",
+        expectedOrigin: "http://127.0.0.1:41234",
+        sourceMatches: true,
+        containerBounds: { width: 760, height: 800 },
+      },
+    );
+    expect(rejectedSnap).not.toBeNull();
+    expect(rejectedSnap!.rect).toEqual([26, 296, 148, 48]);
+  });
+
   test("batches multiple comments across page, PDF, and image surfaces", () => {
     const items: CommentDraftItem[] = [
       {

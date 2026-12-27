@@ -125,6 +125,8 @@ function clampNormalizedRect(r: RectTuple): [number, number, number, number] {
 export interface PendingPick {
   nonce: string;
   ourRect: RectTuple;
+  clickPoint?: { x: number; y: number };
+  allowSnap?: boolean;
   createdAt: number;
 }
 
@@ -152,12 +154,21 @@ export class CommentPickGate {
     }
   }
 
-  beginPick(ourRect: RectTuple): PendingPick | null {
+  beginPick(
+    ourRect: RectTuple,
+    opts?: { clickPoint?: { x: number; y: number }; allowSnap?: boolean },
+  ): PendingPick | null {
     if (!this.active) return null;
     this.counter++;
     const rand = Math.random().toString(36).slice(2, 10);
     const nonce = `pick_${this.counter}_${rand}`;
-    this.pending = { nonce, ourRect, createdAt: Date.now() };
+    this.pending = {
+      nonce,
+      ourRect,
+      clickPoint: opts?.clickPoint,
+      allowSnap: opts?.allowSnap,
+      createdAt: Date.now(),
+    };
     return this.pending;
   }
 
@@ -171,6 +182,8 @@ export class CommentPickGate {
       origin: string;
       expectedOrigin: string;
       sourceMatches: boolean;
+      iframeOffset?: { x: number; y: number };
+      containerBounds?: { width: number; height: number };
       disableGate?: boolean;
       sanitizeOpts?: SanitizeOptions;
     },
@@ -185,9 +198,45 @@ export class CommentPickGate {
       }
     }
 
-    const ourRect = this.pending?.ourRect ?? { x: 0, y: 0, w: 64, h: 36 };
+    const pending = this.pending;
+    const ourRect = pending?.ourRect ?? { x: 0, y: 0, w: 64, h: 36 };
     // Consume one-time nonce immediately so replays are impossible.
     this.pending = null;
+
+    // On a single click (not a user-dragged box), allow snapping our outline
+    // to the clicked element's bounding rect ONLY if the reported rect actually
+    // contains OUR click point and fits within our overlay bounds. A hostile
+    // page reporting an unrelated rect (e.g. [999, 999, 5, 5]) is rejected.
+    let resolvedRect: RectTuple = ourRect;
+    if (
+      pending?.allowSnap &&
+      pending.clickPoint &&
+      Array.isArray(msg.rect) &&
+      msg.rect.length === 4
+    ) {
+      const offX = meta.iframeOffset?.x ?? 0;
+      const offY = meta.iframeOffset?.y ?? 0;
+      const rx = finiteNumber(msg.rect[0], -1) + offX;
+      const ry = finiteNumber(msg.rect[1], -1) + offY;
+      const rw = finiteNumber(msg.rect[2], 0);
+      const rh = finiteNumber(msg.rect[3], 0);
+      const maxW = meta.containerBounds?.width ?? 4096;
+      const maxH = meta.containerBounds?.height ?? 4096;
+      const cx = pending.clickPoint.x;
+      const cy = pending.clickPoint.y;
+      const tol = 2;
+      const containsClick =
+        cx >= rx - tol && cx <= rx + rw + tol && cy >= ry - tol && cy <= ry + rh + tol;
+      if (containsClick && rw >= 12 && rh >= 12 && rw <= maxW && rh <= maxH) {
+        const clampedX = Math.max(0, Math.min(maxW - 12, rx));
+        const clampedY = Math.max(0, Math.min(maxH - 12, ry));
+        const clampedW = Math.min(maxW - clampedX, rw - Math.max(0, clampedX - rx));
+        const clampedH = Math.min(maxH - clampedY, rh - Math.max(0, clampedY - ry));
+        if (clampedW >= 12 && clampedH >= 12) {
+          resolvedRect = { x: clampedX, y: clampedY, w: clampedW, h: clampedH };
+        }
+      }
+    }
 
     const urlPath = sanitizePageField(msg.url_path ?? "/", MAX_URL_PATH, meta.sanitizeOpts) || "/";
     const selector = sanitizePageField(msg.selector ?? "", MAX_SELECTOR, meta.sanitizeOpts);
@@ -215,8 +264,8 @@ export class CommentPickGate {
       role,
       label,
       text_excerpt: textExcerpt,
-      // Always use OUR overlay coordinates for the crop rect (SPEC §9.8).
-      rect: clampRect(ourRect),
+      // Always derived from OUR overlay coordinates (or click-verified snap).
+      rect: clampRect(resolvedRect),
       uiSubtitle: subtitle.slice(0, 60),
     };
   }

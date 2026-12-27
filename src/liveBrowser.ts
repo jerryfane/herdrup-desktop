@@ -284,6 +284,7 @@ export function openSiteTab(
       );
       iframe.setAttribute("referrerpolicy", "no-referrer");
       iframe.setAttribute("title", "Live website preview");
+      iframe.addEventListener("load", syncPhoneScrollbar);
       viewportFrame.prepend(iframe);
     }
     hideStatus();
@@ -373,9 +374,22 @@ export function openSiteTab(
     void refreshSites();
   };
 
+  const syncPhoneScrollbar = () => {
+    if (!iframe?.contentWindow || !activeHandle) return;
+    try {
+      iframe.contentWindow.postMessage(
+        { type: "herdrup-phone-width", enabled: phoneWidth },
+        activeHandle.origin === "null" ? "*" : activeHandle.origin,
+      );
+    } catch {
+      // Ignore cross-origin postMessage errors before iframe load.
+    }
+  };
+
   const togglePhoneWidth = () => {
     phoneWidth = !phoneWidth;
     viewportFrame.classList.toggle("lb-viewport-phone", phoneWidth);
+    syncPhoneScrollbar();
     notifyControls();
   };
 
@@ -442,16 +456,21 @@ export function openSiteTab(
 
   const renderSiteSelect = () => {
     siteSelect.replaceChildren();
-    if (sites.length === 0) {
-      const opt = el("option", "", "No running sites");
-      opt.value = "";
-      siteSelect.append(opt);
+    // With 0 or 1 site, hide the site picker so the address bar is not duplicated.
+    if (sites.length < 2) {
+      siteSelect.hidden = true;
       siteSelect.disabled = true;
       return;
     }
+    siteSelect.hidden = false;
     siteSelect.disabled = false;
+    const hostCounts = new Map<string, number>();
     for (const s of sites) {
-      const label = s.process ? `${s.host_label} (${s.process})` : s.host_label;
+      hostCounts.set(s.host_label, (hostCounts.get(s.host_label) ?? 0) + 1);
+    }
+    for (const s of sites) {
+      const needsDisambig = (hostCounts.get(s.host_label) ?? 0) > 1;
+      const label = needsDisambig && s.process ? `${s.host_label} (${s.process})` : s.host_label;
       const opt = el("option", "", label);
       opt.value = s.id;
       if (s.id === selectedSiteId) opt.selected = true;

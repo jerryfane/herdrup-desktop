@@ -875,7 +875,22 @@ window.addEventListener("message",function(ev){
  if(ev.source!==window.parent)return;
  if(APP_ORIGIN!=="*"&&ev.origin!==APP_ORIGIN)return;
  const d=ev.data;
- if(!d||d.type!=="herdrup-pick-query"||typeof d.nonce!=="string")return;
+ if(!d)return;
+ if(d.type==="herdrup-phone-width"){
+  let st=document.getElementById("__herdrup_phone_sb");
+  if(d.enabled){
+   if(!st){
+    st=document.createElement("style");
+    st.id="__herdrup_phone_sb";
+    st.textContent="html,body{scrollbar-width:none!important;}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;}";
+    (document.head||document.documentElement).appendChild(st);
+   }
+  }else if(st){
+   st.remove();
+  }
+  return;
+ }
+ if(d.type!=="herdrup-pick-query"||typeof d.nonce!=="string")return;
  const el=document.elementFromPoint(Number(d.x)||0,Number(d.y)||0);
  const r=el?el.getBoundingClientRect():{left:0,top:0,width:0,height:0};
  const role=(el&&(el.getAttribute("role")||el.tagName.toLowerCase()))||"";
@@ -893,6 +908,15 @@ window.addEventListener("message",function(ev){
   rect:[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]
  },ev.origin);
 });
+let scrollPending=false;
+window.addEventListener("scroll",function(){
+ if(scrollPending)return;
+ scrollPending=true;
+ requestAnimationFrame(function(){
+  scrollPending=false;
+  try{window.parent.postMessage({type:"herdrup-page-scrolled"},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
+ });
+},{passive:true,capture:true});
 })();</script>`, string(appOriginJSON))
 
 	lower := bytes.ToLower(body)
