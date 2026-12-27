@@ -2,6 +2,9 @@ package siteproxy
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -25,55 +28,36 @@ import (
 )
 
 const (
-	bootstrapPath          = "/_herdrup_start"
-	maxProxyRequestBody    = 10 << 20 // 10 MiB (SITE-API.md)
-	maxAggregateBodyBytes  = 32 << 20 // 32 MiB aggregate in-flight body cap across concurrent requests
-	maxConcurrentConns     = 32       // Max concurrent TCP connections per per-tab loopback listener
-	maxWSFrameBytes        = 4 << 20  // 4 MiB (SITE-API.md)
-	maxHTMLInjectBytes     = 2 << 20  // Only inject picker helper into HTML <= 2 MiB
-	readHeaderTimeout     = 5 * time.Second
-	readBodyTimeout       = 15 * time.Second
-	idleTimeout           = 30 * time.Second
-	defaultShutdownWait   = 2 * time.Second
-	defaultStartLinkTTL   = 30 * time.Second
+	bootstrapPath            = "/_herdrup_start"
+	cookieAPIPath            = "/_herdrup_cookies"
+	cookieTokenHeader        = "X-Herdrup-Cookie-Token"
+	maxCookieAssignmentBytes = 8 << 10  // 8 KiB max single document.cookie write
+	maxProxyRequestBody      = 10 << 20 // 10 MiB (SITE-API.md)
+	maxAggregateBodyBytes    = 32 << 20 // 32 MiB aggregate in-flight body cap across concurrent requests
+	maxConcurrentConns       = 32       // Max concurrent TCP connections per per-tab loopback listener
+	maxWSFrameBytes          = 4 << 20  // 4 MiB (SITE-API.md)
+	htmlHeadInspectLimit     = 8 << 10  // Inspect up to 8 KiB prefix for <head>/<!doctype> before streaming
+	readHeaderTimeout        = 5 * time.Second
+	readBodyTimeout          = 15 * time.Second
+	idleTimeout              = 30 * time.Second
+	defaultShutdownWait      = 2 * time.Second
+	defaultStartLinkTTL      = 30 * time.Second
 )
-
-// SecurityPolicy controls the loopback listener's defenses. Every field defaults
-// to true in production; tests may flip individual flags to prove that a test
-// fails when the corresponding protection is switched off.
-type SecurityPolicy struct {
-	CheckHost         bool
-	CheckSecFetchSite bool
-	CheckOrigin       bool
-	OneTimeStart      bool
-	FrameAncestors    bool
-	NoReferrer        bool
-}
-
-// DefaultSecurityPolicy returns the full production defense set.
-func DefaultSecurityPolicy() SecurityPolicy {
-	return SecurityPolicy{
-		CheckHost:         true,
-		CheckSecFetchSite: true,
-		CheckOrigin:       true,
-		OneTimeStart:      true,
-		FrameAncestors:    true,
-		NoReferrer:        true,
-	}
-}
 
 // TabOptions configures one per-tab loopback listener.
 type TabOptions struct {
 	PaneID string
 	SiteID string
+	// UpstreamHost is the optional host:port label of the upstream site
+	// (e.g. "localhost:8000") used to rewrite Origin and Referer headers.
+	// When empty, NewTabProxy resolves it via Backend.ListSites.
+	UpstreamHost string
 	// AppOrigin is the exact origin of the hosting app window (e.g. "mygo://app"
-	// or "http://127.0.0.1:5173"). Used for frame-ancestors and picker postMessage.
+	// or "http://127.0.0.1:5173"). Used for frame-ancestors and helper postMessage.
 	AppOrigin string
-	// InjectPicker enables the tiny passive picker helper in HTML responses so
-	// Comment Mode can resolve element metadata on OUR overlay click (one-time nonce).
+	// InjectPicker enables the tiny passive helper in HTML responses for
+	// Comment Mode, navigation reporting, and per-tab document.cookie access.
 	InjectPicker bool
-	// Policy overrides defenses (for security proving tests only). Nil uses defaults.
-	Policy *SecurityPolicy
 }
 
 // TabHandle is the metadata returned to the UI when a local site tab is opened.
@@ -99,11 +83,18 @@ type TabHandle struct {
 //     location.replace() so all subsequent requests are same-origin.
 //   - After bootstrap, HTTP requests must carry Sec-Fetch-Site: same-origin
 //     (rejecting missing, none, same-site, and cross-site) plus exact Host and
-//     non-foreign Origin. This blocks external web pages, direct address-bar
-//     loads, DNS rebinding, and other live-browser tabs on 127.0.0.1:<otherPort>
+//     non-foreign Origin (Origin: null is accepted only alongside
+//     Sec-Fetch-Site: same-origin, as browsers send it on form POSTs under
+//     no-referrer). This blocks external web pages, direct address-bar loads,
+//     DNS rebinding, and other live-browser tabs on 127.0.0.1:<otherPort>
 //     (which browsers label same-site, not same-origin). WebSocket upgrades
 //     require exact Origin == this tab's origin (and Sec-Fetch-Site: same-origin
 //     when sent by the engine).
+//   - Cookie isolation: upstream Set-Cookie headers stay inside this tab's
+//     in-memory jar and never reach the browser. Non-HttpOnly cookies are
+//     exposed to the page's own document.cookie via a same-origin endpoint
+//     protected by Sec-Fetch-Site: same-origin and a per-tab token; HttpOnly
+//     cookies are never readable or writable by script.
 //   - Local same-user processes: any local process running as the same OS user
 //     can connect to 127.0.0.1:<port> and forge Host, Origin, and Sec-Fetch-Site
 //     headers (and can already reach local loopback services directly). This
@@ -113,14 +104,15 @@ type TabProxy struct {
 	paneID         string
 	siteID         string
 	appOrigin      string
+	upstreamOrigin string // "http://localhost:<upstreamPort>"
 	host           string // "127.0.0.1:<port>"
 	origin         string // "http://<host>"
 	port           int
 	startToken     string
 	startExpiresAt time.Time
 	startUsed      atomic.Bool
+	cookieToken    string
 	injectPick     bool
-	policy         SecurityPolicy
 	jar            *tabCookieJar
 
 	backend Backend
@@ -130,10 +122,10 @@ type TabProxy struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	closeOnce       sync.Once
-	inFlightBody    atomic.Int64
-	wsMu            sync.Mutex
-	wsConns         map[*websocket.Conn]struct{}
+	closeOnce    sync.Once
+	inFlightBody atomic.Int64
+	wsMu         sync.Mutex
+	wsConns      map[*websocket.Conn]struct{}
 }
 
 // limitListener caps concurrent accepted TCP connections on the loopback listener.
@@ -181,6 +173,8 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		return nil, err
 	}
 
+	upstreamOrigin := resolveUpstreamOrigin(backend, opts.PaneID, opts.SiteID, opts.UpstreamHost)
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("siteproxy: listen: %w", err)
@@ -189,12 +183,8 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 
 	tabTok := randomHex(12)
 	startTok := randomHex(16)
+	cookieTok := randomHex(16)
 	host := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-
-	policy := DefaultSecurityPolicy()
-	if opts.Policy != nil {
-		policy = *opts.Policy
-	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &TabProxy{
@@ -202,13 +192,14 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		paneID:         opts.PaneID,
 		siteID:         opts.SiteID,
 		appOrigin:      appOrigin,
+		upstreamOrigin: upstreamOrigin,
 		host:           host,
 		origin:         "http://" + host,
 		port:           port,
 		startToken:     startTok,
 		startExpiresAt: time.Now().Add(defaultStartLinkTTL),
+		cookieToken:    cookieTok,
 		injectPick:     opts.InjectPicker,
-		policy:         policy,
 		jar:            newTabCookieJar(),
 		backend:        backend,
 		ln:             ln,
@@ -228,6 +219,32 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		_ = p.srv.Serve(limitedLn)
 	}()
 	return p, nil
+}
+
+func resolveUpstreamOrigin(backend Backend, paneID, siteID, hostHint string) string {
+	if h := strings.TrimSpace(hostHint); h != "" {
+		if strings.HasPrefix(h, "http://") || strings.HasPrefix(h, "https://") {
+			return strings.TrimRight(h, "/")
+		}
+		return "http://" + h
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res, err := backend.ListSites(ctx, paneID)
+	if err != nil {
+		return ""
+	}
+	for _, s := range res.Sites {
+		if s.ID == siteID {
+			if s.HostLabel != "" {
+				return "http://" + s.HostLabel
+			}
+			if s.Port > 0 {
+				return fmt.Sprintf("http://localhost:%d", s.Port)
+			}
+		}
+	}
+	return ""
 }
 
 // Handle returns the public handle for the UI.
@@ -271,7 +288,7 @@ func (p *TabProxy) Close() error {
 }
 
 func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Always set baseline security headers first (frame-ancestors + Referrer-Policy on every response).
+	// Always set frame-ancestors first on every response.
 	p.setBaseSecurityHeaders(w)
 
 	// 0. Reject request smuggling / duplicate security headers (ATTACK-ios-code #7).
@@ -290,7 +307,7 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 1. Exact Host check (defeats DNS rebinding).
-	if p.policy.CheckHost && !strings.EqualFold(r.Host, p.host) {
+	if !strings.EqualFold(r.Host, p.host) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}
@@ -304,18 +321,14 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 3. WebSocket upgrade path: browsers always send Origin (Chromium omits
 	// Sec-Fetch-Site on WebSocket upgrades, while WebKit sends same-origin).
 	if isWebSocketUpgrade(r) {
-		if p.policy.CheckOrigin {
-			orig := strings.TrimSpace(r.Header.Get("Origin"))
-			if orig == "" || strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
-				http.Error(w, "forbidden websocket origin", http.StatusForbidden)
-				return
-			}
+		orig := strings.TrimSpace(r.Header.Get("Origin"))
+		if orig == "" || strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
+			http.Error(w, "forbidden websocket origin", http.StatusForbidden)
+			return
 		}
-		if p.policy.CheckSecFetchSite {
-			if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && !strings.EqualFold(sfs, "same-origin") {
-				http.Error(w, "forbidden websocket fetch site", http.StatusForbidden)
-				return
-			}
+		if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && !strings.EqualFold(sfs, "same-origin") {
+			http.Error(w, "forbidden websocket fetch site", http.StatusForbidden)
+			return
 		}
 		p.handleWebSocket(w, r)
 		return
@@ -323,35 +336,35 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 4. All non-bootstrap HTTP requests require Sec-Fetch-Site: same-origin
 	// (never missing, none, same-site, or cross-site).
-	if p.policy.CheckSecFetchSite {
-		sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
-		if !strings.EqualFold(sfs, "same-origin") {
-			http.Error(w, "forbidden fetch site", http.StatusForbidden)
+	sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
+	if !strings.EqualFold(sfs, "same-origin") {
+		http.Error(w, "forbidden fetch site", http.StatusForbidden)
+		return
+	}
+
+	// 5. Refuse any foreign Origin header. Accept Origin: null ONLY alongside
+	// Sec-Fetch-Site: same-origin (verified in step 4 above), which browsers
+	// send on same-origin form POSTs when a page sets Referrer-Policy: no-referrer.
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
+		if !strings.EqualFold(orig, p.origin) && !strings.EqualFold(orig, "null") {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
 		}
 	}
 
-	// 5. Refuse Origin: null and any foreign Origin header.
-	if p.policy.CheckOrigin {
-		if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
-			if strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
-				http.Error(w, "forbidden origin", http.StatusForbidden)
-				return
-			}
-		}
+	// 6. Per-tab same-origin document.cookie endpoint (protected by steps 1, 4, 5
+	// plus the per-tab secret token known only to the injected helper).
+	if r.URL.Path == cookieAPIPath {
+		p.handleCookieAPI(w, r)
+		return
 	}
 
-	// 6. Standard streaming HTTP proxy path.
+	// 7. Standard streaming HTTP proxy path.
 	p.handleHTTP(w, r)
 }
 
 func (p *TabProxy) setBaseSecurityHeaders(w http.ResponseWriter) {
-	if p.policy.NoReferrer {
-		w.Header().Set("Referrer-Policy", "no-referrer")
-	}
-	if p.policy.FrameAncestors {
-		w.Header().Set("Content-Security-Policy", "frame-ancestors "+p.appOrigin)
-	}
+	w.Header().Set("Content-Security-Policy", "frame-ancestors "+p.appOrigin)
 }
 
 func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -359,24 +372,20 @@ func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if p.policy.CheckOrigin {
-		if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
-			if strings.EqualFold(orig, "null") || (!strings.EqualFold(orig, p.appOrigin) && !strings.EqualFold(orig, p.origin)) {
-				http.Error(w, "forbidden origin", http.StatusForbidden)
-				return
-			}
-		}
-	}
-	if p.policy.CheckSecFetchSite {
-		sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
-		mode := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")))
-		dest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")))
-		if (sfs != "cross-site" && sfs != "same-site" && sfs != "same-origin") ||
-			mode != "navigate" ||
-			(dest != "iframe" && dest != "document") {
-			http.Error(w, "forbidden bootstrap navigation", http.StatusForbidden)
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
+		if strings.EqualFold(orig, "null") || (!strings.EqualFold(orig, p.appOrigin) && !strings.EqualFold(orig, p.origin)) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
 		}
+	}
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	mode := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")))
+	dest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")))
+	if (sfs != "cross-site" && sfs != "same-site" && sfs != "same-origin") ||
+		mode != "navigate" ||
+		(dest != "iframe" && dest != "document") {
+		http.Error(w, "forbidden bootstrap navigation", http.StatusForbidden)
+		return
 	}
 
 	tok := r.URL.Query().Get("t")
@@ -388,7 +397,7 @@ func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "start link expired", http.StatusForbidden)
 		return
 	}
-	if p.policy.OneTimeStart && !p.startUsed.CompareAndSwap(false, true) {
+	if !p.startUsed.CompareAndSwap(false, true) {
 		http.Error(w, "start link already used", http.StatusForbidden)
 		return
 	}
@@ -397,13 +406,46 @@ func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	nextJSON, _ := json.Marshal(nextPath)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if p.policy.FrameAncestors {
-		w.Header().Set("Content-Security-Policy", "frame-ancestors "+p.appOrigin+"; default-src 'none'; script-src 'unsafe-inline'")
-	} else {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'")
-	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors "+p.appOrigin+"; default-src 'none'; script-src 'unsafe-inline'")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, "<!doctype html><meta charset=\"utf-8\"><script>location.replace(%s);</script>", string(nextJSON))
+}
+
+func (p *TabProxy) handleCookieAPI(w http.ResponseWriter, r *http.Request) {
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get(cookieTokenHeader)), []byte(p.cookieToken)) != 1 {
+		http.Error(w, "forbidden cookie access", http.StatusForbidden)
+		return
+	}
+	reqPath := sanitizeNextPath(r.URL.Query().Get("path"))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	switch r.Method {
+	case http.MethodGet:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, p.jar.jsCookieHeader(reqPath, time.Now()))
+	case http.MethodPost:
+		orig := strings.TrimSpace(r.Header.Get("Origin"))
+		if orig == "" || !strings.EqualFold(orig, p.origin) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxCookieAssignmentBytes+1))
+		if err != nil {
+			http.Error(w, "failed reading cookie", http.StatusBadRequest)
+			return
+		}
+		if len(raw) > maxCookieAssignmentBytes {
+			http.Error(w, "cookie too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		p.jar.setFromJS(reqPath, string(raw), time.Now())
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
@@ -417,7 +459,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	headers := forwardRequestHeaders(r.Header)
+	headers := forwardRequestHeaders(r.Header, p.origin, p.upstreamOrigin, r.Method)
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
 	}
@@ -488,6 +530,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	contentType := ""
 	contentEncoding := ""
+	hasReferrerPolicy := false
 	var upstreamCSPs []string
 	var setCookies []string
 	for _, h := range opened.Headers {
@@ -498,7 +541,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		lower := strings.ToLower(h.Name)
 		switch lower {
 		case "connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection",
-			"x-frame-options", "referrer-policy", "content-length":
+			"x-frame-options", "content-length":
 			continue
 		case "set-cookie":
 			setCookies = append(setCookies, h.Value)
@@ -506,6 +549,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		case "content-security-policy":
 			upstreamCSPs = append(upstreamCSPs, h.Value)
 			continue
+		case "referrer-policy":
+			hasReferrerPolicy = true
 		case "content-type":
 			contentType = h.Value
 		case "content-encoding":
@@ -515,18 +560,10 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.jar.storeFromHeaders(r.URL.Path, setCookies, time.Now())
 
-	// Enforce our Referrer-Policy and frame-ancestors on top of any upstream headers.
-	if p.policy.NoReferrer {
-		w.Header().Set("Referrer-Policy", "no-referrer")
-	}
-	w.Header().Del("Content-Security-Policy")
-	if p.policy.FrameAncestors {
-		w.Header().Add("Content-Security-Policy", "frame-ancestors "+p.appOrigin)
-	}
-	for _, uCSP := range upstreamCSPs {
-		if cleaned := stripFrameAncestors(uCSP); cleaned != "" {
-			w.Header().Add("Content-Security-Policy", cleaned)
-		}
+	// Default to same-origin Referrer-Policy when upstream does not set one:
+	// keeps referrers off external origins without triggering Origin: null on form POSTs.
+	if !hasReferrerPolicy {
+		w.Header().Set("Referrer-Policy", "same-origin")
 	}
 
 	status := opened.Status
@@ -534,68 +571,40 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 
-	// If HTML, uncompressed, and picker injection is enabled, buffer up to maxHTMLInjectBytes
-	// and append the passive nonce-gated picker script before </body>.
+	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	canDecodeEnc := enc == "" || enc == "identity" || enc == "gzip" || enc == "deflate"
 	canInject := p.injectPick &&
 		!isDownload &&
-		contentEncoding == "" &&
-		strings.Contains(strings.ToLower(contentType), "text/html") &&
-		status >= 200 && status < 300
+		r.Method != http.MethodHead &&
+		canDecodeEnc &&
+		isHTMLContentType(contentType) &&
+		status != http.StatusNoContent &&
+		status != http.StatusNotModified &&
+		status >= 200
+
+	scriptNonce := ""
+	if canInject {
+		scriptNonce = randomHex(16)
+	}
+
+	w.Header().Del("Content-Security-Policy")
+	w.Header().Add("Content-Security-Policy", "frame-ancestors "+p.appOrigin)
+	for _, uCSP := range upstreamCSPs {
+		cleaned := stripFrameAncestors(uCSP)
+		if cleaned == "" {
+			continue
+		}
+		if canInject {
+			cleaned = allowHelperInCSP(cleaned, scriptNonce, p.origin)
+		}
+		w.Header().Add("Content-Security-Policy", cleaned)
+	}
 
 	if canInject {
-		var buf bytes.Buffer
-		tooBig := false
-		for {
-			frame, err := stream.NextFrame(reqCtx)
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				if buf.Len() == 0 {
-					writeBackendError(w, err)
-					return
-				}
-				break
-			}
-			switch frame.Type {
-			case "chunk":
-				chunk, err := base64.StdEncoding.DecodeString(frame.DataBase64)
-				if err != nil {
-					continue
-				}
-				if !tooBig && buf.Len()+len(chunk) > maxHTMLInjectBytes {
-					tooBig = true
-					w.Header().Del("Content-Length")
-					w.WriteHeader(status)
-					_, _ = w.Write(buf.Bytes())
-					buf.Reset()
-					_, _ = w.Write(chunk)
-				} else if tooBig {
-					_, _ = w.Write(chunk)
-				} else {
-					buf.Write(chunk)
-				}
-			case "end":
-				if !tooBig {
-					out := injectPickerScript(buf.Bytes(), p.appOrigin)
-					w.Header().Set("Content-Length", strconv.Itoa(len(out)))
-					w.WriteHeader(status)
-					_, _ = w.Write(out)
-				}
-				return
-			case "error":
-				if !tooBig && buf.Len() == 0 && frame.Error != nil {
-					writeBackendError(w, frame.Error)
-				}
-				return
-			}
+		if enc == "gzip" || enc == "deflate" {
+			w.Header().Del("Content-Encoding")
 		}
-		if !tooBig {
-			out := injectPickerScript(buf.Bytes(), p.appOrigin)
-			w.Header().Set("Content-Length", strconv.Itoa(len(out)))
-			w.WriteHeader(status)
-			_, _ = w.Write(out)
-		}
+		p.streamHTMLWithHelper(reqCtx, w, stream, status, enc, scriptNonce)
 		return
 	}
 
@@ -628,6 +637,350 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// streamHTMLWithHelper streams an HTML response (uncompressed, gzip, or deflate),
+// injects the helper script right after <head> (or <!doctype ...> / byte 0) as
+// soon as the initial prefix arrives, and streams all subsequent chunks live
+// without buffering the full document.
+func (p *TabProxy) streamHTMLWithHelper(
+	ctx context.Context,
+	w http.ResponseWriter,
+	stream HTTPStream,
+	status int,
+	enc string,
+	scriptNonce string,
+) {
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		for {
+			frame, err := stream.NextFrame(ctx)
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					_ = pw.CloseWithError(err)
+				}
+				return
+			}
+			switch frame.Type {
+			case "chunk":
+				chunk, err := base64.StdEncoding.DecodeString(frame.DataBase64)
+				if err != nil {
+					continue
+				}
+				if _, err := pw.Write(chunk); err != nil {
+					return
+				}
+			case "end":
+				return
+			case "error":
+				if frame.Error != nil {
+					_ = pw.CloseWithError(frame.Error)
+				}
+				return
+			}
+		}
+	}()
+	defer pr.Close()
+
+	var reader io.Reader = pr
+	var closeDec func()
+	switch enc {
+	case "gzip":
+		gz, err := gzip.NewReader(pr)
+		if err != nil {
+			// Empty or malformed gzip body: finish cleanly.
+			w.WriteHeader(status)
+			return
+		}
+		reader = gz
+		closeDec = func() { _ = gz.Close() }
+	case "deflate":
+		// RFC 7230 deflate is zlib-wrapped, though some servers send raw deflate.
+		// Peek the first 2 bytes to choose zlib vs raw flate.
+		var head [2]byte
+		n, err := io.ReadFull(pr, head[:])
+		if n == 0 && err != nil {
+			w.WriteHeader(status)
+			return
+		}
+		combined := io.MultiReader(bytes.NewReader(head[:n]), pr)
+		if zr, zerr := zlib.NewReader(combined); zerr == nil {
+			reader = zr
+			closeDec = func() { _ = zr.Close() }
+		} else {
+			fr := flate.NewReader(io.MultiReader(bytes.NewReader(head[:n]), pr))
+			reader = fr
+			closeDec = func() { _ = fr.Close() }
+		}
+	}
+	if closeDec != nil {
+		defer closeDec()
+	}
+
+	helper := buildHelperScript(p.appOrigin, p.cookieToken, scriptNonce)
+	flusher, canFlush := w.(http.Flusher)
+
+	// Buffer only until we see <head...>, <html>, htmlHeadInspectLimit, or EOF,
+	// so streaming SSR pages flush immediately after the head chunk.
+	var prefix bytes.Buffer
+	buf := make([]byte, 4096)
+	wroteHeader := false
+
+	flushPrefix := func() {
+		if wroteHeader {
+			return
+		}
+		wroteHeader = true
+		out := injectHelperIntoPrefix(prefix.Bytes(), helper)
+		w.WriteHeader(status)
+		if len(out) > 0 {
+			_, _ = w.Write(out)
+		}
+		if canFlush {
+			flusher.Flush()
+		}
+	}
+
+	for {
+		n, err := reader.Read(buf)
+		if n > 0 {
+			if !wroteHeader {
+				prefix.Write(buf[:n])
+				if hasInjectionPoint(prefix.Bytes()) || prefix.Len() >= htmlHeadInspectLimit {
+					flushPrefix()
+				}
+			} else {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					return
+				}
+				if canFlush {
+					flusher.Flush()
+				}
+			}
+		}
+		if err != nil {
+			if !wroteHeader {
+				flushPrefix()
+			}
+			return
+		}
+	}
+}
+
+func isHTMLContentType(ct string) bool {
+	lower := strings.ToLower(ct)
+	return strings.Contains(lower, "text/html") || strings.Contains(lower, "application/xhtml+xml")
+}
+
+// hasInjectionPoint reports whether prefix already contains an opening <head...>
+// tag where the helper script should be inserted immediately.
+func hasInjectionPoint(prefix []byte) bool {
+	return findHeadEndIndex(prefix) >= 0
+}
+
+// findHeadEndIndex finds the byte offset immediately after the first opening
+// <head> or <head ...> tag, or -1 if not found.
+func findHeadEndIndex(b []byte) int {
+	lower := bytes.ToLower(b)
+	idx := 0
+	for {
+		pos := bytes.Index(lower[idx:], []byte("<head"))
+		if pos < 0 {
+			return -1
+		}
+		pos += idx
+		after := pos + len("<head")
+		if after >= len(lower) {
+			return -1
+		}
+		c := lower[after]
+		if c == '>' {
+			return after + 1
+		}
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '/' {
+			end := bytes.IndexByte(lower[after:], '>')
+			if end < 0 {
+				return -1
+			}
+			return after + end + 1
+		}
+		idx = after
+	}
+}
+
+func injectHelperIntoPrefix(prefix []byte, helper []byte) []byte {
+	if ins := findHeadEndIndex(prefix); ins >= 0 {
+		out := make([]byte, 0, len(prefix)+len(helper))
+		out = append(out, prefix[:ins]...)
+		out = append(out, helper...)
+		out = append(out, prefix[ins:]...)
+		return out
+	}
+	start := 0
+	if bytes.HasPrefix(prefix, []byte{0xef, 0xbb, 0xbf}) {
+		start = 3
+	}
+	pos := start
+	for pos < len(prefix) && (prefix[pos] == ' ' || prefix[pos] == '\t' || prefix[pos] == '\r' || prefix[pos] == '\n' || prefix[pos] == '\f') {
+		pos++
+	}
+	rest := prefix[pos:]
+	if len(rest) >= len("<!doctype") && bytes.EqualFold(rest[:len("<!doctype")], []byte("<!doctype")) {
+		if end := bytes.IndexByte(rest, '>'); end >= 0 {
+			ins := pos + end + 1
+			out := make([]byte, 0, len(prefix)+len(helper))
+			out = append(out, prefix[:ins]...)
+			out = append(out, helper...)
+			out = append(out, prefix[ins:]...)
+			return out
+		}
+	}
+	out := make([]byte, 0, len(prefix)+len(helper))
+	out = append(out, prefix[:start]...)
+	out = append(out, helper...)
+	out = append(out, prefix[start:]...)
+	return out
+}
+
+// allowHelperInCSP adjusts an upstream Content-Security-Policy so that ONLY
+// our per-response nonced helper script can run and call our same-origin cookie
+// endpoint, without adding 'unsafe-inline' or weakening the site's policy.
+func allowHelperInCSP(csp, nonce, tabOrigin string) string {
+	if strings.TrimSpace(csp) == "" || nonce == "" {
+		return csp
+	}
+	nonceToken := "'nonce-" + nonce + "'"
+	policies := strings.Split(csp, ",")
+	for i, pol := range policies {
+		rawDirs := strings.Split(pol, ";")
+		type dirEntry struct {
+			name   string
+			values []string
+		}
+		var dirs []dirEntry
+		scriptIdx := -1
+		scriptElemIdx := -1
+		defaultIdx := -1
+		connectIdx := -1
+		for _, rd := range rawDirs {
+			fields := strings.Fields(strings.TrimSpace(rd))
+			if len(fields) == 0 {
+				continue
+			}
+			name := strings.ToLower(fields[0])
+			idx := len(dirs)
+			dirs = append(dirs, dirEntry{name: name, values: fields[1:]})
+			switch name {
+			case "script-src":
+				scriptIdx = idx
+			case "script-src-elem":
+				scriptElemIdx = idx
+			case "default-src":
+				defaultIdx = idx
+			case "connect-src":
+				connectIdx = idx
+			}
+		}
+
+		// Determine effective script directive controlling inline <script>.
+		effIdx := -1
+		if scriptElemIdx >= 0 {
+			effIdx = scriptElemIdx
+		} else if scriptIdx >= 0 {
+			effIdx = scriptIdx
+		} else if defaultIdx >= 0 {
+			effIdx = defaultIdx
+		}
+		if effIdx >= 0 && cspDirectiveBlocksInlineScript(dirs[effIdx].values) {
+			if effIdx == defaultIdx {
+				// Copy default-src into a new script-src with our nonce so we
+				// don't widen other directives governed by default-src.
+				vals := filterOutNone(dirs[defaultIdx].values)
+				vals = append(vals, nonceToken)
+				dirs = append(dirs, dirEntry{name: "script-src", values: vals})
+			} else {
+				vals := filterOutNone(dirs[effIdx].values)
+				vals = append(vals, nonceToken)
+				dirs[effIdx].values = vals
+			}
+		}
+
+		// Ensure same-origin XHR to /_herdrup_cookies is permitted if connect-src
+		// or default-src restricts connections without 'self'.
+		effConn := connectIdx
+		if effConn < 0 {
+			effConn = defaultIdx
+		}
+		if effConn >= 0 && !cspAllowsSelf(dirs[effConn].values, tabOrigin) {
+			if effConn == defaultIdx {
+				vals := filterOutNone(dirs[defaultIdx].values)
+				vals = append(vals, "'self'")
+				dirs = append(dirs, dirEntry{name: "connect-src", values: vals})
+			} else {
+				vals := filterOutNone(dirs[effConn].values)
+				vals = append(vals, "'self'")
+				dirs[effConn].values = vals
+			}
+		}
+
+		rebuilt := make([]string, 0, len(dirs))
+		for _, d := range dirs {
+			if len(d.values) == 0 {
+				rebuilt = append(rebuilt, d.name)
+			} else {
+				rebuilt = append(rebuilt, d.name+" "+strings.Join(d.values, " "))
+			}
+		}
+		policies[i] = strings.Join(rebuilt, "; ")
+	}
+	return strings.Join(policies, ", ")
+}
+
+func cspDirectiveBlocksInlineScript(vals []string) bool {
+	hasUnsafeInline := false
+	hasNonceOrHash := false
+	for _, v := range vals {
+		lv := strings.ToLower(v)
+		if lv == "'unsafe-inline'" {
+			hasUnsafeInline = true
+		}
+		if strings.HasPrefix(lv, "'nonce-") ||
+			strings.HasPrefix(lv, "'sha256-") ||
+			strings.HasPrefix(lv, "'sha384-") ||
+			strings.HasPrefix(lv, "'sha512-") ||
+			lv == "'strict-dynamic'" {
+			hasNonceOrHash = true
+		}
+	}
+	// If 'unsafe-inline' is present WITHOUT a nonce/hash/strict-dynamic,
+	// inline scripts are already allowed and adding a nonce would disable
+	// the site's own 'unsafe-inline' scripts.
+	if hasUnsafeInline && !hasNonceOrHash {
+		return false
+	}
+	return true
+}
+
+func cspAllowsSelf(vals []string, tabOrigin string) bool {
+	for _, v := range vals {
+		lv := strings.ToLower(v)
+		if lv == "'self'" || lv == "*" || lv == "http:" || strings.EqualFold(v, tabOrigin) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterOutNone(vals []string) []string {
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		if strings.EqualFold(v, "'none'") {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func (p *TabProxy) writeExternalRedirectNotice(w http.ResponseWriter, targetURL string) {
@@ -701,7 +1054,9 @@ func validHeaderValue(val string) bool {
 
 func (p *TabProxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	subprotocols := parseSubprotocols(r.Header.Get("Sec-WebSocket-Protocol"))
-	wsHeaders := forwardRequestHeaders(r.Header)
+	// site.ws.open already sets Host and Origin on the upstream upgrade (SITE-API.md),
+	// so do not duplicate Origin in forwarded WS headers.
+	wsHeaders := forwardRequestHeaders(r.Header, p.origin, "", r.Method)
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		wsHeaders = append(wsHeaders, SiteHeader{Name: "cookie", Value: jarCookies})
 	}
@@ -971,8 +1326,9 @@ func parseSubprotocols(hdr string) []string {
 	return out
 }
 
-func forwardRequestHeaders(hdr http.Header) []SiteHeader {
+func forwardRequestHeaders(hdr http.Header, tabOrigin, upstreamOrigin, method string) []SiteHeader {
 	var out []SiteHeader
+	hasAcceptEncoding := false
 	for k, vals := range hdr {
 		lower := strings.ToLower(k)
 		switch lower {
@@ -981,12 +1337,48 @@ func forwardRequestHeaders(hdr http.Header) []SiteHeader {
 			"sec-websocket-protocol", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
 			"origin", "referer", "cookie":
 			continue
+		case "accept-encoding":
+			hasAcceptEncoding = true
+			continue
 		}
 		for _, v := range vals {
 			out = append(out, SiteHeader{Name: lower, Value: v})
 		}
 	}
+	// Ask the upstream for identity or gzip only so HTML can be decoded for helper
+	// injection instead of arriving as br/zstd.
+	if hasAcceptEncoding {
+		out = append(out, SiteHeader{Name: "accept-encoding", Value: "gzip, identity"})
+	}
+	if upstreamOrigin != "" {
+		orig := strings.TrimSpace(hdr.Get("Origin"))
+		isMutating := method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
+		if orig != "" || isMutating {
+			out = append(out, SiteHeader{Name: "origin", Value: upstreamOrigin})
+		}
+		if ref := strings.TrimSpace(hdr.Get("Referer")); ref != "" {
+			if rewritten, ok := rewriteRefererToUpstream(ref, tabOrigin, upstreamOrigin); ok {
+				out = append(out, SiteHeader{Name: "referer", Value: rewritten})
+			}
+		}
+	}
 	return out
+}
+
+func rewriteRefererToUpstream(referer, tabOrigin, upstreamOrigin string) (string, bool) {
+	u, err := url.Parse(referer)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", false
+	}
+	refOrigin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	if !strings.EqualFold(refOrigin, tabOrigin) {
+		return "", false
+	}
+	rest := u.RequestURI()
+	if !strings.HasPrefix(rest, "/") {
+		rest = "/" + rest
+	}
+	return upstreamOrigin + rest, true
 }
 
 // stripFrameAncestors removes every frame-ancestors directive from every
@@ -1043,13 +1435,60 @@ func writeBackendError(w http.ResponseWriter, err error) {
 	http.Error(w, "site unavailable", http.StatusBadGateway)
 }
 
-// injectPickerScript injects a tiny passive message listener into local site HTML
-// so Comment Mode can resolve DOM element metadata strictly in answer to a
-// one-time-nonce query from our own appOrigin.
-func injectPickerScript(body []byte, appOrigin string) []byte {
+// buildHelperScript builds the injected <script> that runs at the top of <head>
+// before page scripts:
+//  1. Exposes non-HttpOnly cookies from this tab's per-tab jar on document.cookie
+//     via synchronous same-origin XHR to /_herdrup_cookies with the per-tab token.
+//  2. Handles navigation commands (reload, back, goto) with nonce acks and reports
+//     nav state changes to appOrigin.
+//  3. Resolves DOM element metadata for Comment Mode on a one-time nonce query
+//     from appOrigin, and syncs phone-width scrollbar styling.
+func buildHelperScript(appOrigin, cookieToken, scriptNonce string) []byte {
 	appOriginJSON, _ := json.Marshal(appOrigin)
-	script := fmt.Sprintf(`<script>(function(){
+	cookieTokenJSON, _ := json.Marshal(cookieToken)
+	cookiePathJSON, _ := json.Marshal(cookieAPIPath)
+	cookieHdrJSON, _ := json.Marshal(cookieTokenHeader)
+	nonceAttr := ""
+	if scriptNonce != "" {
+		nonceAttr = ` nonce="` + scriptNonce + `"`
+	}
+	script := fmt.Sprintf(`<script%s>(function(){
 const APP_ORIGIN=%s;
+const COOKIE_TOKEN=%s;
+const COOKIE_API=%s;
+const COOKIE_HDR=%s;
+const NativeXHR=window.XMLHttpRequest;
+const xhrOpen=NativeXHR&&NativeXHR.prototype.open;
+const xhrSetHdr=NativeXHR&&NativeXHR.prototype.setRequestHeader;
+const xhrSend=NativeXHR&&NativeXHR.prototype.send;
+function readJarCookie(){
+ if(!NativeXHR||!xhrOpen)return "";
+ try{
+  const x=new NativeXHR();
+  xhrOpen.call(x,"GET",COOKIE_API+"?path="+encodeURIComponent(location.pathname||"/"),false);
+  xhrSetHdr.call(x,COOKIE_HDR,COOKIE_TOKEN);
+  xhrSend.call(x,null);
+  return x.status===200?String(x.responseText||""):"";
+ }catch(_){return "";}
+}
+function writeJarCookie(val){
+ if(!NativeXHR||!xhrOpen)return;
+ try{
+  const x=new NativeXHR();
+  xhrOpen.call(x,"POST",COOKIE_API+"?path="+encodeURIComponent(location.pathname||"/"),false);
+  xhrSetHdr.call(x,COOKIE_HDR,COOKIE_TOKEN);
+  xhrSetHdr.call(x,"Content-Type","text/plain; charset=utf-8");
+  xhrSend.call(x,String(val==null?"":val));
+ }catch(_){}
+}
+try{
+ const desc={configurable:true,enumerable:true,get:readJarCookie,set:writeJarCookie};
+ if(typeof Document!=="undefined"&&Document.prototype){
+  Object.defineProperty(Document.prototype,"cookie",desc);
+ }else{
+  Object.defineProperty(document,"cookie",desc);
+ }
+}catch(_){}
 function buildSelector(el){
  if(!el||el.nodeType!==1)return "";
  if(el.id)return "#"+el.id.slice(0,60);
@@ -1064,6 +1503,9 @@ function buildSelector(el){
   cur=cur.parentElement;
  }
  return parts.join(" > ").slice(0,200);
+}
+function ackNav(ev){
+ try{window.parent.postMessage({type:"herdrup-nav-ack"},ev.origin);}catch(_){}
 }
 window.addEventListener("message",function(ev){
  if(ev.source!==window.parent)return;
@@ -1085,14 +1527,17 @@ window.addEventListener("message",function(ev){
   return;
  }
  if(d.type==="herdrup-nav-back"){
+  ackNav(ev);
   history.back();
   return;
  }
  if(d.type==="herdrup-nav-reload"){
+  ackNav(ev);
   location.reload();
   return;
  }
  if(d.type==="herdrup-nav-goto"&&typeof d.path==="string"&&d.path.startsWith("/")&&!d.path.startsWith("//")){
+  ackNav(ev);
   location.assign(d.path);
   return;
  }
@@ -1143,15 +1588,6 @@ window.addEventListener("scroll",function(){
   try{window.parent.postMessage({type:"herdrup-page-scrolled"},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
  });
 },{passive:true,capture:true});
-})();</script>`, string(appOriginJSON))
-
-	lower := bytes.ToLower(body)
-	if idx := bytes.LastIndex(lower, []byte("</body>")); idx >= 0 {
-		out := make([]byte, 0, len(body)+len(script))
-		out = append(out, body[:idx]...)
-		out = append(out, script...)
-		out = append(out, body[idx:]...)
-		return out
-	}
-	return append(append([]byte(nil), body...), script...)
+})();</script>`, nonceAttr, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON))
+	return []byte(script)
 }

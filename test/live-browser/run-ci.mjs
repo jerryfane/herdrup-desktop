@@ -299,11 +299,25 @@ async function runScenario(engineName, driver, hostOrigin, harness) {
   );
   assert(checksA.title === "Home", `[${engineName}] Tab A title=${checksA.title}, want Home`);
   assert(checksA.loginStatus === 200, `[${engineName}] login status=${checksA.loginStatus}`);
-  assert(checksA.docCookieBefore === "" && checksA.docCookieAfter === "", `[${engineName}] browser cookie leaked: ${JSON.stringify(checksA)}`);
-  assert(checksA.whoami?.cookie === "sid=session-ok", `[${engineName}] Tab A whoami cookie=${JSON.stringify(checksA.whoami)}`);
+  assert(checksA.docCookieBefore === "", `[${engineName}] unexpected cookie before login: ${JSON.stringify(checksA)}`);
+  assert(
+    checksA.docCookieAfter.includes("csrf=csrf-ok") && !checksA.docCookieAfter.includes("sid="),
+    `[${engineName}] document.cookie must expose non-HttpOnly csrf and hide HttpOnly sid: ${JSON.stringify(checksA)}`,
+  );
+  assert(
+    checksA.docCookieAfterWrite.includes("js_pref=1") && !checksA.docCookieAfterWrite.includes("sid="),
+    `[${engineName}] document.cookie write did not stick: ${JSON.stringify(checksA)}`,
+  );
+  assert(
+    checksA.whoami?.cookie.includes("sid=session-ok") &&
+      checksA.whoami?.cookie.includes("csrf=csrf-ok") &&
+      checksA.whoami?.cookie.includes("js_pref=1"),
+    `[${engineName}] Tab A whoami cookie=${JSON.stringify(checksA.whoami)}`,
+  );
   assert(
     checksA.ws?.ok &&
-      checksA.ws.msgs[0] === "ws-connected:sid=session-ok" &&
+      checksA.ws.msgs[0].includes("ws-connected:") &&
+      checksA.ws.msgs[0].includes("sid=session-ok") &&
       checksA.ws.msgs[1] === "echo:ping-1",
     `[${engineName}] Tab A WebSocket failed: ${JSON.stringify(checksA.ws)}`,
   );
@@ -364,7 +378,22 @@ async function runScenario(engineName, driver, hostOrigin, harness) {
     `[${engineName}] back did not return to /: ${JSON.stringify(navEvents)}`,
   );
 
-  console.log(`PASS [${engineName}]: cross-origin embed, bootstrap, fetch, cookie login, tab isolation, WebSocket, link/Reload/Back.`);
+  // 5. Real HTML form POST -> 303 redirect to /form-done?note=ok (Origin rewritten to upstream).
+  await driver.evaluateMain(`window.__navEvents = []`);
+  await driver.evaluateMain(
+    `window.__callFrame("frameA", ${JSON.stringify(harness.tabA.origin)}, { cmd: "submitForm" })`,
+  );
+  for (let i = 0; i < 30; i++) {
+    navEvents = await driver.evaluateMain(`window.__navEvents`);
+    if (navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/form-done?note=ok")) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert(
+    navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/form-done?note=ok"),
+    `[${engineName}] HTML form POST + redirect failed: ${JSON.stringify(navEvents)}`,
+  );
+
+  console.log(`PASS [${engineName}]: cross-origin embed, bootstrap, form POST, document.cookie, tab isolation, WebSocket, gzip link/Reload/Back.`);
 }
 
 async function runPlaywrightWebKit(hostOrigin, harness) {

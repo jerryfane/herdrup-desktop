@@ -1,8 +1,10 @@
-package siteproxy
+package siteproxytest
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,12 +18,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
 )
 
-// FakeHerdr implements Backend speaking SITE-API.md against real local test web
-// servers (HTTP/1.1 + SSE + WebSocket). Enforces loopback-only dialing, opaque
-// site_id lookup, no redirect following (returns external_redirect), guest
-// share_sites gate, owner/TERMINAL site.open_port gate, and herdr-port refusal.
+const maxWSFrameBytes = 4 << 20
+
+// FakeHerdr implements siteproxy.Backend speaking SITE-API.md against real
+// local test web servers (HTTP/1.1 + SSE + WebSocket). Test-only package.
 type FakeHerdr struct {
 	mu           sync.Mutex
 	sites        map[string]fakeSiteEntry
@@ -35,8 +38,14 @@ type FakeHerdr struct {
 }
 
 type fakeSiteEntry struct {
-	info SiteInfo
+	info siteproxy.SiteInfo
 	ip   string
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func NewFakeHerdr() *FakeHerdr {
@@ -63,14 +72,14 @@ func (f *FakeHerdr) AddHerdrPort(port uint16) {
 	f.mu.Unlock()
 }
 
-func (f *FakeHerdr) RegisterSite(paneID string, port uint16, process, source string) SiteInfo {
+func (f *FakeHerdr) RegisterSite(paneID string, port uint16, process, source string) siteproxy.SiteInfo {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.revision++
 	if source == "" {
 		source = "process_tree"
 	}
-	info := SiteInfo{
+	info := siteproxy.SiteInfo{
 		ID:            "site_" + randomHex(8),
 		PaneID:        paneID,
 		Port:          port,
@@ -96,49 +105,49 @@ func (f *FakeHerdr) checkSiteAccessLocked() error {
 	case "owner", "owner_chat", "guest_sites":
 		return nil
 	case "guest":
-		return &WireError{Code: "guest_forbidden", Message: "site sharing is disabled for this guest"}
+		return &siteproxy.WireError{Code: "guest_forbidden", Message: "site sharing is disabled for this guest"}
 	case "federation":
-		return &WireError{Code: "federation_forbidden", Message: "sites are not available over federation"}
+		return &siteproxy.WireError{Code: "federation_forbidden", Message: "sites are not available over federation"}
 	default:
-		return &WireError{Code: "owner_forbidden", Message: "unauthorized caller"}
+		return &siteproxy.WireError{Code: "owner_forbidden", Message: "unauthorized caller"}
 	}
 }
 
-func (f *FakeHerdr) ListSites(_ context.Context, target string) (ListResult, error) {
+func (f *FakeHerdr) ListSites(_ context.Context, target string) (siteproxy.ListResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.checkSiteAccessLocked(); err != nil {
-		return ListResult{}, err
+		return siteproxy.ListResult{}, err
 	}
-	var list []SiteInfo
+	var list []siteproxy.SiteInfo
 	for _, entry := range f.sites {
 		if target != "" && entry.info.PaneID != target {
 			continue
 		}
 		list = append(list, entry.info)
 	}
-	return ListResult{Type: "sites", Sites: list, Revision: f.revision}, nil
+	return siteproxy.ListResult{Type: "sites", Sites: list, Revision: f.revision}, nil
 }
 
-func (f *FakeHerdr) OpenPort(_ context.Context, paneID string, port uint16) (OpenPortResult, error) {
+func (f *FakeHerdr) OpenPort(_ context.Context, paneID string, port uint16) (siteproxy.OpenPortResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch f.callerRole {
 	case "owner":
 	case "owner_chat":
-		return OpenPortResult{}, &WireError{Code: "owner_forbidden", Message: "site.open_port requires terminal scope"}
+		return siteproxy.OpenPortResult{}, &siteproxy.WireError{Code: "owner_forbidden", Message: "site.open_port requires terminal scope"}
 	case "guest", "guest_sites":
-		return OpenPortResult{}, &WireError{Code: "guest_forbidden", Message: "guests cannot open arbitrary ports"}
+		return siteproxy.OpenPortResult{}, &siteproxy.WireError{Code: "guest_forbidden", Message: "guests cannot open arbitrary ports"}
 	case "federation":
-		return OpenPortResult{}, &WireError{Code: "federation_forbidden", Message: "federation cannot open ports"}
+		return siteproxy.OpenPortResult{}, &siteproxy.WireError{Code: "federation_forbidden", Message: "federation cannot open ports"}
 	default:
-		return OpenPortResult{}, &WireError{Code: "owner_forbidden", Message: "forbidden"}
+		return siteproxy.OpenPortResult{}, &siteproxy.WireError{Code: "owner_forbidden", Message: "forbidden"}
 	}
 	if port == 0 || f.herdrPorts[port] {
-		return OpenPortResult{}, &WireError{Code: "site_port_forbidden", Message: "port is forbidden"}
+		return siteproxy.OpenPortResult{}, &siteproxy.WireError{Code: "site_port_forbidden", Message: "port is forbidden"}
 	}
 	f.revision++
-	info := SiteInfo{
+	info := siteproxy.SiteInfo{
 		ID:            "site_" + randomHex(8),
 		PaneID:        paneID,
 		Port:          port,
@@ -148,7 +157,7 @@ func (f *FakeHerdr) OpenPort(_ context.Context, paneID string, port uint16) (Ope
 		Source:        "owner_port",
 	}
 	f.sites[info.ID] = fakeSiteEntry{info: info, ip: "127.0.0.1"}
-	return OpenPortResult{Type: "site_opened", Site: info, Revision: f.revision}, nil
+	return siteproxy.OpenPortResult{Type: "site_opened", Site: info, Revision: f.revision}, nil
 }
 
 func (f *FakeHerdr) lookupSite(paneID, siteID string) (fakeSiteEntry, error) {
@@ -159,7 +168,7 @@ func (f *FakeHerdr) lookupSite(paneID, siteID string) (fakeSiteEntry, error) {
 	}
 	entry, ok := f.sites[siteID]
 	if !ok || (paneID != "" && entry.info.PaneID != paneID) {
-		return fakeSiteEntry{}, &WireError{Code: "site_not_found", Message: "site not found"}
+		return fakeSiteEntry{}, &siteproxy.WireError{Code: "site_not_found", Message: "site not found"}
 	}
 	return entry, nil
 }
@@ -170,7 +179,7 @@ func (f *FakeHerdr) trackTunnel(siteID string, cancel context.CancelFunc) {
 	f.mu.Unlock()
 }
 
-func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HTTPStream, error) {
+func (f *FakeHerdr) HTTPStream(ctx context.Context, params siteproxy.HTTPStreamParams) (siteproxy.HTTPStream, error) {
 	entry, err := f.lookupSite(params.PaneID, params.SiteID)
 	if err != nil {
 		return nil, err
@@ -180,7 +189,7 @@ func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HT
 	if params.BodyBase64 != nil && *params.BodyBase64 != "" {
 		raw, err := base64.StdEncoding.DecodeString(*params.BodyBase64)
 		if err != nil {
-			return nil, &WireError{Code: "invalid_request", Message: "bad body_base64"}
+			return nil, &siteproxy.WireError{Code: "invalid_request", Message: "bad body_base64"}
 		}
 		reqBody = strings.NewReader(string(raw))
 	}
@@ -197,7 +206,7 @@ func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HT
 	req, err := http.NewRequestWithContext(tunnelCtx, params.Method, targetURL, reqBody)
 	if err != nil {
 		tunnelCancel()
-		return nil, &WireError{Code: "site_upstream_failed", Message: err.Error()}
+		return nil, &siteproxy.WireError{Code: "site_upstream_failed", Message: err.Error()}
 	}
 	req.Host = fmt.Sprintf("localhost:%d", entry.info.Port)
 	for _, h := range params.Headers {
@@ -221,10 +230,10 @@ func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HT
 	resp, err := client.Do(req)
 	if err != nil {
 		tunnelCancel()
-		return nil, &WireError{Code: "site_upstream_failed", Message: err.Error()}
+		return nil, &siteproxy.WireError{Code: "site_upstream_failed", Message: err.Error()}
 	}
 
-	var headers []SiteHeader
+	var headers []siteproxy.SiteHeader
 	var extRedirect *string
 	for k, vals := range resp.Header {
 		lower := strings.ToLower(k)
@@ -237,14 +246,14 @@ func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HT
 				}
 				v = rewritten
 			}
-			headers = append(headers, SiteHeader{Name: lower, Value: v})
+			headers = append(headers, siteproxy.SiteHeader{Name: lower, Value: v})
 		}
 	}
 
 	if extRedirect != nil {
 		_ = resp.Body.Close()
 		return &fakeHTTPStream{
-			opened: HTTPStreamOpened{
+			opened: siteproxy.HTTPStreamOpened{
 				Type:             "site_http_stream_opened",
 				Status:           resp.StatusCode,
 				Headers:          headers,
@@ -263,7 +272,7 @@ func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HT
 	}
 
 	return &fakeHTTPStream{
-		opened: HTTPStreamOpened{
+		opened: siteproxy.HTTPStreamOpened{
 			Type:    "site_http_stream_opened",
 			Status:  resp.StatusCode,
 			Headers: headers,
@@ -276,7 +285,7 @@ func (f *FakeHerdr) HTTPStream(ctx context.Context, params HTTPStreamParams) (HT
 }
 
 type fakeHTTPStream struct {
-	opened    HTTPStreamOpened
+	opened    siteproxy.HTTPStreamOpened
 	body      io.ReadCloser
 	chunkSize int
 	maxBytes  int64
@@ -285,11 +294,11 @@ type fakeHTTPStream struct {
 	cancel    context.CancelFunc
 }
 
-func (s *fakeHTTPStream) Opened() HTTPStreamOpened { return s.opened }
+func (s *fakeHTTPStream) Opened() siteproxy.HTTPStreamOpened { return s.opened }
 
-func (s *fakeHTTPStream) NextFrame(_ context.Context) (HTTPStreamFrame, error) {
+func (s *fakeHTTPStream) NextFrame(_ context.Context) (siteproxy.HTTPStreamFrame, error) {
 	if s.done {
-		return HTTPStreamFrame{}, io.EOF
+		return siteproxy.HTTPStreamFrame{}, io.EOF
 	}
 	buf := make([]byte, s.chunkSize)
 	n, err := s.body.Read(buf)
@@ -299,16 +308,16 @@ func (s *fakeHTTPStream) NextFrame(_ context.Context) (HTTPStreamFrame, error) {
 			if keep > 0 {
 				s.sent += int64(keep)
 				s.done = true
-				return HTTPStreamFrame{
+				return siteproxy.HTTPStreamFrame{
 					Type:       "chunk",
 					DataBase64: base64.StdEncoding.EncodeToString(buf[:keep]),
 				}, nil
 			}
 			s.done = true
-			return HTTPStreamFrame{Type: "end", BytesSent: s.sent, Truncated: true}, nil
+			return siteproxy.HTTPStreamFrame{Type: "end", BytesSent: s.sent, Truncated: true}, nil
 		}
 		s.sent += int64(n)
-		return HTTPStreamFrame{
+		return siteproxy.HTTPStreamFrame{
 			Type:       "chunk",
 			DataBase64: base64.StdEncoding.EncodeToString(buf[:n]),
 		}, nil
@@ -316,14 +325,14 @@ func (s *fakeHTTPStream) NextFrame(_ context.Context) (HTTPStreamFrame, error) {
 	if err != nil {
 		s.done = true
 		if errors.Is(err, io.EOF) {
-			return HTTPStreamFrame{Type: "end", BytesSent: s.sent, Truncated: false}, nil
+			return siteproxy.HTTPStreamFrame{Type: "end", BytesSent: s.sent, Truncated: false}, nil
 		}
-		return HTTPStreamFrame{
+		return siteproxy.HTTPStreamFrame{
 			Type:  "error",
-			Error: &WireError{Code: "site_closed", Message: err.Error()},
+			Error: &siteproxy.WireError{Code: "site_closed", Message: err.Error()},
 		}, nil
 	}
-	return HTTPStreamFrame{Type: "end", BytesSent: s.sent}, nil
+	return siteproxy.HTTPStreamFrame{Type: "end", BytesSent: s.sent}, nil
 }
 
 func (s *fakeHTTPStream) Close() error {
@@ -337,7 +346,7 @@ func (s *fakeHTTPStream) Close() error {
 	return nil
 }
 
-func (f *FakeHerdr) OpenWS(ctx context.Context, params WSOpenParams) (WSTunnel, error) {
+func (f *FakeHerdr) OpenWS(ctx context.Context, params siteproxy.WSOpenParams) (siteproxy.WSTunnel, error) {
 	entry, err := f.lookupSite(params.PaneID, params.SiteID)
 	if err != nil {
 		return nil, err
@@ -354,6 +363,9 @@ func (f *FakeHerdr) OpenWS(ctx context.Context, params WSOpenParams) (WSTunnel, 
 	hdr := http.Header{}
 	hdr.Set("Origin", fmt.Sprintf("http://localhost:%d", entry.info.Port))
 	for _, h := range params.Headers {
+		if strings.EqualFold(h.Name, "origin") {
+			continue
+		}
 		hdr.Add(h.Name, h.Value)
 	}
 
@@ -364,12 +376,12 @@ func (f *FakeHerdr) OpenWS(ctx context.Context, params WSOpenParams) (WSTunnel, 
 	})
 	if err != nil {
 		tunnelCancel()
-		return nil, &WireError{Code: "site_upstream_failed", Message: err.Error()}
+		return nil, &siteproxy.WireError{Code: "site_upstream_failed", Message: err.Error()}
 	}
 	conn.SetReadLimit(maxWSFrameBytes)
 
 	return &fakeWSTunnel{
-		opened: WSOpened{
+		opened: siteproxy.WSOpened{
 			Type:     "site_ws_opened",
 			Protocol: conn.Subprotocol(),
 		},
@@ -379,27 +391,27 @@ func (f *FakeHerdr) OpenWS(ctx context.Context, params WSOpenParams) (WSTunnel, 
 }
 
 type fakeWSTunnel struct {
-	opened WSOpened
+	opened siteproxy.WSOpened
 	conn   *websocket.Conn
 	cancel context.CancelFunc
 	closed atomic.Bool
 }
 
-func (t *fakeWSTunnel) Opened() WSOpened { return t.opened }
+func (t *fakeWSTunnel) Opened() siteproxy.WSOpened { return t.opened }
 
-func (t *fakeWSTunnel) ReadFrame(ctx context.Context) (WSFrame, error) {
+func (t *fakeWSTunnel) ReadFrame(ctx context.Context) (siteproxy.WSFrame, error) {
 	typ, data, err := t.conn.Read(ctx)
 	if err != nil {
-		return WSFrame{}, err
+		return siteproxy.WSFrame{}, err
 	}
 	if typ == websocket.MessageText {
-		return WSFrame{Op: "text", Data: string(data)}, nil
+		return siteproxy.WSFrame{Op: "text", Data: string(data)}, nil
 	}
 	enc := base64.StdEncoding.EncodeToString(data)
-	return WSFrame{Op: "binary", DataBase64: &enc}, nil
+	return siteproxy.WSFrame{Op: "binary", DataBase64: &enc}, nil
 }
 
-func (t *fakeWSTunnel) WriteFrame(ctx context.Context, frame WSFrame) error {
+func (t *fakeWSTunnel) WriteFrame(ctx context.Context, frame siteproxy.WSFrame) error {
 	switch frame.Op {
 	case "text":
 		return t.conn.Write(ctx, websocket.MessageText, []byte(frame.Data))
@@ -426,7 +438,7 @@ func (t *fakeWSTunnel) Close() error {
 	return t.conn.Close(websocket.StatusGoingAway, "closed")
 }
 
-func (f *FakeHerdr) CloseSite(_ context.Context, _ string, siteID string) (CloseResult, error) {
+func (f *FakeHerdr) CloseSite(_ context.Context, _ string, siteID string) (siteproxy.CloseResult, error) {
 	f.mu.Lock()
 	cancels := f.activeCancel[siteID]
 	delete(f.activeCancel, siteID)
@@ -439,7 +451,7 @@ func (f *FakeHerdr) CloseSite(_ context.Context, _ string, siteID string) (Close
 	for _, c := range cancels {
 		c()
 	}
-	return CloseResult{Type: "site_closed", ClosedTunnels: len(cancels)}, nil
+	return siteproxy.CloseResult{Type: "site_closed", ClosedTunnels: len(cancels)}, nil
 }
 
 func rewriteSiteLocation(raw string, port uint16) (string, bool) {

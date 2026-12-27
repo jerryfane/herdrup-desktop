@@ -116,23 +116,21 @@ func interactivePageCSP(origin string) string {
 const interactivePagePermissionsPolicy = "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), bluetooth=(), payment=()"
 
 // interactivePageContentRulesJSON returns WebKit content blocker rules that
-// provide defense-in-depth blocking of external network and file:// loads
-// (http, https, ws, wss, ftp, file) while preserving the app's custom-scheme
-// origins (mygo://, herdrup-page://, herdrup-media://) and exempting the
-// per-tab live-site loopback listener (127.0.0.1:<port>) via
-// ignore-previous-rules. Avoids unless-domain (which matches the top page's
-// "localhost" host and would disable blocking on mygo://localhost/).
+// block file:// and ftp:// globally and provide defense-in-depth blocking of
+// external network loads (http, https, ws, wss) strictly inside herdrup-page://
+// iframes via if-frame-url (supported on WebKitGTK 2.38+ and macOS 13+ / iOS 16+
+// WKWebView). Live agent sites on 127.0.0.1:<port> are not matched by
+// if-frame-url and can therefore load their external scripts, styles, fonts,
+// and APIs normally.
 // WebKit regex rules: ASCII only, no "|", no "{n}", no "\d".
 func interactivePageContentRulesJSON() string {
 	return `[` +
 		`{"trigger":{"url-filter":"^file://"},"action":{"type":"block"}},` +
 		`{"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^http://"},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^https://"},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^ws://"},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^wss://"},"action":{"type":"block"}},` +
-		`{"trigger":{"url-filter":"^http://127\\.0\\.0\\.1:[0-9]+/"},"action":{"type":"ignore-previous-rules"}},` +
-		`{"trigger":{"url-filter":"^ws://127\\.0\\.0\\.1:[0-9]+/"},"action":{"type":"ignore-previous-rules"}}` +
+		`{"trigger":{"url-filter":"^http://","if-frame-url":["^herdrup-page://"]},"action":{"type":"block"}},` +
+		`{"trigger":{"url-filter":"^https://","if-frame-url":["^herdrup-page://"]},"action":{"type":"block"}},` +
+		`{"trigger":{"url-filter":"^ws://","if-frame-url":["^herdrup-page://"]},"action":{"type":"block"}},` +
+		`{"trigger":{"url-filter":"^wss://","if-frame-url":["^herdrup-page://"]},"action":{"type":"block"}}` +
 		`]`
 }
 

@@ -240,9 +240,36 @@ export function openSiteTab(
     return false;
   };
   let narrowPanel = measureNarrowPanel();
-  let canGoBack = false;
+  let helperCanGoBack = false;
+  let helperAlive = false;
+  let visitedPaths: string[] = [];
+  let historyIndex = -1;
+  let navSeq = 0;
+  let pendingNavFallback: { nonce: string; timer: ReturnType<typeof setTimeout> } | null = null;
   let disposed = false;
   const controlListeners = new Set<() => void>();
+
+  const clearPendingNavFallback = () => {
+    if (pendingNavFallback) {
+      clearTimeout(pendingNavFallback.timer);
+      pendingNavFallback = null;
+    }
+  };
+
+  const currentVisitedPath = (): string => {
+    if (historyIndex >= 0 && historyIndex < visitedPaths.length) {
+      return visitedPaths[historyIndex]!;
+    }
+    return "/";
+  };
+
+  const recordVisitedPath = (relPath: string) => {
+    const clean = relPath.startsWith("/") && !relPath.startsWith("//") ? relPath : "/";
+    if (historyIndex >= 0 && visitedPaths[historyIndex] === clean) return;
+    visitedPaths = visitedPaths.slice(0, historyIndex + 1);
+    visitedPaths.push(clean);
+    historyIndex = visitedPaths.length - 1;
+  };
 
   const notifyControls = () => {
     for (const cb of controlListeners) cb();
@@ -334,9 +361,11 @@ export function openSiteTab(
   };
 
   const closeActiveProxy = async () => {
+    clearPendingNavFallback();
     const prev = activeHandle;
     activeHandle = null;
-    canGoBack = false;
+    helperCanGoBack = false;
+    helperAlive = false;
     if (prev) {
       try {
         await backend.closeTab(prev.tabId);
@@ -346,10 +375,19 @@ export function openSiteTab(
     }
   };
 
-  const openLocalSite = async (targetSite: SiteInfo, initialPath = "/") => {
+  const openLocalSite = async (
+    targetSite: SiteInfo,
+    initialPath = "/",
+    openOpts?: { preserveHistory?: boolean },
+  ) => {
     if (disposed) return;
+    const cleanPath = initialPath && initialPath.startsWith("/") && !initialPath.startsWith("//") ? initialPath : "/";
     selectedSiteId = targetSite.id;
-    addrInput.value = `${targetSite.host_label}${initialPath === "/" ? "" : initialPath}`;
+    if (!openOpts?.preserveHistory) {
+      visitedPaths = [cleanPath];
+      historyIndex = 0;
+    }
+    addrInput.value = `${targetSite.host_label}${cleanPath === "/" ? "" : cleanPath}`;
     showStatus("Connecting…", `Opening ${targetSite.host_label}`);
 
     await closeActiveProxy();
@@ -363,19 +401,26 @@ export function openSiteTab(
       }
       activeHandle = handle;
       const startUrl =
-        initialPath && initialPath !== "/"
-          ? handle.startUrl.replace(/next=\/$/, `next=${encodeURIComponent(initialPath)}`)
+        cleanPath !== "/"
+          ? handle.startUrl.replace(/next=\/$/, `next=${encodeURIComponent(cleanPath)}`)
           : handle.startUrl;
-      canGoBack = false;
+      helperCanGoBack = false;
+      helperAlive = false;
       mountIframe(startUrl);
       notifyControls();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not open site.";
       showStatus("Couldn't open site", msg, {
         label: "Try again",
-        run: () => void openLocalSite(targetSite, initialPath),
+        run: () => void openLocalSite(targetSite, cleanPath, openOpts),
       });
     }
+  };
+
+  const reopenAtPath = (targetPath: string) => {
+    const currentSite = sites.find((s) => s.id === selectedSiteId);
+    if (!currentSite) return;
+    void openLocalSite(currentSite, targetPath, { preserveHistory: true });
   };
 
   const postToSiteFrame = (msg: Record<string, unknown>) => {
@@ -390,25 +435,61 @@ export function openSiteTab(
     }
   };
 
+  const sendNavWithFallback = (msg: Record<string, unknown>, fallback: () => void) => {
+    clearPendingNavFallback();
+    if (!helperAlive) {
+      fallback();
+      return;
+    }
+    const seq = `nav_${++navSeq}`;
+    pendingNavFallback = {
+      nonce: seq,
+      timer: setTimeout(() => {
+        if (pendingNavFallback?.nonce === seq) {
+          pendingNavFallback = null;
+          helperAlive = false;
+          fallback();
+        }
+      }, 200),
+    };
+    postToSiteFrame(msg);
+  };
+
   const navigateRelative = (relPath: string) => {
     if (!activeHandle || !iframe) return;
     const clean = relPath.startsWith("/") ? relPath : `/${relPath}`;
-    postToSiteFrame({ type: "herdrup-nav-goto", path: clean });
+    recordVisitedPath(clean);
     const currentSite = sites.find((s) => s.id === selectedSiteId);
     if (currentSite) {
       addrInput.value = `${currentSite.host_label}${clean === "/" ? "" : clean}`;
     }
+    sendNavWithFallback({ type: "herdrup-nav-goto", path: clean }, () => {
+      reopenAtPath(clean);
+    });
     notifyControls();
   };
 
   const goBack = () => {
     if (!activeHandle || !iframe) return;
-    postToSiteFrame({ type: "herdrup-nav-back" });
+    const fallbackTarget = historyIndex > 0 ? visitedPaths[historyIndex - 1]! : null;
+    sendNavWithFallback({ type: "herdrup-nav-back" }, () => {
+      if (fallbackTarget === null) return;
+      historyIndex = Math.max(0, historyIndex - 1);
+      const currentSite = sites.find((s) => s.id === selectedSiteId);
+      if (currentSite) {
+        addrInput.value = `${currentSite.host_label}${fallbackTarget === "/" ? "" : fallbackTarget}`;
+      }
+      reopenAtPath(fallbackTarget);
+      notifyControls();
+    });
   };
 
   const reload = () => {
     if (activeHandle && iframe) {
-      postToSiteFrame({ type: "herdrup-nav-reload" });
+      const target = currentVisitedPath();
+      sendNavWithFallback({ type: "herdrup-nav-reload" }, () => {
+        reopenAtPath(target);
+      });
       return;
     }
     void refreshSites();
@@ -418,10 +499,22 @@ export function openSiteTab(
     if (disposed || !activeHandle || !iframe?.contentWindow) return;
     if (ev.source !== iframe.contentWindow) return;
     if (ev.origin !== activeHandle.origin) return;
-    const d = ev.data as { type?: unknown; path?: unknown; canGoBack?: unknown } | null;
-    if (!d || d.type !== "herdrup-nav-state" || typeof d.path !== "string") return;
+    const d = ev.data as { type?: unknown; path?: unknown; canGoBack?: unknown; nonce?: unknown } | null;
+    if (!d) return;
+    if (d.type === "herdrup-nav-ack") {
+      clearPendingNavFallback();
+      helperAlive = true;
+      return;
+    }
+    if (d.type !== "herdrup-nav-state" || typeof d.path !== "string") return;
     if (!d.path.startsWith("/") || d.path.startsWith("//")) return;
-    canGoBack = Boolean(d.canGoBack);
+    helperAlive = true;
+    helperCanGoBack = Boolean(d.canGoBack);
+    if (historyIndex > 0 && visitedPaths[historyIndex - 1] === d.path) {
+      historyIndex -= 1;
+    } else {
+      recordVisitedPath(d.path);
+    }
     const currentSite = sites.find((s) => s.id === selectedSiteId);
     if (currentSite && document.activeElement !== addrInput) {
       addrInput.value = `${currentSite.host_label}${d.path === "/" ? "" : d.path}`;
@@ -647,7 +740,7 @@ export function openSiteTab(
         id: "back",
         label: "Back",
         icon: "chevron-left",
-        disabled: !activeHandle || !canGoBack,
+        disabled: !activeHandle || (!helperCanGoBack && historyIndex <= 0),
         run: goBack,
       },
       {
@@ -770,6 +863,7 @@ export function openSiteTab(
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearPendingNavFallback();
       resizeObserver?.disconnect();
       resizeObserver = null;
       if (typeof window !== "undefined") {

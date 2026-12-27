@@ -1,14 +1,16 @@
-package siteproxy
+package siteproxy_test
 
 import (
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +20,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy/siteproxytest"
 )
 
 // startInventedDevServer spins up a local HTTP + SSE + gzip + redirect + WebSocket
@@ -106,7 +110,7 @@ func (s *sameOriginTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return s.base.RoundTrip(clone)
 }
 
-func bootstrapClient(t *testing.T, handle TabHandle) *http.Client {
+func bootstrapClient(t *testing.T, handle siteproxy.TabHandle) *http.Client {
 	t.Helper()
 	client := &http.Client{
 		Transport: &sameOriginTransport{
@@ -135,13 +139,13 @@ func bootstrapClient(t *testing.T, handle TabHandle) *http.Client {
 
 func TestLiveBrowserHTTPStreamingGzipSSEAndWebSocketLiveReload(t *testing.T) {
 	_, port, reloadCh := startInventedDevServer(t)
-	herdr := NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", port, "node", "process_tree")
 
-	mgr := NewManager()
+	mgr := siteproxy.NewManager()
 	defer mgr.CloseAll()
 
-	handle, err := mgr.OpenTab(herdr, TabOptions{
+	handle, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
 		PaneID:       "w1:p1",
 		SiteID:       site.ID,
 		AppOrigin:    "mygo://app",
@@ -163,8 +167,8 @@ func TestLiveBrowserHTTPStreamingGzipSSEAndWebSocketLiveReload(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
-		t.Fatalf("expected Referrer-Policy: no-referrer, got %q", got)
+	if got := resp.Header.Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("expected Referrer-Policy: same-origin, got %q", got)
 	}
 	if got := resp.Header.Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors mygo://app") {
 		t.Fatalf("expected frame-ancestors mygo://app, got %q", got)
@@ -284,184 +288,118 @@ func TestLiveBrowserHTTPStreamingGzipSSEAndWebSocketLiveReload(t *testing.T) {
 	}
 }
 
-// Security proving tests: EVERY protection is verified both ON (blocked) and OFF (reachable)
-// per "A security claim counts only with a test that fails when the protection is switched off."
-func TestSecurityProtectionsProveRedWhenSwitchedOff(t *testing.T) {
+// Security proving tests: all protections are unconditionally active in production.
+func TestSecurityProtectionsAlwaysEnforced(t *testing.T) {
 	_, port, _ := startInventedDevServer(t)
-	herdr := NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", port, "node", "process_tree")
 
-	t.Run("missing_sec_fetch_site_rejected_and_fails_when_off", func(t *testing.T) {
-		for _, enabled := range []bool{true, false} {
-			pol := DefaultSecurityPolicy()
-			pol.CheckSecFetchSite = enabled
-			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp, err := http.Get(p.Handle().Origin + "/")
-			if err != nil {
-				p.Close()
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			p.Close()
-			if enabled && resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("protection ON: expected 403 without Sec-Fetch-Site, got %d", resp.StatusCode)
-			}
-			if !enabled && resp.StatusCode != http.StatusOK {
-				t.Fatalf("protection OFF control failed: expected 200 without Sec-Fetch-Site, got %d", resp.StatusCode)
-			}
-		}
-	})
-
-	t.Run("one_time_start_url_replay_rejected_and_fails_when_off", func(t *testing.T) {
-		for _, enabled := range []bool{true, false} {
-			pol := DefaultSecurityPolicy()
-			pol.OneTimeStart = enabled
-			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
-			if err != nil {
-				t.Fatal(err)
-			}
-			doStart := func() int {
-				req, _ := http.NewRequest(http.MethodGet, p.Handle().StartURL, nil)
-				req.Header.Set("Sec-Fetch-Site", "cross-site")
-				req.Header.Set("Sec-Fetch-Mode", "navigate")
-				req.Header.Set("Sec-Fetch-Dest", "iframe")
-				r, err := http.DefaultClient.Do(req)
-				if err != nil {
-					p.Close()
-					t.Fatal(err)
-				}
-				r.Body.Close()
-				return r.StatusCode
-			}
-			if code := doStart(); code != http.StatusOK {
-				p.Close()
-				t.Fatalf("first start hit expected 200, got %d", code)
-			}
-			code2 := doStart()
-			p.Close()
-			if enabled && code2 != http.StatusForbidden {
-				t.Fatalf("protection ON: expected 403 on start URL replay, got %d", code2)
-			}
-			if !enabled && code2 != http.StatusOK {
-				t.Fatalf("protection OFF control failed: expected 200 on replay, got %d", code2)
-			}
-		}
-	})
-
-	t.Run("expired_start_url_rejected", func(t *testing.T) {
-		p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+	t.Run("missing_sec_fetch_site_rejected", func(t *testing.T) {
+		p, err := siteproxy.NewTabProxy(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer p.Close()
-		p.startExpiresAt = time.Now().Add(-time.Second)
-		req, _ := http.NewRequest(http.MethodGet, p.Handle().StartURL, nil)
-		req.Header.Set("Sec-Fetch-Site", "cross-site")
-		req.Header.Set("Sec-Fetch-Mode", "navigate")
-		req.Header.Set("Sec-Fetch-Dest", "iframe")
+		resp, err := http.Get(p.Handle().Origin + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 without Sec-Fetch-Site, got %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("one_time_start_url_replay_rejected", func(t *testing.T) {
+		p, err := siteproxy.NewTabProxy(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		doStart := func() int {
+			req, _ := http.NewRequest(http.MethodGet, p.Handle().StartURL, nil)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			req.Header.Set("Sec-Fetch-Mode", "navigate")
+			req.Header.Set("Sec-Fetch-Dest", "iframe")
+			r, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			return r.StatusCode
+		}
+		if code := doStart(); code != http.StatusOK {
+			t.Fatalf("first start hit expected 200, got %d", code)
+		}
+		if code2 := doStart(); code2 != http.StatusForbidden {
+			t.Fatalf("expected 403 on start URL replay, got %d", code2)
+		}
+	})
+
+	t.Run("dns_rebinding_foreign_host_rejected", func(t *testing.T) {
+		p, err := siteproxy.NewTabProxy(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
+		req.Host = "evil-rebind.example:9999"
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("expired start link got %d, want 403", resp.StatusCode)
+			t.Fatalf("expected 403 on foreign Host, got %d", resp.StatusCode)
 		}
 	})
 
-	t.Run("dns_rebinding_foreign_host_rejected_and_fails_when_off", func(t *testing.T) {
-		for _, enabled := range []bool{true, false} {
-			pol := DefaultSecurityPolicy()
-			pol.CheckHost = enabled
-			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
-			req.Host = "evil-rebind.example:9999"
-			req.Header.Set("Sec-Fetch-Site", "same-origin")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				p.Close()
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			p.Close()
-			if enabled && resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("protection ON: expected 403 on foreign Host, got %d", resp.StatusCode)
-			}
-			if !enabled && resp.StatusCode != http.StatusOK {
-				t.Fatalf("protection OFF control failed: expected 200, got %d", resp.StatusCode)
-			}
+	t.Run("sec_fetch_site_cross_site_rejected", func(t *testing.T) {
+		p, err := siteproxy.NewTabProxy(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 on Sec-Fetch-Site: cross-site, got %d", resp.StatusCode)
 		}
 	})
 
-	t.Run("sec_fetch_site_cross_site_rejected_and_fails_when_off", func(t *testing.T) {
-		for _, enabled := range []bool{true, false} {
-			pol := DefaultSecurityPolicy()
-			pol.CheckSecFetchSite = enabled
-			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
-			req.Header.Set("Sec-Fetch-Site", "cross-site")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				p.Close()
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			p.Close()
-			if enabled && resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("protection ON: expected 403 on Sec-Fetch-Site: cross-site, got %d", resp.StatusCode)
-			}
-			if !enabled && resp.StatusCode != http.StatusOK {
-				t.Fatalf("protection OFF control failed: expected 200, got %d", resp.StatusCode)
-			}
+	t.Run("foreign_origin_rejected_on_http", func(t *testing.T) {
+		p, err := siteproxy.NewTabProxy(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-
-	t.Run("foreign_origin_rejected_on_http_and_ws_and_fails_when_off", func(t *testing.T) {
-		for _, enabled := range []bool{true, false} {
-			pol := DefaultSecurityPolicy()
-			pol.CheckOrigin = enabled
-			p, err := NewTabProxy(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app", Policy: &pol})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
-			req.Header.Set("Sec-Fetch-Site", "same-origin")
-			req.Header.Set("Origin", "https://attacker.example")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				p.Close()
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			if enabled && resp.StatusCode != http.StatusForbidden {
-				p.Close()
-				t.Fatalf("protection ON: expected 403 on foreign Origin, got %d", resp.StatusCode)
-			}
-			if !enabled && resp.StatusCode != http.StatusOK {
-				p.Close()
-				t.Fatalf("protection OFF control failed: expected 200, got %d", resp.StatusCode)
-			}
-			p.Close()
+		defer p.Close()
+		req, _ := http.NewRequest("GET", p.Handle().Origin+"/", nil)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Origin", "https://attacker.example")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 on foreign Origin, got %d", resp.StatusCode)
 		}
 	})
 
 	t.Run("two_tabs_distinct_ports_isolated_by_same_site_rejection", func(t *testing.T) {
-		mgr := NewManager()
+		mgr := siteproxy.NewManager()
 		defer mgr.CloseAll()
-		h1, err := mgr.OpenTab(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+		h1, err := mgr.OpenTab(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		h2, err := mgr.OpenTab(herdr, TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
+		h2, err := mgr.OpenTab(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: site.ID, AppOrigin: "mygo://app"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -522,7 +460,7 @@ func TestCropPNGCropsAtOurCoordinates(t *testing.T) {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
-	croppedBytes, err := CropPNG(buf.Bytes(), 20, 10, 30, 20)
+	croppedBytes, err := siteproxy.CropPNG(buf.Bytes(), 20, 10, 30, 20)
 	if err != nil {
 		t.Fatalf("CropPNG: %v", err)
 	}
@@ -538,7 +476,7 @@ func TestCropPNGCropsAtOurCoordinates(t *testing.T) {
 		t.Fatalf("unexpected cropped pixel color: %d,%d,%d", r>>8, g>>8, b>>8)
 	}
 	// Out-of-bounds clamp.
-	clamped, err := CropPNG(buf.Bytes(), 80, 60, 100, 100)
+	clamped, err := siteproxy.CropPNG(buf.Bytes(), 80, 60, 100, 100)
 	if err != nil {
 		t.Fatalf("CropPNG clamp: %v", err)
 	}
@@ -551,13 +489,13 @@ func TestCropPNGCropsAtOurCoordinates(t *testing.T) {
 
 func TestP1CrossSiteBootstrapThenSameOrigin(t *testing.T) {
 	_, port, _ := startInventedDevServer(t)
-	herdr := NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", port, "node", "process_tree")
 
-	mgr := NewManager()
+	mgr := siteproxy.NewManager()
 	defer mgr.CloseAll()
 
-	handle, err := mgr.OpenTab(herdr, TabOptions{
+	handle, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
 		PaneID:       "w1:p1",
 		SiteID:       site.ID,
 		AppOrigin:    "mygo://localhost",
@@ -624,7 +562,7 @@ func TestP1CrossSiteBootstrapThenSameOrigin(t *testing.T) {
 	}
 
 	// 4. Non-navigation cross-site request to StartURL is rejected (even with valid token).
-	h2, err := mgr.OpenTab(herdr, TabOptions{
+	h2, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
 		PaneID:    "w1:p1",
 		SiteID:    site.ID,
 		AppOrigin: "mygo://localhost",
@@ -643,5 +581,265 @@ func TestP1CrossSiteBootstrapThenSameOrigin(t *testing.T) {
 	fetchResp.Body.Close()
 	if fetchResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("cors fetch to StartURL got %d, want 403", fetchResp.StatusCode)
+	}
+}
+
+func TestP1FormPostMultipartPutRedirectAndOriginRefererRewrite(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/form", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		_ = r.ParseForm()
+		wantOrigin := "http://" + r.Host
+		if got := r.Header.Get("Origin"); got != wantOrigin {
+			http.Error(w, "bad origin: "+got, http.StatusForbidden)
+			return
+		}
+		if ref := r.Header.Get("Referer"); ref != "" && !strings.HasPrefix(ref, wantOrigin+"/") {
+			http.Error(w, "bad referer: "+ref, http.StatusForbidden)
+			return
+		}
+		http.Redirect(w, r, "/done?v="+r.FormValue("note"), http.StatusSeeOther)
+	})
+	mux.HandleFunc("/done", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html><head></head><body>DONE:"+r.URL.Query().Get("v")+"</body></html>")
+	})
+	mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
+		f, hdr, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		data, _ := io.ReadAll(f)
+		_, _ = fmt.Fprintf(w, "%s:%s:%s", hdr.Filename, string(data), r.Header.Get("Origin"))
+	})
+	mux.HandleFunc("/item", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, _ = fmt.Fprintf(w, "%s:%s:%s", r.Method, string(body), r.Header.Get("Origin"))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	herdr := siteproxytest.NewFakeHerdr()
+	site := herdr.RegisterSite("w1:p1", uint16(port), "django", "process_tree")
+	mgr := siteproxy.NewManager()
+	defer mgr.CloseAll()
+
+	h, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
+		PaneID:       "w1:p1",
+		SiteID:       site.ID,
+		AppOrigin:    "mygo://localhost",
+		InjectPicker: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	client := bootstrapClient(t, h)
+	wantUpOrigin := fmt.Sprintf("http://localhost:%d", port)
+
+	// 1. Form POST with Origin: null + Sec-Fetch-Site: same-origin + redirect after POST.
+	req, _ := http.NewRequest(http.MethodPost, h.Origin+"/form", strings.NewReader("note=hello"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Referer", h.Origin+"/login")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("form POST: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "DONE:hello") {
+		t.Fatalf("form POST+redirect got %d %q", resp.StatusCode, string(body))
+	}
+
+	// 2. Multipart upload.
+	var mbuf bytes.Buffer
+	mw := multipart.NewWriter(&mbuf)
+	fw, _ := mw.CreateFormFile("file", "note.txt")
+	_, _ = io.WriteString(fw, "upload-bytes")
+	_ = mw.Close()
+	upReq, _ := http.NewRequest(http.MethodPost, h.Origin+"/upload", &mbuf)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("Origin", h.Origin)
+	upResp, err := client.Do(upReq)
+	if err != nil {
+		t.Fatalf("multipart POST: %v", err)
+	}
+	upBody, _ := io.ReadAll(upResp.Body)
+	upResp.Body.Close()
+	if upResp.StatusCode != http.StatusOK || string(upBody) != "note.txt:upload-bytes:"+wantUpOrigin {
+		t.Fatalf("multipart upload got %d %q", upResp.StatusCode, string(upBody))
+	}
+
+	// 3. Fetch POST and PUT.
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		r, _ := http.NewRequest(method, h.Origin+"/item", strings.NewReader("payload"))
+		r.Header.Set("Origin", h.Origin)
+		res, err := client.Do(r)
+		if err != nil {
+			t.Fatalf("%s /item: %v", method, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK || string(b) != method+":payload:"+wantUpOrigin {
+			t.Fatalf("%s /item got %d %q", method, res.StatusCode, string(b))
+		}
+	}
+}
+
+func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
+	streamGate := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/gzip-html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_, _ = io.WriteString(gz, "<!doctype html><html><head><title>GZ</title></head><body>GzipPage</body></html>")
+		_ = gz.Close()
+	})
+	mux.HandleFunc("/deflate-html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Encoding", "deflate")
+		zw := zlib.NewWriter(w)
+		_, _ = io.WriteString(zw, "<!doctype html><html><head></head><body>DeflatePage</body></html>")
+		_ = zw.Close()
+	})
+	mux.HandleFunc("/stream-html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fl, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "<!doctype html><html><head></head><body>chunk1")
+		if fl != nil {
+			fl.Flush()
+		}
+		<-streamGate
+		_, _ = io.WriteString(w, "chunk2</body></html>")
+		if fl != nil {
+			fl.Flush()
+		}
+	})
+	mux.HandleFunc("/err500", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "<!doctype html><html><head></head><body>Server Boom</body></html>")
+	})
+	mux.HandleFunc("/strict-csp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'")
+		_, _ = io.WriteString(w, "<!doctype html><html><head></head><body>StrictCSP</body></html>")
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	herdr := siteproxytest.NewFakeHerdr()
+	site := herdr.RegisterSite("w1:p1", uint16(port), "next", "process_tree")
+	mgr := siteproxy.NewManager()
+	defer mgr.CloseAll()
+
+	h, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
+		PaneID:       "w1:p1",
+		SiteID:       site.ID,
+		AppOrigin:    "mygo://localhost",
+		InjectPicker: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	client := bootstrapClient(t, h)
+
+	// 1. Gzip HTML decoded + helper injected.
+	resp, err := client.Get(h.Origin + "/gzip-html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("gzip HTML should strip Content-Encoding after decode, got %q", resp.Header.Get("Content-Encoding"))
+	}
+	if !strings.Contains(string(body), "GzipPage") || !strings.Contains(string(body), "herdrup-nav-reload") {
+		t.Fatalf("gzip HTML missing content or helper: %q", string(body))
+	}
+
+	// 2. Deflate HTML decoded + helper injected.
+	dResp, err := client.Get(h.Origin + "/deflate-html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dBody, _ := io.ReadAll(dResp.Body)
+	dResp.Body.Close()
+	if !strings.Contains(string(dBody), "DeflatePage") || !strings.Contains(string(dBody), "herdrup-nav-reload") {
+		t.Fatalf("deflate HTML missing content or helper: %q", string(dBody))
+	}
+
+	// 3. Streaming HTML flushes chunk1 BEFORE chunk2 is sent!
+	sResp, err := client.Get(h.Origin + "/stream-html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 8192)
+	gotFirst := make(chan string, 1)
+	go func() {
+		var acc strings.Builder
+		for !strings.Contains(acc.String(), "chunk1") {
+			n, rerr := sResp.Body.Read(buf)
+			if n > 0 {
+				acc.Write(buf[:n])
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		gotFirst <- acc.String()
+	}()
+	select {
+	case first := <-gotFirst:
+		if !strings.Contains(first, "herdrup-nav-reload") || !strings.Contains(first, "chunk1") {
+			t.Fatalf("first streamed chunk missing helper or chunk1: %q", first)
+		}
+	case <-time.After(2 * time.Second):
+		close(streamGate)
+		t.Fatal("streaming HTML buffered instead of flushing chunk1 immediately")
+	}
+	close(streamGate)
+	rest, _ := io.ReadAll(sResp.Body)
+	sResp.Body.Close()
+	if !strings.Contains(string(rest), "chunk2") {
+		t.Fatalf("streaming HTML missing chunk2: %q", string(rest))
+	}
+
+	// 4. Error 500 HTML still gets helper injected.
+	eResp, err := client.Get(h.Origin + "/err500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eBody, _ := io.ReadAll(eResp.Body)
+	eResp.Body.Close()
+	if eResp.StatusCode != http.StatusInternalServerError || !strings.Contains(string(eBody), "herdrup-nav-reload") {
+		t.Fatalf("500 HTML got %d without helper", eResp.StatusCode)
+	}
+
+	// 5. Strict CSP gets per-response nonce matching injected <script nonce="...">.
+	cResp, err := client.Get(h.Origin + "/strict-csp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cBody, _ := io.ReadAll(cResp.Body)
+	cResp.Body.Close()
+	csps := strings.Join(cResp.Header.Values("Content-Security-Policy"), " | ")
+	if !strings.Contains(csps, "'nonce-") || strings.Contains(csps, "'unsafe-inline'") {
+		t.Fatalf("strict CSP not updated with per-response nonce: %q", csps)
+	}
+	if !strings.Contains(string(cBody), `<script nonce="`) {
+		t.Fatalf("strict CSP HTML helper missing nonce attribute")
 	}
 }

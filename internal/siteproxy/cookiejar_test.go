@@ -1,4 +1,4 @@
-package siteproxy
+package siteproxy_test
 
 import (
 	"context"
@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy/siteproxytest"
 )
 
 func TestP2PerTabCookieJarIsolationAndLifecycle(t *testing.T) {
@@ -68,18 +70,18 @@ func TestP2PerTabCookieJarIsolationAndLifecycle(t *testing.T) {
 	u, _ := url.Parse(srv.URL)
 	port, _ := strconv.Atoi(u.Port())
 
-	herdr := NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	siteA := herdr.RegisterSite("w1:p1", uint16(port), "app-a", "process_tree")
 	siteB := herdr.RegisterSite("w1:p2", uint16(port), "app-b", "process_tree")
 
-	mgr := NewManager()
+	mgr := siteproxy.NewManager()
 	defer mgr.CloseAll()
 
-	hA, err := mgr.OpenTab(herdr, TabOptions{PaneID: "w1:p1", SiteID: siteA.ID, AppOrigin: "mygo://localhost"})
+	hA, err := mgr.OpenTab(herdr, siteproxy.TabOptions{PaneID: "w1:p1", SiteID: siteA.ID, AppOrigin: "mygo://localhost"})
 	if err != nil {
 		t.Fatalf("OpenTab A: %v", err)
 	}
-	hB, err := mgr.OpenTab(herdr, TabOptions{PaneID: "w1:p2", SiteID: siteB.ID, AppOrigin: "mygo://localhost"})
+	hB, err := mgr.OpenTab(herdr, siteproxy.TabOptions{PaneID: "w1:p2", SiteID: siteB.ID, AppOrigin: "mygo://localhost"})
 	if err != nil {
 		t.Fatalf("OpenTab B: %v", err)
 	}

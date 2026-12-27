@@ -31,14 +31,18 @@ var broadcastSiteListChanged = func(c SiteListChange) {
 	_ = SiteListChanged.Broadcast(c)
 }
 
+type siteWatcher struct {
+	cancel context.CancelFunc
+}
+
 // deskSiteState holds per-Desk live-browser state without modifying Desk's
-// struct layout in desk.go (owned in parallel by other helpers).
+// struct layout in desk.go.
 type deskSiteState struct {
 	mu       sync.Mutex
 	mgr      *siteproxy.Manager
 	backend  siteproxy.Backend
 	window   *mygo.Window
-	watchers map[string]context.CancelFunc
+	watchers map[string]*siteWatcher
 }
 
 var deskSiteStates sync.Map // map[*Desk]*deskSiteState
@@ -49,15 +53,15 @@ func (d *Desk) siteState() *deskSiteState {
 	}
 	st := &deskSiteState{
 		mgr:      siteproxy.NewManager(),
-		watchers: make(map[string]context.CancelFunc),
+		watchers: make(map[string]*siteWatcher),
 	}
 	actual, _ := deskSiteStates.LoadOrStore(d, st)
 	return actual.(*deskSiteState)
 }
 
-// SetSiteBackend attaches a siteproxy.Backend (e.g. herdr bridge adapter or
-// test fake) and main window handle to this Desk.
-func (d *Desk) SetSiteBackend(backend siteproxy.Backend, win *mygo.Window) {
+// setSiteBackend attaches a siteproxy.Backend (used by tests) and optional
+// window handle to this Desk. Unexported so it is not bound to the webview API.
+func (d *Desk) setSiteBackend(backend siteproxy.Backend, win *mygo.Window) {
 	st := d.siteState()
 	st.mu.Lock()
 	st.backend = backend
@@ -67,9 +71,9 @@ func (d *Desk) SetSiteBackend(backend siteproxy.Backend, win *mygo.Window) {
 	st.mu.Unlock()
 }
 
-// SetSiteWindow records the main native window so SiteCaptureCrop can capture
-// screenshots via Page.CapturePage().
-func (d *Desk) SetSiteWindow(win *mygo.Window) {
+// setSiteWindow records the main native window so SiteCaptureCrop can capture
+// screenshots via Page.CapturePage(). Unexported so it is not bound to JS.
+func (d *Desk) setSiteWindow(win *mygo.Window) {
 	if win == nil {
 		return
 	}
@@ -95,34 +99,44 @@ func siteProxyAccessAllowed(v *interaction, l *link) error {
 	return nil
 }
 
-func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.Backend, string, func(), error) {
-	st := d.siteState()
-	st.mu.Lock()
-	b := st.backend
-	st.mu.Unlock()
-	if b != nil {
-		return b, token, func() {}, nil
-	}
+// resolveSiteClient looks up the authorized engine client, target pane, and
+// view-scoped request context for token in one place.
+func (d *Desk) resolveSiteClient(ctx context.Context, token string) (*engine.Client, string, context.Context, context.CancelFunc, error) {
 	v, l, _, err := d.chatFileView(token)
 	if err != nil {
-		return nil, "", func() {}, err
+		return nil, "", nil, func() {}, err
 	}
 	if err := siteProxyAccessAllowed(v, l); err != nil {
-		return nil, "", func() {}, err
+		return nil, "", nil, func() {}, err
 	}
 	client := v.client
 	if client == nil && l.watch != nil {
 		client = l.watch.client
 	}
 	if client == nil {
-		return nil, "", func() {}, errors.New("live browser backend not connected")
+		return nil, "", nil, func() {}, errors.New("live browser backend not connected")
 	}
 	target, err := v.viewTarget()
 	if err != nil {
-		return nil, "", func() {}, err
+		return nil, "", nil, func() {}, err
 	}
-	_, cancel := viewRequest(ctx, v.ctx)
-	return client.SiteBackend(), target, cancel, nil
+	reqCtx, cancel := viewRequest(ctx, v.ctx)
+	return client, target, reqCtx, cancel, nil
+}
+
+func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.Backend, string, context.Context, context.CancelFunc, error) {
+	st := d.siteState()
+	st.mu.Lock()
+	b := st.backend
+	st.mu.Unlock()
+	if b != nil {
+		return b, token, ctx, func() {}, nil
+	}
+	client, target, reqCtx, cancel, err := d.resolveSiteClient(ctx, token)
+	if err != nil {
+		return nil, "", nil, func() {}, err
+	}
+	return client.SiteBackend(), target, reqCtx, cancel, nil
 }
 
 // SiteSupported reports whether the connected herdr server for this agent view
@@ -135,58 +149,47 @@ func (d *Desk) SiteSupported(ctx context.Context, token string) (bool, error) {
 	if b != nil {
 		return true, nil
 	}
-	v, l, _, err := d.chatFileView(token)
+	client, _, reqCtx, cancel, err := d.resolveSiteClient(ctx, token)
 	if err != nil {
 		return false, nil
 	}
-	if err := siteProxyAccessAllowed(v, l); err != nil {
-		return false, nil
-	}
-	client := v.client
-	if client == nil && l.watch != nil {
-		client = l.watch.client
-	}
-	if client == nil {
-		return false, nil
-	}
-	reqCtx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	return client.SupportsSiteProxy(reqCtx), nil
 }
 
-// IsAllowedSiteFrameURL reports whether rawURL belongs to an active per-tab
+// isAllowedSiteFrameURL reports whether rawURL belongs to an active per-tab
 // loopback listener registered by this Desk. main.go's OnWillFrameNavigate
 // calls this alongside PagesDesktop's page-origin allowlist.
-func (d *Desk) IsAllowedSiteFrameURL(rawURL string) bool {
+func (d *Desk) isAllowedSiteFrameURL(rawURL string) bool {
 	return d.siteState().mgr.IsAllowedURL(rawURL)
 }
 
 // SiteList returns the live loopback sites owned by the target pane.
 func (d *Desk) SiteList(ctx context.Context, token string) (siteproxy.ListResult, error) {
-	b, paneID, cancel, err := d.resolveSiteBackend(ctx, token)
+	b, paneID, reqCtx, cancel, err := d.resolveSiteBackend(ctx, token)
 	if err != nil {
 		return siteproxy.ListResult{Type: "sites"}, err
 	}
 	defer cancel()
-	return b.ListSites(ctx, paneID)
+	return b.ListSites(reqCtx, paneID)
 }
 
 // SiteOpenPort authorizes one loopback port (e.g. localhost:PORT for Docker)
 // for this pane until the tab closes. Direct owner / TERMINAL scope only.
 func (d *Desk) SiteOpenPort(ctx context.Context, token string, port uint16) (siteproxy.OpenPortResult, error) {
-	b, paneID, cancel, err := d.resolveSiteBackend(ctx, token)
+	b, paneID, reqCtx, cancel, err := d.resolveSiteBackend(ctx, token)
 	if err != nil {
 		return siteproxy.OpenPortResult{}, err
 	}
 	defer cancel()
-	return b.OpenPort(ctx, paneID, port)
+	return b.OpenPort(reqCtx, paneID, port)
 }
 
 // SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
-// distinct HttpOnly SameSite=Strict cookie from a one-time start address)
-// bound to one agent site.
+// one-time start address, and in-memory per-tab cookie jar) bound to one
+// agent site.
 func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string) (siteproxy.TabHandle, error) {
-	b, paneID, cancel, err := d.resolveSiteBackend(ctx, token)
+	b, paneID, _, cancel, err := d.resolveSiteBackend(ctx, token)
 	if err != nil {
 		return siteproxy.TabHandle{}, err
 	}
@@ -203,39 +206,27 @@ func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string)
 // agent view token and broadcasts SiteListChanged to the UI whenever a server
 // starts or stops.
 func (d *Desk) SiteWatchList(_ context.Context, token string) error {
-	v, l, _, err := d.chatFileView(token)
-	if err != nil {
-		return err
-	}
-	if err := siteProxyAccessAllowed(v, l); err != nil {
-		return err
-	}
-	client := v.client
-	if client == nil && l.watch != nil {
-		client = l.watch.client
-	}
-	if client == nil {
-		return errors.New("live browser backend not connected")
-	}
-	paneID, err := v.viewTarget()
+	client, paneID, watchCtx, cancel, err := d.resolveSiteClient(context.Background(), token)
 	if err != nil {
 		return err
 	}
 
-	watchCtx, cancel := context.WithCancel(v.ctx)
+	entry := &siteWatcher{cancel: cancel}
 	st := d.siteState()
 	st.mu.Lock()
 	if prev := st.watchers[token]; prev != nil {
-		prev()
+		prev.cancel()
 	}
-	st.watchers[token] = cancel
+	st.watchers[token] = entry
 	st.mu.Unlock()
 
 	go func() {
 		defer func() {
 			cancel()
 			st.mu.Lock()
-			delete(st.watchers, token)
+			if st.watchers[token] == entry {
+				delete(st.watchers, token)
+			}
 			st.mu.Unlock()
 		}()
 		_ = client.Subscribe(watchCtx, engine.SubscribeOptions{
@@ -269,8 +260,8 @@ func (d *Desk) SiteWatchList(_ context.Context, token string) error {
 func (d *Desk) SiteUnwatchList(token string) {
 	st := d.siteState()
 	st.mu.Lock()
-	if cancel := st.watchers[token]; cancel != nil {
-		cancel()
+	if entry := st.watchers[token]; entry != nil {
+		entry.cancel()
 		delete(st.watchers, token)
 	}
 	st.mu.Unlock()
@@ -279,8 +270,8 @@ func (d *Desk) SiteUnwatchList(token string) {
 func (d *Desk) stopAllSiteWatchers() {
 	st := d.siteState()
 	st.mu.Lock()
-	for k, cancel := range st.watchers {
-		cancel()
+	for k, entry := range st.watchers {
+		entry.cancel()
 		delete(st.watchers, k)
 	}
 	st.mu.Unlock()

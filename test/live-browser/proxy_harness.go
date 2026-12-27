@@ -6,6 +6,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy/siteproxytest"
 )
 
 func main() {
@@ -31,6 +33,7 @@ func main() {
 		_, _ = io.WriteString(w, `<!doctype html><html><body>
 <h1 id="title">Home</h1>
 <a id="to-about" href="/about">About</a>
+<form id="post-form" method="POST" action="/form-submit"><input name="note" value="ok" /><button type="submit">Send</button></form>
 <pre id="out"></pre>
 <script>
 window.__runChecks = async function(otherOrigin) {
@@ -38,6 +41,8 @@ window.__runChecks = async function(otherOrigin) {
   const loginResp = await fetch("/api/login", { method: "POST" });
   res.loginStatus = loginResp.status;
   res.docCookieAfter = document.cookie;
+  document.cookie = "js_pref=1; path=/";
+  res.docCookieAfterWrite = document.cookie;
   const whoResp = await fetch("/api/whoami");
   res.whoami = await whoResp.json();
   res.ws = await new Promise((resolve) => {
@@ -86,6 +91,9 @@ window.addEventListener("message", async (ev) => {
     } else if (d.cmd === "clickAbout") {
       document.getElementById("to-about").click();
       window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
+    } else if (d.cmd === "submitForm") {
+      document.getElementById("post-form").submit();
+      window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
     }
   } catch (err) {
     window.parent.postMessage({ testReqId: d.testReqId, ok: false, error: String(err) }, "*");
@@ -96,7 +104,27 @@ window.addEventListener("message", async (ev) => {
 	})
 	mux.HandleFunc("/about", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, `<!doctype html><html><body><h1 id="title">About</h1><a id="to-home" href="/">Home</a></body></html>`)
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_, _ = io.WriteString(gz, `<!doctype html><html><head></head><body><h1 id="title">About</h1><a id="to-home" href="/">Home</a></body></html>`)
+		_ = gz.Close()
+	})
+	mux.HandleFunc("/form-submit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		_ = r.ParseForm()
+		wantOrigin := "http://" + r.Host
+		if got := r.Header.Get("Origin"); got != wantOrigin {
+			http.Error(w, "bad origin: "+got, http.StatusForbidden)
+			return
+		}
+		http.Redirect(w, r, "/form-done?note="+r.FormValue("note"), http.StatusSeeOther)
+	})
+	mux.HandleFunc("/form-done", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="done">DONE:`+r.URL.Query().Get("note")+`</h1></body></html>`)
 	})
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -109,6 +137,13 @@ window.addEventListener("message", async (ev) => {
 			Path:     "/",
 			HttpOnly: true,
 			Secure:   true,
+			MaxAge:   300,
+		})
+		http.SetCookie(w, &http.Cookie{
+			Name:     "csrf",
+			Value:    "csrf-ok",
+			Path:     "/",
+			HttpOnly: false,
 			MaxAge:   300,
 		})
 		w.Header().Set("Content-Type", "application/json")
@@ -141,7 +176,7 @@ window.addEventListener("message", async (ev) => {
 	u, _ := url.Parse(upstream.URL)
 	port, _ := strconv.Atoi(u.Port())
 
-	herdr := siteproxy.NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	siteA := herdr.RegisterSite("w1:p1", uint16(port), "site-a", "process_tree")
 	siteB := herdr.RegisterSite("w1:p2", uint16(port), "site-b", "process_tree")
 

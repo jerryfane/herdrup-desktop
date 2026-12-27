@@ -11,14 +11,14 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
-	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy/siteproxytest"
 )
 
 func TestDeskSiteProxyLifecycleAndValidation(t *testing.T) {
 	d := &Desk{}
-	herdr := siteproxy.NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
-	d.SetSiteBackend(herdr, nil)
+	d.setSiteBackend(herdr, nil)
 
 	ctx := context.Background()
 	listed, err := d.SiteList(ctx, "w1:p1")
@@ -33,17 +33,17 @@ func TestDeskSiteProxyLifecycleAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SiteOpenTab: %v", err)
 	}
-	if !d.IsAllowedSiteFrameURL(handle.StartURL) {
+	if !d.isAllowedSiteFrameURL(handle.StartURL) {
 		t.Fatalf("expected active tab StartURL to be allowed by frame nav check")
 	}
-	if d.IsAllowedSiteFrameURL("http://127.0.0.1:9999/") || d.IsAllowedSiteFrameURL("file:///etc/passwd") {
+	if d.isAllowedSiteFrameURL("http://127.0.0.1:9999/") || d.isAllowedSiteFrameURL("file:///etc/passwd") {
 		t.Fatalf("expected unregistered or file:// URL to be denied")
 	}
 
 	if err := d.SiteCloseTab(ctx, handle.TabID); err != nil {
 		t.Fatalf("SiteCloseTab: %v", err)
 	}
-	if d.IsAllowedSiteFrameURL(handle.StartURL) {
+	if d.isAllowedSiteFrameURL(handle.StartURL) {
 		t.Fatalf("expected closed tab URL to no longer be allowed")
 	}
 
@@ -59,9 +59,9 @@ func TestDeskSiteProxyLifecycleAndValidation(t *testing.T) {
 
 func TestDeskSiteOpenTabRejectsBadAppOrigin(t *testing.T) {
 	d := &Desk{}
-	herdr := siteproxy.NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
-	d.SetSiteBackend(herdr, nil)
+	d.setSiteBackend(herdr, nil)
 
 	for _, bad := range []string{"*", "mygo://app; frame-ancestors *", "http://evil.com/path"} {
 		if h, err := d.SiteOpenTab(context.Background(), "w1:p1", site.ID, bad); err == nil {
@@ -73,9 +73,9 @@ func TestDeskSiteOpenTabRejectsBadAppOrigin(t *testing.T) {
 
 func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	d := newDesk(t.TempDir())
-	herdr := siteproxy.NewFakeHerdr()
+	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
-	d.SetSiteBackend(herdr, nil)
+	d.setSiteBackend(herdr, nil)
 
 	ctx := context.Background()
 
@@ -89,7 +89,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 		t.Fatalf("registerPage: %v", err)
 	}
 	d.Disconnect()
-	if d.IsAllowedSiteFrameURL(h1.StartURL) {
+	if d.isAllowedSiteFrameURL(h1.StartURL) {
 		t.Fatal("Disconnect did not close active site proxy tab")
 	}
 	if _, ok := d.lookupPage(p1.Token); ok {
@@ -109,7 +109,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	prev := d.replaceLinkLocked(&link{id: "next-machine"}, func() {})
 	d.mu.Unlock()
 	d.retireDetached(prev, detached{})
-	if d.IsAllowedSiteFrameURL(h2.StartURL) {
+	if d.isAllowedSiteFrameURL(h2.StartURL) {
 		t.Fatal("machine switch did not close active site proxy tab")
 	}
 	if _, ok := d.lookupPage(p2.Token); ok {
@@ -129,7 +129,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 		t.Fatalf("registerPage 3: %v", err)
 	}
 	d.closeGuest("g1")
-	if d.IsAllowedSiteFrameURL(h3.StartURL) {
+	if d.isAllowedSiteFrameURL(h3.StartURL) {
 		t.Fatal("leaving guest session did not close active site proxy tab")
 	}
 	if _, ok := d.lookupPage(p3.Token); ok {
@@ -152,7 +152,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 		t.Fatalf("registerPageForView: %v", err)
 	}
 	d.CloseAgentView("w1:p1")
-	if d.IsAllowedSiteFrameURL(h4.StartURL) {
+	if d.isAllowedSiteFrameURL(h4.StartURL) {
 		t.Fatal("CloseAgentView did not close active site proxy tab for pane")
 	}
 	if _, ok := d.lookupPage(p4.Token); ok {
