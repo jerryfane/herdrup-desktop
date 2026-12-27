@@ -1729,6 +1729,10 @@ export interface PaneMenuOptions {
   canPromptHistory?: boolean;
   /** CanNewTerminal adds New terminal when the right toolbar's Terminals "+" is not reachable. */
   canNewTerminal?: boolean;
+  /** InChat offers Show details / Hide details in the pane menu. */
+  inChat?: boolean;
+  /** ShowDetails is the current device-wide chat detail preference when InChat is true. */
+  showDetails?: boolean;
 }
 
 /**

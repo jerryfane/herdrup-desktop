@@ -1,0 +1,169 @@
+import table from "./activityWords.json";
+import { liveWorkSteps, type ChatRow } from "./interactionModel";
+
+export interface ActivityStepLike {
+  tool?: string | null;
+  status?: string | null;
+  error?: string | null;
+}
+
+interface ActivityGroup {
+  id: string;
+  one: string;
+  many: string;
+  live: string;
+  tools: readonly string[];
+}
+
+const GROUPS: readonly ActivityGroup[] = table.groups;
+const OTHER_GROUP: ActivityGroup = GROUPS.find(g => g.id === "other") ?? {
+  id: "other",
+  one: "used a tool",
+  many: "used {n} tools",
+  live: "Using a tool",
+  tools: [],
+};
+
+const TOOL_TO_GROUP = new Map<string, ActivityGroup>();
+for (const group of GROUPS) {
+  for (const name of group.tools) {
+    TOOL_TO_GROUP.set(name.toLowerCase(), group);
+  }
+}
+
+const SHELL_COMMAND_PREFIXES = new Set<string>(table.shellCommandPrefixes);
+const SHELL_SYNTAX = /[|&;`$><=]/;
+const CLI_FLAG = /(?:^|\s)--?[a-zA-Z0-9]/;
+const FILE_EXT_TOKEN = /^[\w.~/@-]+\.[a-zA-Z0-9]{1,5}$/;
+const PATH_TOKEN = /^(?:\/|~\/|\.\.?\/|[a-zA-Z]:\\)/;
+
+function classifyTool(rawTool?: string | null): ActivityGroup {
+  const normalized = (rawTool ?? "").trim().toLowerCase();
+  if (!normalized) return OTHER_GROUP;
+  const direct = TOOL_TO_GROUP.get(normalized);
+  if (direct) return direct;
+  for (const prefix of table.mcpPrefixes) {
+    if (normalized.startsWith(prefix)) return OTHER_GROUP;
+  }
+  return OTHER_GROUP;
+}
+
+export function isStepFailed(step: ActivityStepLike): boolean {
+  const status = (step.status ?? "").trim().toLowerCase();
+  if (status === "error" || status === "failed") return true;
+  return typeof step.error === "string" && step.error.trim().length > 0;
+}
+
+function capitalize(text: string): string {
+  return text ? text[0]!.toUpperCase() + text.slice(1) : text;
+}
+
+/** Returns the agent's own plain-language intent sentence when it is safe to show, or null if
+ *  absent or if it looks like a raw command, file path, URL, or tool name. */
+export function plainLiveIntent(intent?: string | null, rawTool?: string | null): string | null {
+  const text = (intent ?? "").trim();
+  if (!text || /[\r\n]/.test(text)) return null;
+  const lower = text.toLowerCase();
+  const normalizedTool = (rawTool ?? "").trim().toLowerCase();
+  if (normalizedTool && lower === normalizedTool) return null;
+  if (TOOL_TO_GROUP.has(lower)) return null;
+  for (const prefix of table.mcpPrefixes) {
+    if (lower.startsWith(prefix)) return null;
+  }
+  if (text.includes("://") || text.includes("\\") || SHELL_SYNTAX.test(text) || CLI_FLAG.test(text)) {
+    return null;
+  }
+  const tokens = text.split(/\s+/);
+  if (tokens.length === 1) {
+    // Reject raw identifiers (snake_case, kebab-case, camelCase, ns:tool, paths, lowercase commands).
+    if (/[_:/.\-]/.test(text) || /[a-z][A-Z]/.test(text) || text[0] !== text[0]!.toUpperCase()) {
+      return null;
+    }
+    return text;
+  }
+  const first = tokens[0]!;
+  if (first === first.toLowerCase() && SHELL_COMMAND_PREFIXES.has(first)) {
+    return null;
+  }
+  for (const rawTok of tokens) {
+    const tok = rawTok.replace(/^[("'[]+|[)"'.,:;!?]+$/g, "");
+    if (!tok) continue;
+    if (PATH_TOKEN.test(tok) || FILE_EXT_TOKEN.test(tok)) return null;
+    if (tok.includes("/") && (tok.split("/").length >= 3 || tok.includes(".") || tok.includes("_"))) {
+      return null;
+    }
+  }
+  return text;
+}
+
+/** One quiet plain-word summary line for a finished work group.
+ *  Never exposes raw tool names, paths, or commands; reports failed steps. */
+export function summarizeWorkSteps(
+  steps: readonly ActivityStepLike[],
+  hasThoughts = false,
+): { text: string; failedCount: number } {
+  if (!steps.length) {
+    return { text: hasThoughts ? table.thinkingLabel : "", failedCount: 0 };
+  }
+  const counts = new Map<string, number>();
+  let failedCount = 0;
+  for (const step of steps) {
+    if (isStepFailed(step)) failedCount++;
+    const group = classifyTool(step.tool);
+    counts.set(group.id, (counts.get(group.id) ?? 0) + 1);
+  }
+  const phrases: string[] = [];
+  for (const group of GROUPS) {
+    const n = counts.get(group.id) ?? 0;
+    if (n <= 0) continue;
+    phrases.push(n === 1 ? group.one : group.many.replace("{n}", String(n)));
+  }
+  const capped = phrases.length > table.maxParts
+    ? [...phrases.slice(0, table.maxParts), table.moreLabel]
+    : phrases;
+  let text = capitalize(capped.join(", "));
+  if (failedCount > 0) {
+    const failedText = failedCount === 1
+      ? table.failedOne
+      : table.failedMany.replace("{n}", String(failedCount));
+    text = text ? `${text} · ${failedText}` : capitalize(failedText);
+  }
+  return { text, failedCount };
+}
+
+/** Plain-word label for an active/running step: prefers the agent's own sentence when safe,
+ *  falling back to the shared table. Never exposes raw commands, paths, or tool names. */
+export function liveStepLabel(
+  tool?: string | null,
+  hasThoughts = false,
+  intent?: string | null,
+): string {
+  const sentence = plainLiveIntent(intent, tool);
+  if (sentence) return sentence;
+  const normalized = (tool ?? "").trim();
+  if (!normalized) {
+    return hasThoughts ? table.thinkingLiveLabel : table.workingLiveLabel;
+  }
+  return classifyTool(normalized).live;
+}
+
+/** Whether the working footer at the tail of a chat would duplicate the final live work row.
+ *  In simple view, always hide when the last row is already the live work row.
+ *  In detailed view, hide when both display the same running step text. */
+export function shouldHideWorkingFooter(opts: {
+  lastRow: ChatRow | undefined;
+  live: boolean;
+  showDetails: boolean;
+  workingIntent: string;
+  hasTrailingRows?: boolean;
+}): boolean {
+  if (opts.hasTrailingRows || !opts.live || opts.lastRow?.kind !== "work" || !opts.lastRow.live) {
+    return false;
+  }
+  if (!opts.lastRow.steps.length && !opts.lastRow.thoughts.length) return false;
+  if (!opts.showDetails) return true;
+  const running = liveWorkSteps(opts.lastRow, opts.live);
+  if (!running.length) return false;
+  const stepIntent = (running.at(-1)?.intent ?? "").trim();
+  return stepIntent === opts.workingIntent.trim();
+}
