@@ -428,3 +428,76 @@ export function linkChatFiles(container: HTMLElement, open: (path: string) => vo
 
  walk(container);
 }
+
+// ---------------------------------------------------------------------------
+// Step 2 seam (owned by the viewers helper; minimal stub here until merge).
+// ---------------------------------------------------------------------------
+
+export type ChatFileKind =
+ | "image"
+ | "pdf"
+ | "sheet"
+ | "document"
+ | "slides"
+ | "audio"
+ | "video"
+ | "page"
+ | "text"
+ | "archive"
+ | "other";
+
+export interface ChatFile {
+ id: string;
+ title: string;
+ path: string;
+ kind: ChatFileKind;
+ mime: string;
+ size?: number;
+ namedAt: number;
+ exists: boolean;
+ paneId: string;
+ hostId: string;
+}
+
+export interface ViewerControl {
+ id: string;
+ label: string;
+ icon: string;
+ run(): void;
+ value?: string;
+ disabled?: boolean;
+}
+
+export interface ChatFileViewer {
+ element: HTMLElement;
+ controls(): ViewerControl[];
+ onControlsChanged(cb: () => void): void;
+ dispose(): void;
+}
+
+export function openViewer(file: ChatFile): ChatFileViewer {
+ const el = document.createElement("div");
+ el.className = "chat-file-viewer-stub";
+ const heading = document.createElement("strong");
+ heading.textContent = file.title || file.path.slice(file.path.lastIndexOf("/") + 1);
+ const detail = document.createElement("span");
+ detail.textContent = file.path;
+ el.append(heading, detail);
+ let listener: (() => void) | null = null;
+ return {
+  element: el,
+  controls: () => [],
+  onControlsChanged(cb: () => void) { listener = cb; },
+  dispose() { listener = null; el.replaceChildren(); },
+ };
+}
+
+export function thumbnail(file: ChatFile): HTMLElement {
+ const box = document.createElement("div");
+ box.className = "chat-file-thumb-stub";
+ const badge = document.createElement("span");
+ badge.className = "chat-file-thumb-kind";
+ badge.textContent = file.kind.toUpperCase();
+ box.append(badge);
+ return box;
+}

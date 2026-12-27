@@ -85,4 +85,31 @@ describe("ChatToolsMemory", () => {
   expect(mem.get(k1)?.tab).toBe("terminal");
   expect(mem.get(k3)?.tab).toBe("files");
  });
+
+ test("remembers open tabs, width, expanded state, and scroll positions per agent", () => {
+  const mem = new ChatToolsMemory();
+  mem.rememberOpen(m1A, "preview", {
+   activeTabId: "file:r1",
+   openTabs: [
+    { kind: "tool", tool: "terminal" },
+    { kind: "preview", path: "/shop/report.pdf" },
+   ],
+   width: 540,
+   expanded: true,
+  });
+  mem.rememberScroll(m1A, "start", 180);
+  mem.rememberWidth(m1B, 420);
+
+  const planA = mem.planRestore(m1A, { hasPendingRequest: false, narrow: false });
+  expect(planA.kind).toBe("open");
+  if (planA.kind === "open") {
+   expect(planA.activeTabId).toBe("file:r1");
+   expect(planA.openTabs?.length).toBe(2);
+   expect(planA.width).toBe(540);
+   expect(planA.expanded).toBe(true);
+   expect(planA.scrollPositions).toEqual({ start: 180 });
+  }
+  expect(mem.get(m1B)?.width).toBe(420);
+  expect(mem.planRestore(m1B, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
+ });
 });

@@ -2844,6 +2844,9 @@ class Detail {
      if (k) toolMemory.rememberOpen(k, tools.activeTab, {
       terminalID: toolTerminals.selectedTerminalID,
       previewPath: tools.currentPreviewPath,
+      activeTabId: tools.activeTabId,
+      openTabs: tools.rememberedTabs,
+      expanded: tools.isExpanded,
      });
     }
     if (open && this.sidebar) void this.setSidebar(false);
@@ -2857,6 +2860,13 @@ class Detail {
    },
    closedByUser: () => { const k = this.agentToolKey(); if (k) toolMemory.forget(k); },
    previewChanged: path => { const k = this.agentToolKey(); if (k) toolMemory.rememberPreview(k, path); },
+   tabsChanged: (openTabs, activeTabId) => { const k = this.agentToolKey(); if (k) toolMemory.rememberTabs(k, openTabs, activeTabId); },
+   widthChanged: width => { const k = this.agentToolKey(); if (k) toolMemory.rememberWidth(k, width); },
+   expandedChanged: expanded => { const k = this.agentToolKey(); if (k) toolMemory.rememberExpanded(k, expanded); },
+   scrollChanged: (tabId, scrollTop) => { const k = this.agentToolKey(); if (k) toolMemory.rememberScroll(k, tabId, scrollTop); },
+   initialWidth: saved?.width,
+   hostId: this.target.machineID,
+   paneId: this.view?.paneID ?? this.target.paneID,
    read: path => Desk.chatFile(this.token, path),
    jump: id => void this.jumpToPromptFromHistory(id),
    latest: () => { this.promptSeek.cancel(); this.closeFind(); this.glideChatToLatest(); },
@@ -2929,6 +2939,10 @@ class Detail {
   try {
    const tools = this.chatTools();
    if (this.toolsWouldOverlay(tools)) return;
+   if (plan.openTabs?.length || plan.activeTabId === "start") {
+    tools.restoreState(plan);
+    return;
+   }
    if (plan.tab === "preview") {
     if (!plan.previewPath) return;
     if (tools.hasPreviewPath(plan.previewPath)) tools.openTool("preview", { focus: false });

@@ -3,21 +3,28 @@ import { storedSidebarWidth } from "./sidebar";
 const preference = "ui.chatToolsWidth";
 const property = "--tools-width";
 
+export interface ToolsDividerOptions {
+ initialWidth?: number;
+ onWidthChange?(width: number | undefined): void;
+}
+
 /** Width belongs to the right edge, independent of Agents. A narrow window
  * clamps the displayed width without overwriting the user's preference. */
-export function mountToolsDivider(root: HTMLElement, panel: HTMLElement) {
+export function mountToolsDivider(root: HTMLElement, panel: HTMLElement, opts?: ToolsDividerOptions) {
  const handle = document.createElement("div");
  handle.className = "tools-divider";
  handle.tabIndex = 0;
  handle.setAttribute("role", "separator");
- handle.setAttribute("aria-label", "Resize chat tools");
+ handle.setAttribute("aria-label", "Resize panel");
  handle.setAttribute("aria-orientation", "vertical");
  handle.title = "Drag to resize · Double-click to reset";
  root.append(panel, handle);
  const min = parseFloat(getComputedStyle(root).getPropertyValue("--size-sidebar-min")) || 320;
  handle.setAttribute("aria-valuemin", String(min));
- let saved: string | null = null;
- try { saved = localStorage.getItem(preference); } catch { /* Session only. */ }
+ let saved: string | null = opts?.initialWidth !== undefined ? String(Math.round(opts.initialWidth)) : null;
+ if (saved === null) {
+  try { saved = localStorage.getItem(preference); } catch { /* Session only. */ }
+ }
  let width = min, max = min;
  const layout = () => {
   const available = root.clientWidth;
@@ -30,6 +37,7 @@ export function mountToolsDivider(root: HTMLElement, panel: HTMLElement) {
   handle.setAttribute("aria-valuenow", String(width));
  };
  const store = () => {
+  opts?.onWidthChange?.(saved === null ? undefined : Number(saved));
   try {
    if (saved === null) localStorage.removeItem(preference);
    else localStorage.setItem(preference, saved);

@@ -1,4 +1,4 @@
-import { type ChatToolName } from "./chatToolsModel";
+import { type ChatToolName, type RememberedTab } from "./chatToolsModel";
 
 /** Per-agent right-toolbar state remembered in memory for this app run.
  *  Keyed by `agentToolKey` (`machineID\0session\0paneID`). Bounded by LRU. */
@@ -9,12 +9,17 @@ export interface RememberedTools {
  readonly tab: ChatToolName;
  readonly terminalID?: string;
  readonly previewPath?: string;
+ readonly activeTabId?: string;
+ readonly openTabs?: readonly RememberedTab[];
+ readonly width?: number;
+ readonly expanded?: boolean;
+ readonly scrollPositions?: Readonly<Record<string, number>>;
 }
 
 export type RestoreToolsPlan =
  | { kind: "none" }
- | { kind: "prime_only"; tab: ChatToolName; terminalID?: string; previewPath?: string }
- | { kind: "open"; tab: ChatToolName; terminalID?: string; previewPath?: string };
+ | { kind: "prime_only"; tab: ChatToolName; terminalID?: string; previewPath?: string; activeTabId?: string; openTabs?: readonly RememberedTab[]; width?: number; expanded?: boolean; scrollPositions?: Readonly<Record<string, number>> }
+ | { kind: "open"; tab: ChatToolName; terminalID?: string; previewPath?: string; activeTabId?: string; openTabs?: readonly RememberedTab[]; width?: number; expanded?: boolean; scrollPositions?: Readonly<Record<string, number>> };
 
 export class ChatToolsMemory {
  private readonly entries = new Map<string, RememberedTools>();
@@ -29,15 +34,25 @@ export class ChatToolsMemory {
   return this.entries.get(key);
  }
 
- rememberOpen(key: string, tab: ChatToolName, opts?: { terminalID?: string; previewPath?: string }): void {
+ rememberOpen(key: string, tab: ChatToolName, opts?: { terminalID?: string; previewPath?: string; activeTabId?: string; openTabs?: readonly RememberedTab[]; width?: number; expanded?: boolean; scrollPositions?: Readonly<Record<string, number>> }): void {
   const prev = this.entries.get(key);
   const terminalID = opts && "terminalID" in opts ? (opts.terminalID?.trim() || undefined) : prev?.terminalID;
   const previewPath = opts && "previewPath" in opts ? (opts.previewPath?.trim() || undefined) : prev?.previewPath;
+  const activeTabId = opts && "activeTabId" in opts ? opts.activeTabId : prev?.activeTabId;
+  const openTabs = opts && "openTabs" in opts ? opts.openTabs : prev?.openTabs;
+  const width = opts && "width" in opts ? opts.width : prev?.width;
+  const expanded = opts && "expanded" in opts ? opts.expanded : prev?.expanded;
+  const scrollPositions = opts && "scrollPositions" in opts ? opts.scrollPositions : prev?.scrollPositions;
   this.touch(key, {
    open: true,
    tab,
    ...(terminalID ? { terminalID } : {}),
    ...(previewPath ? { previewPath } : {}),
+   ...(activeTabId !== undefined ? { activeTabId } : {}),
+   ...(openTabs !== undefined ? { openTabs } : {}),
+   ...(width !== undefined ? { width } : {}),
+   ...(expanded !== undefined ? { expanded } : {}),
+   ...(scrollPositions !== undefined ? { scrollPositions } : {}),
   });
  }
 
@@ -45,11 +60,10 @@ export class ChatToolsMemory {
   const prev = this.entries.get(key);
   if (!prev) return;
   const cleaned = terminalID?.trim() || undefined;
+  const { terminalID: _old, ...rest } = prev;
   this.touch(key, {
-   open: prev.open,
-   tab: prev.tab,
+   ...rest,
    ...(cleaned ? { terminalID: cleaned } : {}),
-   ...(prev.previewPath ? { previewPath: prev.previewPath } : {}),
   });
  }
 
@@ -57,12 +71,48 @@ export class ChatToolsMemory {
   const prev = this.entries.get(key);
   if (!prev) return;
   const cleaned = previewPath?.trim() || undefined;
+  const { previewPath: _old, ...rest } = prev;
   this.touch(key, {
-   open: prev.open,
-   tab: prev.tab,
-   ...(prev.terminalID ? { terminalID: prev.terminalID } : {}),
+   ...rest,
    ...(cleaned ? { previewPath: cleaned } : {}),
   });
+ }
+
+ rememberTabs(key: string, openTabs: readonly RememberedTab[], activeTabId?: string): void {
+  const prev = this.entries.get(key);
+  if (!prev) return;
+  this.touch(key, {
+   ...prev,
+   openTabs: [...openTabs],
+   ...(activeTabId !== undefined ? { activeTabId } : {}),
+  });
+ }
+
+ rememberWidth(key: string, width: number | undefined): void {
+  const prev = this.entries.get(key);
+  if (!prev) {
+   if (width === undefined) return;
+   this.touch(key, { open: false, tab: "preview", width });
+   return;
+  }
+  const { width: _old, ...rest } = prev;
+  this.touch(key, {
+   ...rest,
+   ...(width !== undefined ? { width } : {}),
+  });
+ }
+
+ rememberExpanded(key: string, expanded: boolean): void {
+  const prev = this.entries.get(key);
+  if (!prev) return;
+  this.touch(key, { ...prev, expanded });
+ }
+
+ rememberScroll(key: string, tabId: string, scrollTop: number): void {
+  const prev = this.entries.get(key);
+  if (!prev) return;
+  const nextScroll = { ...(prev.scrollPositions ?? {}), [tabId]: Math.max(0, Math.round(scrollTop)) };
+  this.touch(key, { ...prev, scrollPositions: nextScroll });
  }
 
  /** Only an explicit user close (X, Escape, or toggle off) forgets the remembered toolbar. */
@@ -78,15 +128,24 @@ export class ChatToolsMemory {
   if (ctx.hasPendingRequest) return { kind: "none" };
   const saved = this.entries.get(key);
   if (!saved || !saved.open) return { kind: "none" };
+  const extras = {
+   ...(saved.terminalID ? { terminalID: saved.terminalID } : {}),
+   ...(saved.previewPath ? { previewPath: saved.previewPath } : {}),
+   ...(saved.activeTabId !== undefined ? { activeTabId: saved.activeTabId } : {}),
+   ...(saved.openTabs !== undefined ? { openTabs: saved.openTabs } : {}),
+   ...(saved.width !== undefined ? { width: saved.width } : {}),
+   ...(saved.expanded !== undefined ? { expanded: saved.expanded } : {}),
+   ...(saved.scrollPositions !== undefined ? { scrollPositions: saved.scrollPositions } : {}),
+  };
   if (ctx.narrow) {
    return {
     kind: "prime_only",
     tab: saved.tab,
-    ...(saved.terminalID ? { terminalID: saved.terminalID } : {}),
-    ...(saved.previewPath ? { previewPath: saved.previewPath } : {}),
+    ...extras,
    };
   }
-  if (saved.tab === "preview" && !saved.previewPath) {
+  const hasTabs = (saved.openTabs?.length ?? 0) > 0;
+  if (saved.tab === "preview" && !saved.previewPath && !hasTabs && saved.activeTabId !== "start") {
    if (saved.terminalID) {
     return { kind: "prime_only", tab: saved.tab, terminalID: saved.terminalID };
    }
@@ -95,8 +154,7 @@ export class ChatToolsMemory {
   return {
    kind: "open",
    tab: saved.tab,
-   ...(saved.terminalID ? { terminalID: saved.terminalID } : {}),
-   ...(saved.previewPath ? { previewPath: saved.previewPath } : {}),
+   ...extras,
   };
  }
 
