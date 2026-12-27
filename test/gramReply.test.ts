@@ -563,6 +563,20 @@ test("notification status renders grabbedBy claims uniformly with or without his
   expect(textOf(stOnly)).toBe("Grabbed by docs");
 });
 
+test("a picture attached in Gram opens in full (#1205)", async () => {
+  answers["Desk.GramStagedImage"] = (path) => `full:${path}`;
+  const picture = {
+    path: "/tmp/shot.png", name: "shot.png", mime: "image/png", isImage: true, size: 12, thumbnail: "data:image/jpeg;base64,AAAA",
+    state: "uploaded", label: "12 B · Ready", fraction: 1, determinate: false, indeterminate: false, failed: false,
+  };
+  emit("gram:changed", makeSnap([], { attachments: [picture] }));
+  detail.querySelector(".gchip-thumb")!.click();
+  await flush();
+  const shown = doc.body.querySelector("img.chat-reply-image-lightbox-img")!;
+  expect(shown.src).toBe("full:/tmp/shot.png");
+  doc.body.querySelector("dialog.chat-reply-image-lightbox")!.remove();
+});
+
 test("retrying a partially failed multi-attachment reply keeps replyTo after caption draftPosted clears", async () => {
   const target = makeMsg("m-docs", { from: "docs", name: "docs", text: "send both files", replyTarget: "docs" });
   const f1 = {

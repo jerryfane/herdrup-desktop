@@ -165,6 +165,16 @@ func (d *Desk) PaneRemoveAttachment(token, scope, path string) error {
 	return d.composerFor(v, scope, true).Remove(path)
 }
 
+// PaneStagedImage is GramStagedImage for a picture attached in an agent's
+// chat, or in the topic scope names.
+func (d *Desk) PaneStagedImage(token, scope, path string) (string, error) {
+	v, err := d.agentView(token)
+	if err != nil {
+		return "", err
+	}
+	return stagedImage(d.composerFor(v, scope, true), path)
+}
+
 func (d *Desk) PaneRetryAttachment(token, scope, path string) error {
 	v, err := d.agentView(token)
 	if err != nil {

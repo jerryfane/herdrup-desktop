@@ -48,6 +48,15 @@ test("2A image attachment renders 56x56 thumbnail tile with corner remove badge"
  expect(removed).toBe(1);
 });
 
+test("an attached picture's viewer shows the full image where the thumbnail is a small copy (#1205)", async () => {
+ const node = composerAttachment(sampleAttachment(), false, () => {}, () => {}, async () => "data:image/png;base64,FULL") as unknown as FakeElement;
+ node.querySelector(".gchip-thumb")!.click();
+ const shown = doc.body.querySelector("img.chat-reply-image-lightbox-img")!;
+ await new Promise<void>(resolve => setImmediate(resolve));
+ expect(shown.src).toBe("data:image/png;base64,FULL");
+ expect(doc.body.querySelector("p.chat-reply-image-lightbox-status")!.hidden).toBe(true);
+});
+
 test("2A non-image attachment renders compact file chip with name, status, and corner remove badge", () => {
  let removed = 0;
  const node = composerAttachment(

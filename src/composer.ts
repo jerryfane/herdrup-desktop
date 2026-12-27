@@ -320,7 +320,9 @@ export function composerRing(diameter: number, progress: number | null): HTMLEle
 
 const REMOVE_X_SVG = `<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
 
-export function composerAttachment(c: GramAttachment, sending: boolean, removeFile: () => void, retry: () => void): HTMLElement {
+/** An attached file's chip. fullImage reads the picture in full for the viewer, where the thumbnail
+ *  is a small copy (the desktop's); the browser's is the picture itself. */
+export function composerAttachment(c: GramAttachment, sending: boolean, removeFile: () => void, retry: () => void, fullImage?: () => Promise<string>): HTMLElement {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "gchip-remove";
@@ -377,6 +379,7 @@ export function composerAttachment(c: GramAttachment, sending: boolean, removeFi
         alt: c.name,
         thumbSrc: src,
         loadPreview: async () => ({ url: src, name: c.name }),
+        loadFull: fullImage && (async () => ({ url: await fullImage(), name: c.name })),
       }], 0, thumb);
       thumb.onclick = open;
       thumb.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } };

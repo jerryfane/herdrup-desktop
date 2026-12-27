@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1027,6 +1030,47 @@ func TestGramSenderAvatarTakesTheRosterRowsInitialAndTint(t *testing.T) {
 	f := d.GramSenderAvatar("8195/scout")
 	if f.Initial != herdr.Initial("Studio/scout") || f.Tint != herdr.TintIndex("Studio/scout") {
 		t.Fatalf("%+v, want the row's face for Studio/scout", f)
+	}
+}
+
+// bigPicture is a picture larger than a chip's thumbnail, and it as a data: URL.
+func bigPicture(t *testing.T) (path, url string) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 800, 600))); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// #1205: an attached picture opens in full, not as its 160 px thumbnail, and
+// only while it is attached.
+func TestGramStagedImageIsTheAttachedPictureInFull(t *testing.T) {
+	d := gramDeskFor(t, fakeherdr.NewGram("store-1"))
+	ctx := context.Background()
+	if err := d.GramRefresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	path, want := bigPicture(t)
+	if _, err := d.GramStagedImage(path); err == nil {
+		t.Fatal("read a picture that is not attached")
+	}
+	d.openDialog = func(context.Context) ([]string, error) { return []string{path}, nil }
+	if _, err := d.GramPickFiles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.GramStagedImage(path); err != nil || got != want {
+		t.Fatalf("%d bytes, %v; want the picture's %d", len(got), err, len(want))
+	}
+	if err := d.GramCancelAttachment(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.GramStagedImage(path); err == nil {
+		t.Fatal("read a picture that was removed")
 	}
 }
 
