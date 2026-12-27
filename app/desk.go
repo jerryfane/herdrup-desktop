@@ -737,7 +737,7 @@ func newDesk(dir string) *Desk {
 	}
 	d.account, d.accountStore = newAccountClient(runtime.GOOS, dir)
 	d.statements = account.NewStatementCache(d.account)
-	d.openBrowser = mygo.Shell.OpenExternal
+	d.openBrowser = mygoOpenExternal
 	d.publishTopics = broadcastTopics
 	d.publishPromptLog = func(c PromptLogChange) { _ = PromptLogChanged.Broadcast(c) }
 	d.publishPromptSend = func(o PromptSendOutcome) { _ = PromptSendSettled.Broadcast(o) }

@@ -1,18 +1,28 @@
+//go:build linux && !android
+
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
 // webkitSandboxOff is WebKitGTK's own switch: "1" starts its processes
 // without the bubblewrap sandbox.
 const webkitSandboxOff = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"
+
+var (
+	webkitSandboxMu           sync.Mutex
+	webkitSandboxDisabledByUs bool
+	bwrapProbeTimeout         = 3 * time.Second
+)
 
 // fitWebKitSandbox turns WebKitGTK's sandbox off on systems that cannot start
 // it, and only there. WebKitGTK 6.0 always starts its web processes through
@@ -22,29 +32,83 @@ const webkitSandboxOff = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"
 // did on WebKitGTK 4.1, where the sandbox is off unless an app asks for it.
 // Call it before the first web view exists. A value the user set wins.
 func fitWebKitSandbox() {
+	webkitSandboxMu.Lock()
+	defer webkitSandboxMu.Unlock()
 	if _, set := os.LookupEnv(webkitSandboxOff); set {
+		webkitSandboxDisabledByUs = false
 		return
 	}
-	if err := probeBubblewrap("bwrap"); err != nil {
-		log.Printf("WebKit sandbox: off, this system cannot start it: %v", err)
-		if err := os.Setenv(webkitSandboxOff, "1"); err != nil {
-			log.Printf("WebKit sandbox: %v", err)
-		}
+	err := probeBubblewrap()
+	if err == nil {
+		webkitSandboxDisabledByUs = false
+		return
 	}
+	if !shouldDisableWebKitSandbox(err) {
+		log.Printf("WebKit sandbox: leaving on, probe did not confirm failure: %v", err)
+		return
+	}
+	log.Printf("WebKit sandbox: off, this system cannot start it: %v", err)
+	if err := os.Setenv(webkitSandboxOff, "1"); err != nil {
+		log.Printf("WebKit sandbox: %v", err)
+		return
+	}
+	webkitSandboxDisabledByUs = true
+}
+
+// shouldDisableWebKitSandbox reports whether err proves bubblewrap is missing
+// or exited with an error. A probe timeout leaves the sandbox on so a slow
+// system does not silently lose sandboxing.
+func shouldDisableWebKitSandbox(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var exitErr *exec.ExitError
+	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.As(err, &exitErr)
+}
+
+// clearWebKitSandboxOff removes the switch we set before the app relaunches so
+// the next instance probes the system fresh. A value set by the user is kept.
+func clearWebKitSandboxOff() {
+	webkitSandboxMu.Lock()
+	defer webkitSandboxMu.Unlock()
+	if !webkitSandboxDisabledByUs {
+		return
+	}
+	_ = os.Unsetenv(webkitSandboxOff)
+	webkitSandboxDisabledByUs = false
+}
+
+// withoutWebKitSandboxOff runs fn with our own sandbox-off switch unset so
+// child programs (such as a WebKitGTK browser opened from a link) do not
+// inherit a disabled sandbox, then restores it for any later WebKit process
+// this app starts. A value set by the user is kept.
+func withoutWebKitSandboxOff(fn func() error) error {
+	webkitSandboxMu.Lock()
+	defer webkitSandboxMu.Unlock()
+	if !webkitSandboxDisabledByUs {
+		return fn()
+	}
+	_ = os.Unsetenv(webkitSandboxOff)
+	defer func() { _ = os.Setenv(webkitSandboxOff, "1") }()
+	return fn()
 }
 
 // probeBubblewrap runs a command that does nothing in the namespaces WebKitGTK
-// asks for. The network one matters: Ubuntu lets bubblewrap create it and then
+// asks for in Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp.
+// The network namespace matters: Ubuntu lets bubblewrap create it and then
 // denies the setup of its loopback device. The user namespace is not asked
 // for, as WebKitGTK does not: bubblewrap adds it for users other than root.
-func probeBubblewrap(bwrap string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func probeBubblewrap() error {
+	ctx, cancel := context.WithTimeout(context.Background(), bwrapProbeTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bwrap, "--die-with-parent",
-		"--unshare-pid", "--unshare-uts", "--unshare-net",
+	out, err := exec.CommandContext(ctx, "bwrap", "--die-with-parent",
+		"--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-net",
 		"--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
 		"/bin/true").CombinedOutput()
 	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("probe timed out: %w", ctx.Err())
+		}
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
