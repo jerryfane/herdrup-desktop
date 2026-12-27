@@ -51,7 +51,7 @@ test("a request is read every 2 s its first minute, then every 5 s, and no more 
 test("n2: the sheet offers another device's approval first, herdr pair second", () => {
  const doc = page();
  const picked: string[] = [];
- const sheet = asFake(showPairChoice({ approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
+ const sheet = asFake(showPairChoice({ password: false, approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
  expect(sheet.open).toBe(true);
  expect(sheet.className).toContain("pairing-sheet");
  expect(sheet.querySelector("h2")!.text()).toBe("Pair this device");
@@ -69,19 +69,23 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  expect(sheet.open).toBe(false);
  expect(doc.body.contains(sheet)).toBe(false);
  // Cancel closes it with nothing chosen; herdr pair is the scanner.
- const again = asFake(showPairChoice({ approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
+ const again = asFake(showPairChoice({ password: false, approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
  expect(again.text()).toContain("Add a key here for your synced machines.");
  buttonNamed(again, "Cancel")!.click();
  expect(picked).toEqual(["approve"]);
- const third = asFake(showPairChoice({ approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
+ const third = asFake(showPairChoice({ password: false, approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
  buttonNamed(third, "Use herdr pair (QR)")!.click();
  expect(picked).toEqual(["approve", "qr"]);
  // The parts alone carry the QR glyph in front of the words.
  const icon = doc.createElement("span");
- const parts = pairChoiceParts({ approve() {}, qr() {} }, icon as unknown as HTMLElement, () => {}).map(asFake);
+ const parts = pairChoiceParts({ password: false, approve() {}, qr() {} }, icon as unknown as HTMLElement, () => {}).map(asFake);
  const qrButton = parts.find(p => p.text() === "Use herdr pair (QR)")!;
  expect(qrButton.children[0]).toBe(icon);
  expect(parts[0]!.text()).toBe("Add a key here for your synced machines.");
+ // Machines that sign in with a password say that they change to a key.
+ const note = "Password machines switch to a key.";
+ expect(parts.some(p => p.text() === note)).toBe(false);
+ expect(pairChoiceParts({ password: true, approve() {}, qr() {} }, null, () => {}).map(asFake).some(p => p.text() === note)).toBe(true);
 });
 
 test("n3: the request waits with dots, then shows the code once the other device opened it", () => {
