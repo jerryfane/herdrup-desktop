@@ -1936,6 +1936,39 @@ test("owner web Gram reply batch retries preserve explicit recipient, respect Ca
  ]);
 });
 
+test("owner web Gram notifies the agent of new text sent with the files a reply left unsent", async () => {
+ const posts: Record<string, unknown>[] = [];
+ let untilFailure = 2;
+ ownerLink((method, params) => {
+  if (method === "ping") return { type: "pong", version: "0.9.9", protocol: 22, capabilities: { gram_reply: true } };
+  if (method === "gram.list") return list([row("m1", { reply_target: "docs" })], { digest: "d-newtext", store_id: "s-newtext" });
+  if (method === "gram.upload_chunk") return { type: "ok" };
+  if (method === "gram.post") {
+   posts.push(params);
+   if (--untilFailure === 0) throw new HerdrAPIError("internal", "temporary failure", null);
+   return { type: "gram_sent", message: row(`p${posts.length}`, { direction: "owner_to_agent", from: "owner", reply_to: "m1" }) };
+  }
+  throw new Error("unexpected " + method);
+ });
+ await gramDesk.gramSetVisible!(true);
+ await until(s => s.gramReplySupported && s.messages.length === 1);
+
+ const paths = registerFiles([
+  new File(["first"], "one.txt", { type: "text/plain" }),
+  new File(["second"], "two.txt", { type: "text/plain" }),
+  new File(["third"], "three.txt", { type: "text/plain" }),
+ ]);
+ await expect(gramDesk.gramPost!("three files", [], paths, "m1", "r1")).rejects.toThrow(/Sent 1 of 3/);
+ // The page keeps the reply (and its batch id) for the files left; the owner types something new.
+ posts.length = 0;
+ await gramDesk.gramPost!("use the second one", [], paths.slice(1), "m1", "r1");
+ expect(posts).toMatchObject([
+  { file: { name: "two.txt" }, text: "use the second one", reply_to: "m1" },
+  { file: { name: "three.txt" }, text: "", reply_to: "m1", notify: false },
+ ]);
+ expect(posts[0]).not.toHaveProperty("notify");
+});
+
 test("owner web Gram recovers reply capability on the same link after an initial ping failure", async () => {
  let pingCalls = 0;
  const firstPingReached = Promise.withResolvers<void>();
