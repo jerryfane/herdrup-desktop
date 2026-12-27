@@ -192,6 +192,8 @@ export function pairLayout(view: PairRequestView): { card: "waiting" | "claimed"
 }
 
 export interface PairChoice {
+  /** Whether a synced machine signs in with a password. */
+  password: boolean;
   approve(): void;
   qr(): void;
 }
@@ -205,6 +207,7 @@ export function pairChoiceParts(choice: PairChoice, qrIcon: HTMLElement | null, 
     el("p", "pairing-choice-lead", "Add a key here for your synced machines."),
     approve, el("p", "pairing-choice-note", "Approve on another signed-in device."),
     qr, el("p", "pairing-choice-note", "Run herdr pair on each machine and scan."),
+    ...(choice.password ? [el("p", "pairing-choice-note pairing-choice-footnote", "Password machines switch to a key.")] : []),
   ];
 }
 

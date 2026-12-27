@@ -327,7 +327,7 @@ export class GuestSettings {
     remove.disabled = this.revoking.has(this.key(machine, "person:" + person.id)); remove.onclick = () => this.confirmRemovePerson(machine, person);
     const folders = person.guests.some(guest => isFolderGrant(guest.grant)), plain = person.guests.some(guest => !isFolderGrant(guest.grant));
     this.content.replaceChildren(head, group(folders && plain ? "AGENTS & FOLDERS" : folders ? "FOLDERS" : "AGENTS", agents), group("DEVICES", devices));
-    this.content.append(remove, note(person.accountBound ? `Removes access on ${person.devices.length === 1 ? "1 device" : `${person.devices.length} devices`}.` : "Removes access on this device."));
+    this.content.append(remove, note(`Removes all of ${person.name}'s access on ${machine.label}.`));
     this.playSlide();
   }
   private agentRow(machine: Machine, person: Person, guest: Guest) {

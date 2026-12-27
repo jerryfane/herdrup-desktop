@@ -95,7 +95,7 @@ export class NotificationsSettings {
     select.onchange = () => { this.finishPending = select.value as FinishChoice; if (!this.finishRunning) void this.saveFinishes(); else this.render(); };
     lines.append(el("span", "settings-row-label", "An agent finishes"));
     if (choice === "mine" && this.state?.turnOrigin === false) {
-      const note = el("span", "settings-row-subtitle", "Update Herdr to filter to your requests.");
+      const note = el("span", "settings-row-subtitle", "Alerts for every agent until you update Herdr.");
       note.id = "settings-notify-finishes-fallback"; lines.append(note);
     }
     row.append(lines, this.picker(select));
