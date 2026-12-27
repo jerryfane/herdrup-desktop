@@ -504,4 +504,209 @@ describe("review findings regressions (#1425-#1432)", () => {
     expect(result).not.toContain("**bold**");
     expect(result).not.toContain("type: line");
   });
+
+  test("#1447 stats block keeps earlier items' labels intact when a later item has a link before separator", () => {
+    class MiniNode {
+      nodeType: number;
+      tagName: string;
+      nodeValue: string | null = null;
+      childNodes: MiniNode[] = [];
+      parentNode: MiniNode | null = null;
+      className = "";
+      attrs = new Map<string, string>();
+      style = { setProperty: (_k: string, _v: string) => {} };
+      constructor(tagOrText: string, isText = false) {
+        this.nodeType = isText ? 3 : 1;
+        this.tagName = isText ? "#text" : tagOrText.toUpperCase();
+        if (isText) this.nodeValue = tagOrText;
+      }
+      get textContent(): string {
+        if (this.nodeType === 3) return this.nodeValue ?? "";
+        return this.childNodes.map((c) => c.textContent).join("");
+      }
+      set textContent(v: string) {
+        if (this.nodeType === 3) this.nodeValue = v;
+        else this.childNodes = v ? [new MiniNode(v, true)] : [];
+      }
+      get firstChild(): MiniNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      append(...nodes: Array<MiniNode | string>) {
+        for (const n of nodes) {
+          const child = typeof n === "string" ? new MiniNode(n, true) : n;
+          if (child.parentNode) {
+            const idx = child.parentNode.childNodes.indexOf(child);
+            if (idx >= 0) child.parentNode.childNodes.splice(idx, 1);
+          }
+          child.parentNode = this;
+          this.childNodes.push(child);
+        }
+      }
+      cloneNode(deep = false): MiniNode {
+        const copy = new MiniNode(this.nodeType === 3 ? (this.nodeValue ?? "") : this.tagName.toLowerCase(), this.nodeType === 3);
+        copy.className = this.className;
+        for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+        if (deep) for (const c of this.childNodes) copy.append(c.cloneNode(true));
+        return copy;
+      }
+      setAttribute(k: string, v: string) { this.attrs.set(k, v); }
+      getAttribute(k: string) { return this.attrs.get(k) ?? null; }
+      replaceWith(other: MiniNode) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        if (idx >= 0) {
+          other.parentNode = this.parentNode;
+          this.parentNode.childNodes.splice(idx, 1, other);
+          this.parentNode = null;
+        }
+      }
+      matchesSimple(sel: string): boolean {
+        if (sel === 'section[data-directive="stats"]') return this.tagName === "SECTION" && this.attrs.get("data-directive") === "stats";
+        if (sel === 'section[data-directive="steps"]') return this.tagName === "SECTION" && this.attrs.get("data-directive") === "steps";
+        if (sel === 'section[data-directive="tree"]') return this.tagName === "SECTION" && this.attrs.get("data-directive") === "tree";
+        if (sel === ".chat-stats") return this.className.split(/\s+/).includes("chat-stats");
+        return this.tagName === sel.toUpperCase();
+      }
+      querySelectorAll(sel: string): MiniNode[] {
+        if (sel.startsWith(":scope > ")) {
+          const tag = sel.slice(":scope > ".length).toUpperCase();
+          return this.childNodes.filter((c) => c.nodeType === 1 && c.tagName === tag);
+        }
+        const out: MiniNode[] = [];
+        const walk = (n: MiniNode) => {
+          for (const c of n.childNodes) {
+            if (c.nodeType === 1) {
+              if (c.matchesSimple(sel)) out.push(c);
+              walk(c);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel: string): MiniNode | null {
+        return this.querySelectorAll(sel)[0] ?? null;
+      }
+    }
+
+    const prevDoc = globalThis.document;
+    const prevNode = globalThis.Node;
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: (tag: string) => new MiniNode(tag),
+      createTextNode: (t: string) => new MiniNode(t, true),
+    };
+    (globalThis as unknown as { Node: unknown }).Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+    try {
+      const root = new MiniNode("div");
+      const sec = new MiniNode("section");
+      sec.setAttribute("data-directive", "stats");
+      const ul = new MiniNode("ul");
+
+      const li1 = new MiniNode("li");
+      const a1 = new MiniNode("a");
+      a1.setAttribute("href", "https://a.b");
+      a1.textContent = "Open PRs";
+      li1.append("12 · ", a1);
+
+      const li2 = new MiniNode("li");
+      const a2 = new MiniNode("a");
+      a2.setAttribute("href", "https://c.d");
+      a2.textContent = "Docs read";
+      li2.append("7 · ", a2);
+
+      const li3 = new MiniNode("li");
+      const a3 = new MiniNode("a");
+      a3.setAttribute("href", "https://e.f");
+      a3.textContent = "#9";
+      li3.append(a3, " · merged");
+
+      ul.append(li1, li2, li3);
+      sec.append(ul);
+      root.append(sec);
+
+      hydrateVisualDirectives(root as unknown as HTMLElement);
+
+      // Plain list must remain intact with every item's full text and links preserved.
+      expect(root.querySelector(".chat-stats")).toBeNull();
+      expect(li1.textContent).toBe("12 · Open PRs");
+      expect(li2.textContent).toBe("7 · Docs read");
+      expect(li3.textContent).toBe("#9 · merged");
+      expect(li1.querySelector("a")?.textContent).toBe("Open PRs");
+      expect(li2.querySelector("a")?.textContent).toBe("Docs read");
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = prevDoc;
+      (globalThis as unknown as { Node: unknown }).Node = prevNode;
+    }
+  });
+
+  test("#1448 written decimals are a per-column maximum, never false padding on mixed values", () => {
+    // Mixed-column scatter: cost ($0.0035 / $0.0120) vs integer tokens (150 / 300).
+    const scatterMd = [
+      ":::chart Cost vs tokens",
+      "type: scatter",
+      "| Run | Cost | Tokens |",
+      "|---|---:|---:|",
+      "| A | $0.0035 | 150 |",
+      "| B | $0.0120 | 300 |",
+      ":::",
+    ].join("\n");
+    const parsedScatter = parseChartDirective(findFirstChartDirective(marked.lexer(scatterMd))!);
+    expect(parsedScatter.kind).toBe("chart");
+    if (parsedScatter.kind !== "chart") return;
+    const scatterLayout = layoutChart(parsedScatter.chart, 560);
+    expect(scatterLayout.hits[0]!.items[0]!.value).toBe("$0.0035");
+    expect(scatterLayout.hits[0]!.items[1]!.value).toBe("150");
+    expect(scatterLayout.hits[1]!.items[0]!.value).toBe("$0.0120");
+    expect(scatterLayout.hits[1]!.items[1]!.value).toBe("300");
+
+    // Mixed precision within one ranking column: 0.8333333333 and 500.
+    const rankingMd = [
+      ":::chart Mixed precision",
+      "type: ranking",
+      "| Item | Score |",
+      "|---|---:|",
+      "| Ratio | 0.8333333333 |",
+      "| Count | 500 |",
+      ":::",
+    ].join("\n");
+    const parsedRanking = parseChartDirective(findFirstChartDirective(marked.lexer(rankingMd))!);
+    expect(parsedRanking.kind).toBe("chart");
+    if (parsedRanking.kind !== "chart") return;
+    const rankingLayout = layoutChart(parsedRanking.chart, 560);
+    const rankingVals = rankingLayout.hits.map((h) => h.items[0]!.value);
+    expect(rankingVals).toEqual(["0.8333333333", "500"]);
+
+    // Uniform precision within one column keeps even look (e.g. 9.0 stays 9.0).
+    const uniformMd = [
+      ":::chart Uniform precision",
+      "type: line",
+      "| Month | Sales |",
+      "|---|---:|",
+      "| Nov | 10.6 |",
+      "| Dec | 9.0 |",
+      ":::",
+    ].join("\n");
+    const parsedUniform = parseChartDirective(findFirstChartDirective(marked.lexer(uniformMd))!);
+    expect(parsedUniform.kind).toBe("chart");
+    if (parsedUniform.kind !== "chart") return;
+    const uniformLayout = layoutChart(parsedUniform.chart, 560);
+    expect(uniformLayout.hits.map((h) => h.items[0]!.value)).toEqual(["10.6", "9.0"]);
+
+    // Change chart with mixed precision does not pad integer 340 to 340.0000.
+    const changeMd = [
+      ":::chart Latency",
+      "type: change",
+      "| Route | Before | After |",
+      "|---|---:|---:|",
+      "| Fast | 0.0025 | 0.0012 |",
+      "| Slow | 340 | 120 |",
+      ":::",
+    ].join("\n");
+    const parsedChange = parseChartDirective(findFirstChartDirective(marked.lexer(changeMd))!);
+    expect(parsedChange.kind).toBe("chart");
+    if (parsedChange.kind !== "chart") return;
+    const changeLayout = layoutChart(parsedChange.chart, 560);
+    expect(changeLayout.hits[1]!.items[0]!.value).toBe("340");
+    expect(changeLayout.hits[1]!.items[1]!.value).toBe("120");
+  });
 });
