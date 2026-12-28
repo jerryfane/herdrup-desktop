@@ -428,6 +428,15 @@ func TestLinuxMediaLoopbackRequiresSecretSupportsRangeAndReleases(t *testing.T) 
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", nosniff)
 	}
 
+	// Even a misconfigured loopback listener must not accept a token alone.
+	for _, path := range []string{"/" + token, "//" + token} {
+		rec := httptest.NewRecorder()
+		d.mediaLoopbackHandler("").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("empty loopback secret: status = %d, want 404", rec.Code)
+		}
+	}
+
 	// Wrong secret, missing secret, and extra path segments all 404.
 	for _, bad := range []string{
 		base + "/00000000000000000000000000000000/" + token,

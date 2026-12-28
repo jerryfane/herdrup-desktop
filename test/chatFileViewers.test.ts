@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type * as PdfJs from "pdfjs-dist";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import {
   attachReplyFileCards,
@@ -775,6 +776,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     });
 
     const fakePdfjs: any = {
+      PDFWorker: class { destroy() {} },
       PDFDataRangeTransport: class { constructor(public length: number, public initialData: Uint8Array | null) {} },
       getDocument(opts: any) {
         if (opts.data) gotDataLen = opts.data.length;
@@ -820,6 +822,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     });
 
     const fakePdfjs: any = {
+      PDFWorker: class { destroy() {} },
       PDFDataRangeTransport: class { constructor(public length: number, public initialData: Uint8Array | null) {} },
       getDocument() {
         getDocCalls++;
@@ -837,11 +840,12 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
-  test("closing a PDF during its first range requests destroys the PDF.js loading task", async () => {
+  test("closing a PDF during its first range requests releases the PDF worker", async () => {
     const pdfMod = await import("../src/chatFilePdf");
     const totalSize = 2 * 1024 * 1024;
     let taskCreated!: () => void;
     const taskCreatedPromise = new Promise<void>(r => { taskCreated = r; });
+    const released = Promise.withResolvers<void>();
     let destroyed = 0;
 
     setChatFileSource({
@@ -852,6 +856,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     });
 
     const fakePdfjs: any = {
+      PDFWorker: class { destroy() { destroyed++; released.resolve(); } },
       PDFDataRangeTransport: class {
         onDataRange() {}
         abort() {}
@@ -877,11 +882,13 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       );
       await taskCreatedPromise;
       viewer.dispose();
+      await released.promise;
       expect(destroyed).toBe(1);
 
-      // Failed open must also destroy the task.
+      // Failed open must also release the worker.
       let failedDestroyed = 0;
       const failingPdfjs: any = {
+        PDFWorker: class { destroy() { failedDestroyed++; } },
         PDFDataRangeTransport: fakePdfjs.PDFDataRangeTransport,
         getDocument() {
           return {
@@ -892,6 +899,148 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       };
       await expect(pdfMod.openPdfDocument(failingPdfjs, file, new AbortController().signal)).rejects.toThrow("corrupt_pdf");
       expect(failedDestroyed).toBe(1);
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  /** Build a minimal valid synthetic PDF padded to roughly `padBytes` so it crosses the 1 MiB range threshold when desired. */
+  function makeSyntheticPdf(padBytes = 0): Uint8Array {
+    let out = "%PDF-1.4\n";
+    if (padBytes > 0) out += "%" + "A".repeat(padBytes) + "\n";
+    const offsets: number[] = [];
+    const addObj = (body: string) => {
+      offsets.push(out.length);
+      out += `${offsets.length} 0 obj\n${body}\nendobj\n`;
+    };
+    addObj("<< /Type /Catalog /Pages 2 0 R >>");
+    addObj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>");
+    const xrefPos = out.length;
+    out += `xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n`;
+    for (const off of offsets) out += `${String(off).padStart(10, "0")} 00000 n \n`;
+    out += `trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+    return new TextEncoder().encode(out);
+  }
+
+  /** Ensure pdfjs-dist's fake worker resolves in Bun even if an earlier test invoked loadPdfJs() outside Vite. */
+  async function withRealPdfJs<T>(fn: (pdfjs: typeof PdfJs) => Promise<T>): Promise<T> {
+    const pdfjs = await import("pdfjs-dist");
+    const prevWorkerSrc = pdfjs.GlobalWorkerOptions.workerSrc;
+    pdfjs.GlobalWorkerOptions.workerSrc = "./pdf.worker.mjs";
+    try {
+      return await fn(pdfjs);
+    } finally {
+      pdfjs.GlobalWorkerOptions.workerSrc = prevWorkerSrc;
+    }
+  }
+
+  test("aborting a pending PDF open settles promptly with AbortError without unhandled worker errors", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const pdfBytes = makeSyntheticPdf(1.2 * 1024 * 1024);
+    let followUpRequested!: () => void;
+    const followUpPromise = new Promise<void>(r => { followUpRequested = r; });
+    let reads = 0;
+
+    setChatFileSource({
+      async stat() { return { size: pdfBytes.length, mime: "application/pdf", version: "v1" }; },
+      async readRange(_f, offset, length) {
+        reads++;
+        if (reads === 1) {
+          return { bytes: pdfBytes.subarray(offset, Math.min(pdfBytes.length, offset + length)), size: pdfBytes.length, eof: false, version: "v1" };
+        }
+        followUpRequested();
+        return new Promise(() => {});
+      },
+    });
+
+    try {
+      await withRealPdfJs(async pdfjs => {
+        const ac = new AbortController();
+        const file = chatFileFromPath("abort-pending.pdf", { paneId: "p1", hostId: "h1", size: pdfBytes.length });
+        const openPromise = pdfMod.openPdfDocument(pdfjs, file, ac.signal);
+        await followUpPromise;
+        ac.abort();
+
+        const outcome = await Promise.race([
+          openPromise.then(
+            () => "resolved",
+            (err: unknown) => (err instanceof Error ? err.name : String(err)),
+          ),
+          Bun.sleep(1000).then(() => "timed_out"),
+        ]);
+        expect(outcome).toBe("AbortError");
+      });
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("a short follow-up PDF range fails the open without a second viewer error", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const pdfBytes = makeSyntheticPdf(1.2 * 1024 * 1024);
+    let reads = 0;
+
+    setChatFileSource({
+      async stat() { return { size: pdfBytes.length, mime: "application/pdf", version: "v1" }; },
+      async readRange(_f, offset, length) {
+        reads++;
+        const end = Math.min(pdfBytes.length, offset + length);
+        if (reads === 1) {
+          return { bytes: pdfBytes.subarray(offset, end), size: pdfBytes.length, eof: false, version: "v1" };
+        }
+        return { bytes: pdfBytes.subarray(offset, Math.max(offset, end - 1)), size: pdfBytes.length, eof: false, version: "v1" };
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("short-followup.pdf", { paneId: "p1", hostId: "h1", size: pdfBytes.length });
+      await withRealPdfJs(async pdfjs => {
+        const rangeErrors: unknown[] = [];
+        await expect(
+          pdfMod.openPdfDocument(pdfjs, file, new AbortController().signal, err => rangeErrors.push(err)),
+        ).rejects.toThrow(/short/i);
+        expect(rangeErrors).toEqual([]);
+      });
+
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("stale large card size hint does not block a smaller replacement PDF on whole-file-only hosts", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const { FILE_SIZE_LIMITS } = await import("../src/chatFileReader");
+    const smallPdf = makeSyntheticPdf(0);
+    const staleLargeHint = FILE_SIZE_LIMITS.pdf + 1024;
+
+    setChatFileSource({
+      async stat() { throw new Error("fs_read_range_unsupported"); },
+      async readRange() { throw new Error("fs_read_range_unsupported"); },
+      async readAll() {
+        return { bytes: smallPdf, mime: "application/pdf", size: smallPdf.length, version: "v2" };
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("replaced.pdf", { paneId: "p1", hostId: "h1", size: staleLargeHint });
+      await withRealPdfJs(async pdfjs => {
+        const opened = await pdfMod.openPdfDocument(pdfjs, file, new AbortController().signal);
+        expect(opened.doc.numPages).toBe(1);
+        await opened.destroy();
+
+        // Genuinely oversized files on a whole-file-only host must still be rejected.
+        setChatFileSource({
+          async stat() { throw new Error("fs_read_range_unsupported"); },
+          async readRange() { throw new Error("fs_read_range_unsupported"); },
+          async readAll() {
+            return { bytes: smallPdf, mime: "application/pdf", size: FILE_SIZE_LIMITS.pdf + 1, version: "v3" };
+          },
+        });
+        await expect(
+          pdfMod.openPdfDocument(pdfjs, file, new AbortController().signal),
+        ).rejects.toThrow(/viewer limit/i);
+      });
     } finally {
       setChatFileSource(null);
     }
@@ -910,6 +1059,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     });
 
     const fakePdfjs: any = {
+      PDFWorker: class { destroy() {} },
       getDocument() {
         return {
           promise: Promise.resolve({

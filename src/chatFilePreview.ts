@@ -12,6 +12,13 @@ import { attachImageZoom } from "./imageZoom";
 import iphoneFrameUrl from "./assets/iphone-15-frame.webp";
 import "./chatFilePreview.css";
 
+export function mediaErrorMessage(code: number | undefined): string {
+ if (code === 3) return "Cannot play this media file. The format or codec may not be supported, or the file may be damaged.";
+ // Browsers also report MEDIA_ERR_SRC_NOT_SUPPORTED for a missing file.
+ if (code === 4) return "Cannot play this media file. Its format may not be supported, or the file is no longer there.";
+ return "Could not load this media file.";
+}
+
 // A fresh parser: Chat's reply-image and directive extensions don't belong in a file.
 const previewMarkdown = new Marked({ gfm: true });
 const policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
@@ -272,14 +279,7 @@ export class ChatFilePreview {
    media.addEventListener("error", () => {
     if (this.activeMedia !== media) return;
     this.activeMedia = null;
-    const code = media.error?.code;
-    // Code 4 is both a format the browser cannot play and a file that is gone.
-    const message = code === 3
-     ? "Cannot play this media file. The format or codec may not be supported, or the file may be damaged."
-     : code === 4
-      ? "Cannot play this media file. Its format may not be supported, or the file is no longer there."
-      : "Could not load this media file.";
-    showMediaMessage(message);
+    showMediaMessage(mediaErrorMessage(media.error?.code));
    });
    media.src = this.mediaSrc(file);
    stage.append(media); this.element.append(stage);

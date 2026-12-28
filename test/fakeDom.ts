@@ -284,6 +284,11 @@ export class FakeElement extends Listened {
   return this.connected() ? this.ownerDocument.body.all().filter(n => n.tagName === "label" && n.control() === this) : [];
  }
  focus(): void { if (!this.disabled && this.connected()) this.ownerDocument.activeElement = this; }
+ blur(): void {
+  if (this.ownerDocument.activeElement !== this) return;
+  this.ownerDocument.activeElement = this.ownerDocument.body;
+  this.dispatchEvent(new Event("blur"));
+ }
  setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; }
  getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 100, height: 100 }; }
  scrollIntoView(o?: ScrollIntoViewOptions) { this.ownerDocument.scrolled.push({ node: this, block: o?.block }); }

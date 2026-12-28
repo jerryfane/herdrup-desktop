@@ -68,7 +68,11 @@ export class SiteHistory {
   private maxSeenLoadId = 0;
   private minValidLoadId = 1;
   private confirmedTopLoadId = 0;
-  private provisionalLoadId: number | null = null;
+  // pagehide says the old document left, not which response replaced it. Keep
+  // the previous list until the new helper or the outer frame confirms a load.
+  private awaitingReplacement = false;
+  private finishedLoadId: number | null = null;
+  private provisionalSlot: { entries: HistoryEntry[]; index: number; baseActiveLoadId: number | null } | null = null;
   private ignoredLoads = new Set<number>();
   private leftLoads = new Set<number>();
   private confirmedTopLoads = new Set<number>();
@@ -117,7 +121,9 @@ export class SiteHistory {
     this.pending = { index: targetIndex, requestedPath: clean };
     this.activeLoadId = null;
     this.helperLoadId = null;
-    this.provisionalLoadId = null;
+    this.awaitingReplacement = false;
+    this.finishedLoadId = null;
+    this.provisionalSlot = null;
     this.confirmedTopLoadId = 0;
     this.minValidLoadId = this.maxSeenLoadId + 1;
     this.truncatedByLoad.clear();
@@ -130,9 +136,11 @@ export class SiteHistory {
     const clean = normalizeSitePath(initialPath);
     this.entries = [{ path: clean, kind: "doc", loadId: null }];
     this.maxSeenLoadId = 0;
+    this.finishedLoadId = null;
     this.minValidLoadId = 1;
     this.confirmedTopLoadId = 0;
-    this.provisionalLoadId = null;
+    this.awaitingReplacement = false;
+    this.provisionalSlot = null;
     this.ignoredLoads.clear();
     this.leftLoads.clear();
     this.confirmedTopLoads.clear();
@@ -149,9 +157,11 @@ export class SiteHistory {
       this.entries[i] = { path: this.entries[i]!.path, kind: "doc", loadId: null };
     }
     this.maxSeenLoadId = 0;
+    this.finishedLoadId = null;
     this.minValidLoadId = 1;
     this.confirmedTopLoadId = 0;
-    this.provisionalLoadId = null;
+    this.awaitingReplacement = false;
+    this.provisionalSlot = null;
     this.ignoredLoads.clear();
     this.leftLoads.clear();
     this.confirmedTopLoads.clear();
@@ -274,7 +284,11 @@ export class SiteHistory {
     if (!Number.isInteger(loadId) || loadId <= 0) return false;
     if (this.ignoredLoads.has(loadId)) return false;
     if (loadId < this.minValidLoadId) return false;
-    if (this.activeLoadId !== null && loadId < this.activeLoadId) return false;
+    this.sealFinishedPage(loadId);
+    const effectiveActive = this.provisionalSlot
+      ? this.provisionalSlot.baseActiveLoadId
+      : this.activeLoadId;
+    if (effectiveActive !== null && loadId < effectiveActive) return false;
 
     if (loadId > this.maxSeenLoadId) {
       this.maxSeenLoadId = loadId;
@@ -285,22 +299,70 @@ export class SiteHistory {
       if (this.candidates.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
       return false;
     }
+    if (this.pending === null && this.awaitingReplacement) {
+      this.candidates.set(loadId, clean);
+      if (this.candidates.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
+      const newest = Math.max(...this.candidates.keys());
+      if (this.provisionalSlot && this.activeLoadId === newest) {
+        return false;
+      }
+      this.revertProvisionalSlot();
+      this.applyProvisionalSlot(newest, this.candidates.get(newest)!);
+      return true;
+    }
     this.commitDocLoad(clean, loadId);
     return true;
   }
 
-  private commitDocLoad(clean: string, loadId: number, keepOtherCandidates = false): void {
-    if (keepOtherCandidates) {
-      this.candidates.delete(loadId);
+  private applyProvisionalSlot(loadId: number, clean: string): void {
+    this.provisionalSlot = { entries: this.entries, index: this.index, baseActiveLoadId: this.activeLoadId };
+    // pushEntry creates the new list and handles the history cap. A reload
+    // replaces the current entry without losing the forward entries.
+    if (this.entries[this.index]?.path === clean) {
+      this.entries = this.entries.slice();
+      this.entries[this.index] = { path: clean, kind: "doc", loadId };
     } else {
-      for (const key of this.candidates.keys()) {
-        if (key <= loadId) this.candidates.delete(key);
-      }
+      this.pushEntry({ path: clean, kind: "doc", loadId });
+    }
+    this.activeLoadId = loadId;
+  }
+
+  private revertProvisionalSlot(): void {
+    const slot = this.provisionalSlot;
+    if (!slot) return;
+    this.entries = slot.entries;
+    this.index = slot.index;
+    this.activeLoadId = slot.baseActiveLoadId;
+    this.provisionalSlot = null;
+  }
+
+  // A frame load can overtake its helper's message. Seal the previous
+  // helperless page only once we see the next response or its helper.
+  private sealFinishedPage(loadId: number): void {
+    if (this.finishedLoadId === null || this.finishedLoadId !== this.activeLoadId ||
+        loadId <= this.finishedLoadId || this.isHelperAlive()) return;
+    this.minValidLoadId = Math.max(this.minValidLoadId, this.finishedLoadId + 1);
+    this.awaitingReplacement = false;
+    this.provisionalSlot = null;
+    this.finishedLoadId = null;
+    this.pruneBookkeeping();
+  }
+
+  /** A finished outer frame can navigate again without any helper (e.g. plain HTML). */
+  onFrameLoad(): void {
+    if (this.activeLoadId === null || this.leftLoads.has(this.activeLoadId)) return;
+    this.finishedLoadId = this.activeLoadId;
+  }
+
+  private commitDocLoad(clean: string, loadId: number): void {
+    for (const key of this.candidates.keys()) {
+      if (key <= loadId) this.candidates.delete(key);
     }
     for (const key of this.earlySpaEvents.keys()) {
       if (key < loadId) this.earlySpaEvents.delete(key);
     }
-    this.provisionalLoadId = keepOtherCandidates ? loadId : null;
+    this.awaitingReplacement = false;
+    this.provisionalSlot = null;
 
     if (this.pending !== null) {
       const { index: targetIdx, requestedPath } = this.pending;
@@ -347,52 +409,41 @@ export class SiteHistory {
       return false;
     }
 
+    if (loadId < this.confirmedTopLoadId) return false;
+    this.sealFinishedPage(loadId);
     const waiting = this.candidates.get(loadId);
-    if (
-      waiting !== undefined &&
-      this.provisionalLoadId !== null &&
-      this.activeLoadId === this.provisionalLoadId &&
-      !this.confirmedTopLoads.has(this.provisionalLoadId) &&
-      loadId > this.confirmedTopLoadId
-    ) {
-      const prov = this.provisionalLoadId;
-      this.removeCommittedLoad(prov);
-      this.candidates.delete(prov);
-      this.confirmedTopLoads.add(loadId);
-      if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
-      this.truncatedByLoad.delete(loadId);
-      this.helperPath = rawPath;
-      this.helperLoadId = loadId;
-      this.commitDocLoad(waiting, loadId);
-      return true;
+    if (this.awaitingReplacement) {
+      this.revertProvisionalSlot();
+      this.awaitingReplacement = false;
     }
 
+    // Before the parent's first helper message, fast child documents can be
+    // mistaken for successive top-level loads. Restore the parent in-place.
+    let restored = false;
     if (this.activeLoadId !== null && loadId < this.activeLoadId) {
-      if (
-        !this.confirmedTopLoads.has(this.activeLoadId) &&
-        loadId >= this.confirmedTopLoadId &&
-        this.entries.some((e) => e.loadId === loadId)
-      ) {
-        this.confirmedTopLoads.add(loadId);
-        if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
-        this.truncatedByLoad.delete(loadId);
-        if (rawPath) this.helperPath = rawPath;
+      if (this.confirmedTopLoads.has(this.activeLoadId)) return false;
+      const target = this.entries.findLastIndex(e => e.loadId === loadId);
+      if (target < 0 || target >= this.index || this.finishedLoadId === loadId) return false;
+      while (this.index > target) {
+        const child = this.entries[this.index]!;
+        if (child.loadId === null) return false;
+        this.candidates.set(child.loadId, stripHash(child.path));
+        this.removeCommittedLoad(child.loadId);
       }
-      return false;
+      this.pruneBookkeeping();
+      restored = true;
     }
 
     this.confirmedTopLoads.add(loadId);
-    if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
+    this.confirmedTopLoadId = loadId;
     this.truncatedByLoad.delete(loadId);
-    if (this.helperLoadId === null || loadId >= this.helperLoadId) {
-      if (loadId !== this.helperLoadId || rawPath) this.helperPath = rawPath;
-      this.helperLoadId = loadId;
-    }
+    if (loadId !== this.helperLoadId || rawPath) this.helperPath = rawPath;
+    this.helperLoadId = loadId;
     if (waiting !== undefined) {
       this.commitDocLoad(waiting, loadId);
       return true;
     }
-    return this.addHelperHash();
+    return this.addHelperHash() || restored;
   }
 
   /** Gives the entry of the current page the part after '#', which never reaches the proxy. */
@@ -407,15 +458,17 @@ export class SiteHistory {
     return true;
   }
 
-  /** The page of `loadId` is being replaced: the newest waiting load is what replaces it. If its
-   *  report is still on the way, it is recorded when it arrives. Returns whether the history changed. */
+  /** Make the latest candidate visible until the replacement document identifies itself. */
   onLeaving(loadId: number): boolean {
     if (this.helperLoadId !== loadId) return false;
     this.helperLoadId = null;
     this.leftLoads.add(loadId);
-    if (this.activeLoadId !== loadId || this.candidates.size === 0) return false;
+    this.finishedLoadId = null;
+    if (this.activeLoadId !== loadId) return false;
+    this.awaitingReplacement = true;
+    if (this.candidates.size === 0) return false;
     const newest = Math.max(...this.candidates.keys());
-    this.commitDocLoad(this.candidates.get(newest)!, newest, this.candidates.size > 1);
+    this.applyProvisionalSlot(newest, this.candidates.get(newest)!);
     return true;
   }
 
@@ -442,17 +495,13 @@ export class SiteHistory {
     if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId || this.leftLoads.has(loadId)) {
       return false;
     }
-    this.confirmedTopLoads.add(loadId);
-    if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
-    this.truncatedByLoad.delete(loadId);
 
+    if (loadId < this.confirmedTopLoadId) return false;
     const clean = normalizeSitePath(rawPath);
+    const restored = this.onHelperAlive(loadId);
     if (this.activeLoadId === null || loadId > this.activeLoadId) {
       // Helper SPA event arrived before the proxy's onDocLoad for the same loadId:
       // buffer it so the final state is independent of event order.
-      if (this.helperLoadId === null || loadId >= this.helperLoadId) {
-        this.helperLoadId = loadId;
-      }
       const list = this.earlySpaEvents.get(loadId) ?? [];
       if (list.length < MAX_EARLY_SPA_EVENTS) list.push({ kind, path: clean });
       this.earlySpaEvents.set(loadId, list);
@@ -464,8 +513,7 @@ export class SiteHistory {
       return false;
     }
 
-    this.helperLoadId = loadId;
-    return this.applySpaEvent(kind, clean, loadId);
+    return this.applySpaEvent(kind, clean, loadId) || restored;
   }
 
   private removeCommittedLoad(loadId: number): boolean {
@@ -484,9 +532,6 @@ export class SiteHistory {
         }
         removed = true;
       }
-    }
-    if (this.provisionalLoadId === loadId) {
-      this.provisionalLoadId = null;
     }
     if (removed) {
       if (this.pending && this.pending.index >= this.entries.length) {
@@ -512,6 +557,15 @@ export class SiteHistory {
     this.ignoredLoads.add(loadId);
     this.earlySpaEvents.delete(loadId);
     this.candidates.delete(loadId);
+    if (this.provisionalSlot && this.activeLoadId === loadId) {
+      this.revertProvisionalSlot();
+      if (this.awaitingReplacement && this.candidates.size > 0) {
+        const newest = Math.max(...this.candidates.keys());
+        this.applyProvisionalSlot(newest, this.candidates.get(newest)!);
+      }
+      if (this.ignoredLoads.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
+      return true;
+    }
     const removed = this.removeCommittedLoad(loadId);
     if (this.ignoredLoads.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
     return removed;
