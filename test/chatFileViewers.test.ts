@@ -1261,6 +1261,38 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
+  test("page assets larger than the HTML limit still load within the remaining page budget", async () => {
+    const savedWindow = globalThis.window;
+    const doc = document as unknown as FakeDocument;
+    (globalThis as any).window = doc.defaultView;
+    const html = new TextEncoder().encode('<img src="photo.png"><img src="oversized.png">');
+    const photoSize = 3 * 1024 * 1024;
+    const ranged = new Set<string>();
+    setChatFileSource({
+      async stat(file) {
+        const size = file.path.endsWith(".html") ? html.length
+          : file.path.endsWith("/photo.png") ? photoSize : 5 * 1024 * 1024;
+        return { size, mime: file.mime, version: "v1" };
+      },
+      async readRange(file, offset, length) {
+        ranged.add(file.path);
+        const size = file.path.endsWith(".html") ? html.length : photoSize;
+        const bytes = size === html.length ? html : new Uint8Array(Math.min(length, size - offset));
+        return { bytes, size, version: "v1", eof: offset + bytes.length === size };
+      },
+    });
+    const viewer = openViewer(chatFileFromPath("/report/index.html"));
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect([...ranged]).toEqual(["/report/index.html", "/report/photo.png"]);
+      expect(viewer.element.querySelector(".ipv-frame")).toBeTruthy();
+    } finally {
+      viewer.dispose();
+      setChatFileSource(null);
+      (globalThis as any).window = savedWindow;
+    }
+  });
+
   test("viewer errors show the real failure reason and recover via Try again (Finding 12)", async () => {
     let attempt = 0;
     setChatFileSource({

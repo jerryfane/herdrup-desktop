@@ -5,6 +5,7 @@
 // error texts are Go's; events go out through events.ts as Go broadcasts them.
 
 import topicsRetrySeconds from "../../app/topics_retry.json";
+import { DOCUMENT_SIZE_LIMITS } from "../chatFilePolicy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
  Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
@@ -2547,10 +2548,10 @@ const WEB_TEXT_EXT: Record<string, string> = {
 const WEB_TEXT_NAMES = new Set(["Makefile", "Dockerfile", "Justfile", "Containerfile", "README", "LICENSE", "CHANGELOG", "NOTICE", "COPYING"]);
 const WEB_IMAGE_EXT: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 const WEB_DOC_EXT: Record<string, { mime: string; maxBytes: number }> = {
- ".pdf": { mime: "application/pdf", maxBytes: 50 * 1024 * 1024 },
- ".docx": { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", maxBytes: 25 * 1024 * 1024 },
- ".xlsx": { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", maxBytes: 25 * 1024 * 1024 },
- ".pptx": { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", maxBytes: 25 * 1024 * 1024 },
+ ".pdf": { mime: "application/pdf", maxBytes: DOCUMENT_SIZE_LIMITS.pdf },
+ ".docx": { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", maxBytes: DOCUMENT_SIZE_LIMITS.document },
+ ".xlsx": { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", maxBytes: DOCUMENT_SIZE_LIMITS.sheet },
+ ".pptx": { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", maxBytes: DOCUMENT_SIZE_LIMITS.slides },
 };
 const WEB_ARCHIVE_EXT: Record<string, string> = {
  ".zip": "application/zip", ".tar": "application/x-tar", ".gz": "application/gzip",

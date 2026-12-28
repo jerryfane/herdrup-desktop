@@ -328,6 +328,11 @@
   font-family: var(--font-app);
 }
 
+.cf-viewer--text > .chat-file-preview-controls:not([hidden]) {
+  justify-content: flex-end;
+  padding: var(--space-stack-small) var(--space-stack-medium);
+}
+
 .cf-state {
   display: flex;
   flex-direction: column;
