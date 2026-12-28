@@ -122,6 +122,9 @@ func (p *TabProxy) servePublic(ctx context.Context, w http.ResponseWriter, r *ht
 			return
 		}
 		next.Scheme, next.Host = "", ""
+		if next.Path == "" {
+			next.Path = "/"
+		}
 		w.Header().Set("Location", next.String())
 		w.WriteHeader(resp.StatusCode)
 		return
@@ -132,12 +135,12 @@ func (p *TabProxy) servePublic(ctx context.Context, w http.ResponseWriter, r *ht
 			return
 		}
 	}
-	for _, key := range []string{"Content-Type", "Content-Language", "Content-Range", "Accept-Ranges", "X-Content-Type-Options", "Content-Security-Policy"} {
+	for _, key := range []string{"Content-Type", "Content-Disposition", "Content-Language", "Content-Range", "Accept-Ranges", "X-Content-Type-Options", "Content-Security-Policy"} {
 		for _, value := range resp.Header.Values(key) {
 			w.Header().Add(key, value)
 		}
 	}
-	if isCommittingDocStatus(resp.StatusCode, w.Header()) {
+	if !isAttachmentDisposition(w.Header().Get("Content-Disposition")) && isCommittingDocStatus(resp.StatusCode, w.Header()) {
 		if id := reportDoc(); id != 0 && isHTMLContentType(resp.Header.Get("Content-Type")) {
 			p.writeHTMLWithHelper(w, resp.Body, resp.StatusCode, "", id)
 			return

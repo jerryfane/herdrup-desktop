@@ -126,6 +126,8 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     const openTabCalls: string[] = [];
     let listChangedCb: (() => void) | null = null;
     const sites: SiteInfo[] = [];
+    let finishOpen!: () => void;
+    const opening = new Promise<void>(resolve => { finishOpen = resolve; });
 
     const backend: SiteBrowserBackend = {
       platform: () => "desktop",
@@ -134,6 +136,7 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
       },
       async openPort(_paneId, port) {
         openPortCalls.push(port);
+        await opening;
         const site: SiteInfo = {
           id: `site_${port}`,
           pane_id: "w1:p1",
@@ -197,6 +200,14 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
 
     // Clicking Open consents ONCE for this address.
     openBtn!.onclick?.(undefined as never);
+    // Another running site appears before the approved port finishes opening.
+    sites.push({
+      id: "other", pane_id: "w1:p1", port: 3000, scheme: "http", host_label: "localhost:3000",
+      started_unix_ms: 1000, source: "process_tree",
+    });
+    listChangedCb?.();
+    await flushMicrotasks();
+    finishOpen();
     await flushMicrotasks();
     expect(openPortCalls).toEqual([6379]);
     expect(openTabCalls).toEqual(["site_6379"]);
@@ -225,7 +236,13 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
       platform: () => "desktop",
       async listSites() { return { type: "sites", sites: [site], revision: 1 }; },
       async openTab() { return tab(site.id, 45123); },
-      async openPublicTab(_, origin) { return tab(origin, 45124); },
+      async openPublicTab(_, origin) {
+        if (failFirstOpen) {
+          failFirstOpen = false;
+          throw new Error("offline");
+        }
+        return tab(origin, 45124);
+      },
       async openPublicSite(url) { windows.push(url); },
       openExternalBrowser(url) { windows.push(url); },
       async closeTab(id) { closed.push(id); },
@@ -233,6 +250,7 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
       async navigateTab() { throw new Error("unexpected reload"); },
       onSiteListChanged(_, cb) { refresh = cb; return () => {}; },
     };
+    let failFirstOpen = true;
     const viewer = openSiteTab("p1", "h1", site.id, { backend });
     const root = viewer.element as unknown as FakeElement;
     const frame = () => root.querySelector(".lb-iframe") as unknown as { src: string; hidden: boolean };
@@ -242,6 +260,9 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
       const address = root.querySelector(".lb-addr-input")!;
       address.value = "https://example.org/docs?q=a%20b#part";
       root.querySelector(".lb-addr-form")!.dispatchEvent(new Event("submit"));
+      await flushMicrotasks();
+      expect(root.querySelector(".lb-status-title")?.textContent).toBe("Couldn't open site");
+      viewer.controls().find(c => c.id === "reload")!.run();
       await flushMicrotasks();
       refresh();
       await flushMicrotasks();
