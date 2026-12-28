@@ -994,7 +994,15 @@ test("start page shows running local sites above files, updates live, opens on t
   expect(siteIdx).toBeGreaterThanOrEqual(0);
   expect(filesIdx).toBeGreaterThan(siteIdx);
   expect(findAll(tools.element, ".panel-file-thumb")[0]).toBe(image);
-  expect(findAll(tools.element, ".cf-thumb-img")).toHaveLength(1);
+  const decoded = findAll(tools.element, ".cf-thumb-img");
+  expect(decoded).toHaveLength(1);
+  // A browser decode error, unlike the offline read above, won't improve on refresh.
+  (decoded[0] as unknown as HTMLImageElement).onerror!(new Event("error"));
+  expect(findAll(tools.element, ".cf-thumb--icon")).toHaveLength(1);
+  tools.setChatFiles([{ ...photo }, { ...report }]);
+  await Bun.sleep(0);
+  expect(findAll(tools.element, ".cf-thumb-img")).toHaveLength(0);
+  expect(findAll(tools.element, ".cf-thumb--icon")).toHaveLength(1);
   tools.setChatFiles([{ ...photo, namedAt: photo.namedAt + 1 }]);
   const refreshed = findAll(tools.element, ".panel-file-thumb");
   expect(refreshed).toHaveLength(1);

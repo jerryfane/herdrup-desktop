@@ -391,7 +391,8 @@ export interface SelectInteractionOptions {
  *  The chat reads that page's chat started before the press are told by number from the press,
  *  before the page opens: a page opened by the press has none, so its first read serves Open. */
 export async function selectInteraction(target: AgentTarget, initialDraft?: string, plainTerminal = false, prompt?: OpenedPrompt, opts: SelectInteractionOptions = {}) {
- if (!opts.rebuild && current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target)) {
+ const samePage = current && current.plainTerminal === plainTerminal && JSON.stringify(current.target) === JSON.stringify(target);
+ if (!opts.rebuild && current && samePage) {
   root.hidden = false; shownChatListener();
   // Suspended by a dropped connection: main.ts rebuilds this page once it returns (revealPendingAgent).
   if (current.reconnecting) return;
@@ -401,8 +402,11 @@ export async function selectInteraction(target: AgentTarget, initialDraft?: stri
   if (prompt) revealPromptOn(shown, prompt, pressed);
   return;
  }
+ const toolsDismissed = !!(samePage && current?.toolsDismissed);
  closeInteraction();
- const next = new Detail(target, initialDraft, plainTerminal, opts.focus !== false); current = next; root.hidden = false; shownChatListener();
+ const next = new Detail(target, initialDraft, plainTerminal, opts.focus !== false);
+ next.toolsDismissed = toolsDismissed;
+ current = next; root.hidden = false; shownChatListener();
  if (opts.animate !== false) {
   // HerdrApp.swift 3160-3179: opening an agent fades its page in from 40 pt to the right.
   root.classList.remove("opening"); void root.offsetWidth; root.classList.add("opening");
@@ -621,7 +625,7 @@ class Detail {
  private toolTerminals?: ChatToolTerminals;
  private toolsToggle?: HTMLButtonElement;
  private toolsOverlay = false;
- private toolsDismissed = false;
+ toolsDismissed = false;
  private suppressToolFocus = false;
  keyRow = el("div", "terminal-key-row");
  // A guest's question line above the composer (GuestPaneView.noteRow, GuestPaneView.swift:557-581).
