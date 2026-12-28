@@ -223,6 +223,7 @@ func TestOrdinaryHerdrUpgradeWhileConnected(t *testing.T) {
 						"capabilities": map[string]any{
 							"api_bridge_multi": true,
 							"server_update":    false,
+							"agent_transcript": true,
 						},
 					}, nil
 				}
@@ -272,8 +273,32 @@ func TestOrdinaryHerdrUpgradeWhileConnected(t *testing.T) {
 	if upd.OrdinaryHerdr {
 		t.Fatalf("first refresh after upgrade still reported OrdinaryHerdr=true: %+v", upd)
 	}
-	if st := d.State(); st.OrdinaryHerdr {
-		t.Fatalf("ConnState still has OrdinaryHerdr=true after upgrade refresh: %+v", st)
+	// The new watch publishes state and capabilities from one answer, and
+	// Settings can be opened again on it.
+	deadline := time.Now().Add(5 * time.Second)
+	for d.State().OrdinaryHerdr {
+		if time.Now().After(deadline) {
+			t.Fatalf("ConnState still has OrdinaryHerdr=true after upgrade refresh: %+v", d.State())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for {
+		d.mu.Lock()
+		caps := d.link.caps
+		d.mu.Unlock()
+		if herdrapi.CapabilityAgentTranscript.Supported(caps) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("capabilities still from before the upgrade: %+v", caps)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := d.OpenSettings(b.MachineID, b.Session, "set-after"); err != nil {
+		t.Fatalf("OpenSettings after the upgrade: %v", err)
+	}
+	if _, err := d.SettingsServerUpdate(context.Background(), "set-after", true); err != nil {
+		t.Fatalf("SettingsServerUpdate after the upgrade: %v", err)
 	}
 }
 
@@ -638,6 +663,13 @@ func TestResolveRemotePaneGrid(t *testing.T) {
 			list:     mkList("w1:p1", 47),
 			layout:   mkLayout("w1:p1", true, "w1:p1", 134, 49, 67, 25),
 			wantCols: 134, wantRows: 47,
+		},
+		{
+			name:     "wide pane keeps its lines on their rows",
+			list:     mkList("w1:p1", 49),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 624, 49, 624, 49),
+			text:     strings.Repeat("x", 599),
+			wantCols: 624, wantRows: 49,
 		},
 		{
 			name:     "layout unavailable falls back to 120 cols instead of 80",

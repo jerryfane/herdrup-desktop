@@ -730,7 +730,6 @@ export class ChatToolTerminals {
   }));
   term.open(runtime.canvas);
   term.onData(text => {
-   if (runtime.hostGrid) scrollHostGridCursorIntoView(runtime.canvas, term, { force: true });
    this.enqueueShellInput(runtime, text);
   });
   term.onWriteParsed?.(() => {

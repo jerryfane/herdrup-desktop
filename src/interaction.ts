@@ -3462,7 +3462,8 @@ class Detail {
   });
   term.onData(text => {
    if (generation !== this.generation || term !== this.terminal) return;
-   if (this.hostGrid || this.resizeRefused) scrollHostGridCursorIntoView(canvas, term, { force: true });
+   // A host-owned grid is a polled picture without the real cursor: typing keeps the reader's place.
+   if (this.resizeRefused && !this.hostGrid) scrollHostGridCursorIntoView(canvas, term, { force: true });
    const isPaste = this.terminalPasteActive;
    this.terminalPasteActive = false;
    if (this.ctrlArmed) { const code = this.controlByte(text); this.setCtrl(false); if (code !== null) text = code; }

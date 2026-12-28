@@ -565,12 +565,13 @@ func formatPaneReadRedraw(text string) string {
 
 const (
 	defaultRemotePaneCols = 120
-	maxRemotePaneGridDim  = 500
+	maxRemotePaneCols     = 1000 // the limits of TerminalSize
+	maxRemotePaneRows     = 500
 )
 
 // maxVisibleANSICols returns the maximum visible column width across lines of
 // an ANSI-formatted pane.read snapshot (skipping CSI/OSC/ESC sequences),
-// capped at maxRemotePaneGridDim.
+// capped at maxRemotePaneCols.
 func maxVisibleANSICols(text string) uint16 {
 	var maxCols, cur int
 	i := 0
@@ -635,8 +636,8 @@ func maxVisibleANSICols(text string) uint16 {
 	if cur > maxCols {
 		maxCols = cur
 	}
-	if maxCols > maxRemotePaneGridDim {
-		maxCols = maxRemotePaneGridDim
+	if maxCols > maxRemotePaneCols {
+		maxCols = maxRemotePaneCols
 	}
 	return uint16(maxCols)
 }
@@ -656,8 +657,8 @@ func resolveRemotePaneGrid(paneID string, list *herdrapi.ResponseResultPaneList,
 		for _, p := range list.Panes {
 			if p.PaneID == paneID && p.Scroll != nil && p.Scroll.ViewportRows > 0 {
 				vr := p.Scroll.ViewportRows
-				if vr > maxRemotePaneGridDim {
-					vr = maxRemotePaneGridDim
+				if vr > maxRemotePaneRows {
+					vr = maxRemotePaneRows
 				}
 				rows = uint16(vr)
 				break
@@ -700,8 +701,8 @@ func resolveRemotePaneGrid(paneID string, list *herdrapi.ResponseResultPaneList,
 	if lineCols := maxVisibleANSICols(text); lineCols > cols {
 		cols = lineCols
 	}
-	if cols > maxRemotePaneGridDim {
-		cols = maxRemotePaneGridDim
+	if cols > maxRemotePaneCols {
+		cols = maxRemotePaneCols
 	}
 	return cols, rows
 }
@@ -1419,7 +1420,7 @@ func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, r
 	if err != nil {
 		return err
 	}
-	if cols < 2 || cols > 1000 || rows < 1 || rows > 500 {
+	if cols < 2 || cols > maxRemotePaneCols || rows < 1 || rows > maxRemotePaneRows {
 		return errors.New("invalid terminal size")
 	}
 	v.mu.Lock()

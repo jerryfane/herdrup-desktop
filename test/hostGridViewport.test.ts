@@ -54,10 +54,9 @@ describe("hostGridViewport", () => {
       measuredScreenWidth: 936,
       measuredScreenHeight: 650,
     });
-    expect(desktop.fontSize).toBe(9);
-    expect(desktop.overflows).toBe(false);
+    expect(desktop).toBe(9);
 
-    // Same 120x40 grid on a 374x420 phone area clamps at MIN_HOST_GRID_FONT_SIZE and overflows.
+    // Same 120x40 grid on a 374x420 phone area clamps at MIN_HOST_GRID_FONT_SIZE; the container scrolls.
     const phone = computeHostGridFontSize({
       grid: { cols: 120, rows: 40 },
       availWidth: 374,
@@ -67,8 +66,7 @@ describe("hostGridViewport", () => {
       measuredScreenWidth: 936,
       measuredScreenHeight: 650,
     });
-    expect(phone.fontSize).toBe(MIN_HOST_GRID_FONT_SIZE);
-    expect(phone.overflows).toBe(true);
+    expect(phone).toBe(MIN_HOST_GRID_FONT_SIZE);
   });
 
   test("applyHostGridViewport enables scrolling and keeps bottom cursor row in view", () => {

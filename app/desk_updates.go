@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -117,7 +116,7 @@ func (d *Desk) refreshUpdate(ctx context.Context, u *serverUpdate, client *engin
 	u.mu.Lock()
 	u.state.Known, u.state.Capabilities, u.state.Version, u.state.OrdinaryHerdr = true, pong.Capabilities, pong.Version, ordinary
 	u.mu.Unlock()
-	d.syncOrdinaryHerdr(u.machine, u.session, bc, pong, ordinary)
+	d.followHerdrKind(u, bc, ordinary)
 	if pong.Capabilities == nil || !pong.Capabilities.ServerUpdate {
 		return nil
 	}
@@ -166,10 +165,10 @@ func (d *Desk) SettingsServerUpdate(ctx context.Context, token string, refresh b
 	}
 	if refresh {
 		u.op.Lock()
+		defer u.op.Unlock()
 		ctx, cancel := viewRequest(ctx, view.ctx)
 		err = d.refreshUpdate(ctx, u, view.client, view.at.client)
 		cancel()
-		u.op.Unlock()
 		if err != nil {
 			return "", err
 		}
@@ -285,29 +284,30 @@ func (d *Desk) RecheckSettingsServerUpdate(ctx context.Context, token string, lo
 	return nil
 }
 
-func (d *Desk) syncOrdinaryHerdr(machine, session string, bc *bridge.Client, pong herdrapi.ResponseResultPong, ordinary bool) {
+// followHerdrKind starts a new board watch when a refresh finds that the
+// machine changed between ordinary herdr and ours. The running watch holds the
+// capabilities from before; the new one publishes state, board and
+// capabilities from one answer. It waits for op, which the refresh holds:
+// Settings live as long as the watch, and the answer that found the change
+// must still reach them.
+func (d *Desk) followHerdrKind(u *serverUpdate, bc *bridge.Client, ordinary bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
-	if l == nil || l.guest != nil || l.id != machine || sessionKey(l.session) != session {
+	if l == nil || l.guest != nil || l.id != u.machine || sessionKey(l.session) != u.session || l.client != bc ||
+		l.restart == nil || d.state.Phase != "connected" || d.state.OrdinaryHerdr == ordinary {
 		return
 	}
-	if bc != nil && l.client != bc {
-		return
-	}
-	if d.state.Phase != "connected" || d.state.OrdinaryHerdr == ordinary {
-		return
-	}
-	if pong.Capabilities != nil {
-		l.caps = pong.Capabilities
-	}
-	l.ordinaryHerdr.Store(ordinary)
-	d.setOrdinaryLocked(l.id, ordinary)
-	s := d.state
-	s.OrdinaryHerdr = ordinary
-	s.Herdr = fmt.Sprintf("herdr %s · protocol %d", pong.Version, pong.Protocol)
-	d.state = s
-	StateChanged.Broadcast(s)
+	watch, restart := l.watch, l.restart
+	go func() {
+		u.op.Lock()
+		defer u.op.Unlock()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.link == l && l.watch == watch {
+			restart()
+		}
+	}()
 }
 
 func (d *Desk) updateClient(u *serverUpdate) (*engine.Client, *bridge.Client) {

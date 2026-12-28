@@ -1029,6 +1029,11 @@ describe("ChatToolTerminals", () => {
   const canvas = (ctrl.element as unknown as FakeElement).querySelector(".ctt-shell-canvas")!;
   expect(canvas.classList.contains("host-grid-scroll")).toBe(true);
 
+  // A polled picture does not carry the real cursor: typing must not pull the reader to where xterm's ends up.
+  Object.assign(canvas, { clientHeight: 300, clientWidth: 374, scrollTop: 233, scrollLeft: 250 });
+  mountedTerms.at(-1)!.onData.forEach(cb => cb("a"));
+  expect([(canvas as any).scrollTop, (canvas as any).scrollLeft]).toEqual([233, 250]);
+
   // Now host gains resizing; reconnect opens a new stream with hostGrid=false.
   sendHostGrid = false;
   const reconnectBtn = (ctrl.element as unknown as FakeElement).querySelector(".ctt-reconnect") as FakeElement | null;

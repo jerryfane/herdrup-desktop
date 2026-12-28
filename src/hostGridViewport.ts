@@ -27,26 +27,18 @@ export interface HostGridLayoutInput {
   currentFontSize: number;
   measuredScreenWidth?: number;
   measuredScreenHeight?: number;
-  minFontSize?: number;
-}
-
-export interface HostGridLayoutResult {
-  fontSize: number;
-  overflows: boolean;
 }
 
 /** Pure computation of the font size for a host-owned grid inside a visible
- *  container. Scales the font down to `minFontSize` (default 9px) to fit the
- *  remote grid, and reports whether the grid still overflows and needs
- *  container scrolling. */
-export function computeHostGridFontSize(input: HostGridLayoutInput): HostGridLayoutResult {
-  const minFont = input.minFontSize ?? MIN_HOST_GRID_FONT_SIZE;
+ *  container: scaled down to fit, but never below the readable limit. */
+export function computeHostGridFontSize(input: HostGridLayoutInput): number {
+  const minFont = MIN_HOST_GRID_FONT_SIZE;
   const baseFont = Math.max(minFont, input.baseFontSize);
   const curFont = Math.max(minFont, input.currentFontSize || baseFont);
   const availW = Math.max(0, input.availWidth);
   const availH = Math.max(0, input.availHeight);
   if (availW <= 0 || availH <= 0 || input.grid.cols <= 0 || input.grid.rows <= 0) {
-    return { fontSize: baseFont, overflows: false };
+    return baseFont;
   }
 
   const screenW = input.measuredScreenWidth && input.measuredScreenWidth > 0
@@ -60,12 +52,7 @@ export function computeHostGridFontSize(input: HostGridLayoutInput): HostGridLay
   const rawTarget = curFont * scale;
   const quantized = Math.floor(rawTarget * 2) / 2;
   const clamped = Math.max(minFont, Math.min(baseFont, quantized));
-  const fontSize = Math.abs(clamped - curFont) < FONT_STEP_EPSILON ? curFont : clamped;
-
-  const projectedW = screenW * (fontSize / curFont);
-  const projectedH = screenH * (fontSize / curFont);
-  const overflows = projectedW > availW + 1 || projectedH > availH + 1;
-  return { fontSize, overflows };
+  return Math.abs(clamped - curFont) < FONT_STEP_EPSILON ? curFont : clamped;
 }
 
 function numericPadding(el: HTMLElement | null): { top: number; right: number; bottom: number; left: number } {
@@ -104,7 +91,7 @@ export function applyHostGridViewport(
   const availH = Math.max(0, canvas.clientHeight - padV);
   const curFont = typeof term.options.fontSize === "number" ? term.options.fontSize : baseFontSize;
 
-  const { fontSize } = computeHostGridFontSize({
+  const fontSize = computeHostGridFontSize({
     grid,
     availWidth: availW,
     availHeight: availH,
