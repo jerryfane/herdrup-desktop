@@ -205,6 +205,8 @@ export class ChatTools {
  private readonly header = part("header", "panel-header");
  private readonly body = part("div", "panel-body");
  private readonly startPane = part("section", "tool-pane panel-start-pane");
+ private readonly shortcuts = part("div", "panel-other-list");
+ private readonly startScroll = part("div", "panel-start-scroll");
  private readonly viewerPane = part("section", "tool-pane panel-viewer-pane");
  private readonly preview = part("section", "tool-pane");
  private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
@@ -285,7 +287,10 @@ export class ChatTools {
 
   this.startPane.setAttribute("aria-label", "Made in this chat");
   this.startPane.hidden = true;
-  this.startPane.addEventListener("scroll", () => this.recordScroll("start", this.startPane.scrollTop), { passive: true });
+  this.shortcuts.setAttribute("role", "group");
+  this.shortcuts.setAttribute("aria-label", "Tools");
+  this.startPane.append(this.shortcuts, this.startScroll);
+  this.startScroll.addEventListener("scroll", () => this.recordScroll("start", this.startScroll.scrollTop), { passive: true });
 
   this.viewerPane.setAttribute("aria-label", "File viewer");
   this.viewerPane.hidden = true;
@@ -512,7 +517,7 @@ export class ChatTools {
   this.syncVisiblePane();
   this.renderHeader();
   this.renderFloatingControls();
-  this.restoreScroll("start", this.startPane);
+  this.restoreScroll("start", this.startScroll);
   this.notifyTabsChanged();
   this.actions.changed(opts);
   if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) {
@@ -1369,9 +1374,12 @@ export class ChatTools {
    wrap.append(part("p", "panel-files-empty", usingFallback ? "Files from loaded messages appear here." : "Files made in this chat appear here."));
   }
 
-  const other = part("div", "panel-other-section");
-  other.append(part("h3", "panel-section-label", "Open something else"));
-  const list = part("div", "panel-other-list");
+  this.startScroll.replaceChildren(wrap);
+
+  // Keep keyboard focus on the shortcuts when the file or site list refreshes.
+  if (this.shortcuts.dataset.browser === String(this.siteProxySupported)) return;
+  this.shortcuts.dataset.browser = String(this.siteProxySupported);
+  this.shortcuts.replaceChildren();
 
   const rows: Array<{ label: string; icon: string; run: () => void }> = [];
   if (this.siteProxySupported) {
@@ -1388,12 +1396,8 @@ export class ChatTools {
    btn.type = "button";
    btn.append(part("span", `tool-icon ti-${row.icon}`), part("span", "panel-other-label", row.label));
    btn.onclick = row.run;
-   list.append(btn);
+   this.shortcuts.append(btn);
   }
-
-  other.append(list);
-  wrap.append(other);
-  this.startPane.replaceChildren(wrap);
  }
 
  private microAction(label: string, click: () => void, icon?: string, compact = false) {
