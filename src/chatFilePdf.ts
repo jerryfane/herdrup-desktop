@@ -445,12 +445,14 @@ export function createPdfViewer(
   const commentOverlay = new CommentOverlay({
     kind: "pdf",
     container: root,
-    getPdfPage: () => currentPage,
-    getPdfSelectedText: () =>
-      typeof window !== "undefined" ? window.getSelection?.()?.toString().trim() ?? "" : "",
-    getMediaElement: () => {
-      const host = pageNodes[currentPage - 1];
-      return host?.querySelector<HTMLCanvasElement>("canvas") ?? null;
+    filePath: file.path,
+    getMediaAt: (x, y) => {
+      for (const element of document.elementsFromPoint(x, y)) {
+        if (element instanceof HTMLCanvasElement && scroller.contains(element)) {
+          return { element, page: Number(element.parentElement?.dataset.page) };
+        }
+      }
+      return null;
     },
     captureCrop: captureNativeCommentCrop,
     onSend: async (msg, attachments) => {
