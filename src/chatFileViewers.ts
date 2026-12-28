@@ -6,7 +6,7 @@ import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import { webGuest } from "./platform";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
-import { captureNativeCommentCrop, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
+import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
   formatFileSize,
@@ -17,6 +17,7 @@ import {
   loadFileBytes,
   loadMediaResource,
   RANGE_CHUNK_BYTES,
+  readFullViaRanges,
   readRangePrefix,
   saveChatFile,
   shareChatFile,
@@ -1115,11 +1116,11 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
       loadedBytes = loaded.bytes;
       preview.show(file.path, {
         name: file.title || file.path.slice(file.path.lastIndexOf("/") + 1),
-        mime: loaded.mime || file.mime || "text/plain",
+        mime: file.kind === "page" ? "text/html" : loaded.mime || file.mime || "text/plain",
         size: loaded.size,
         dataBase64: toBase64(loaded.bytes),
       });
-      root.replaceChildren(preview.element);
+      root.replaceChildren(preview.controls, preview.element);
       notify();
     } catch (err) {
       if (disposed || seq !== loadSeq) return;
@@ -1283,18 +1284,23 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
     case "page": {
-      const useWeb = webGuest || !isMyGo();
-      const webFetcher: PageAssetFetcher | undefined = useWeb
-        ? {
-            async readFile(fullPath: string) {
-              const target: ChatFile = fullPath === file.path
-                ? file
-                : { ...file, id: `${file.id}:${fullPath}`, path: fullPath, title: fullPath.slice(fullPath.lastIndexOf("/") + 1) || fullPath };
-              const loaded = await loadFileBytes(target);
-              return { bytes: loaded.bytes, mime: loaded.mime };
+      // GuestRelay permits only same-origin frames. Keep the script-free
+      // preview and Source, without fetching siblings for an unusable frame.
+      if (webGuest) return createTextOrPageViewer(file);
+      const webFetcher: PageAssetFetcher | undefined = isMyGo()
+        ? undefined
+        : {
+            async readFile(fullPath, maxBytes) {
+              if (fullPath === file.path) return loadFileBytes(file);
+              const target = chatFileFromPath(fullPath, {
+                hostId: file.hostId, paneId: file.paneId, viewToken: file.viewToken,
+              });
+              const source = getChatFileSource();
+              return source.readAll
+                ? source.readAll(target, maxBytes)
+                : readFullViaRanges(source, target, maxBytes);
             },
-          }
-        : undefined;
+          };
       return openInteractivePageViewer(file, {
         viewToken: file.viewToken || getActiveChatFileToken() || file.paneId,
         webFetcher,

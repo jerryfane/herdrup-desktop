@@ -4,6 +4,14 @@
 
 import policy from "../internal/filepolicy/secret_filenames.json";
 
+/** The single-read web bridge and range viewers must accept the same documents. */
+export const DOCUMENT_SIZE_LIMITS = {
+  pdf: 50 * 1024 * 1024,
+  sheet: 25 * 1024 * 1024,
+  document: 25 * 1024 * 1024,
+  slides: 25 * 1024 * 1024,
+} as const;
+
 const SECRET_EXTENSIONS = new Set(policy.extensions.map((s) => s.toLowerCase()));
 const SECRET_BASENAMES = new Set(policy.basenames.map((s) => s.toLowerCase()));
 const SECRET_KEY_PREFIXES = policy.keyPrefixes.map((s) => s.toLowerCase());

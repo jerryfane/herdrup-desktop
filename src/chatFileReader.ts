@@ -1,16 +1,13 @@
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
-import { isSecretFilePath } from "./chatFilePolicy";
+import { DOCUMENT_SIZE_LIMITS, isSecretFilePath } from "./chatFilePolicy";
 
 export const RANGE_CHUNK_BYTES = 512 * 1024; // 512 KiB per range call (<= 1 MiB server cap)
 
 export const FILE_SIZE_LIMITS: Record<ChatFileKind, number> = {
   image: 10 * 1024 * 1024,
-  pdf: 50 * 1024 * 1024,
-  sheet: 25 * 1024 * 1024,
-  document: 25 * 1024 * 1024,
-  slides: 25 * 1024 * 1024,
+  ...DOCUMENT_SIZE_LIMITS,
   audio: 100 * 1024 * 1024,
   video: 100 * 1024 * 1024,
   page: 2 * 1024 * 1024,

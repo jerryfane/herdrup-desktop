@@ -22,7 +22,6 @@ export const MAX_PDF_CANVAS_PIXELS = MAX_PDF_CANVAS_SIDE * MAX_PDF_CANVAS_SIDE;
 const MAX_PDF_RANGE_CHUNK_BYTES = 1024 * 1024; // 1 MiB server cap per fs.read_range call
 const PDF_RANGE_CHUNK_SIZE = 256 * 1024; // 256 KiB pdf.js chunk granularity for fast header/xref reads
 const PDF_RANGE_CONCURRENCY = 4;
-const MAX_PDF_SINGLE_RANGE_BYTES = 50 * 1024 * 1024; // Matches FILE_SIZE_LIMITS.pdf
 const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5];
 
 export interface PdfCanvasMetrics {
@@ -183,7 +182,7 @@ export function attachPdfRangeTransport(
       return;
     }
     return (async () => {
-      if (expectedLen > MAX_PDF_SINGLE_RANGE_BYTES) {
+      if (expectedLen > FILE_SIZE_LIMITS.pdf) {
         throw new Error(`Requested PDF range (${expectedLen} bytes) exceeds the viewer limit.`);
       }
       const numSub = Math.ceil(expectedLen / MAX_PDF_RANGE_CHUNK_BYTES);
