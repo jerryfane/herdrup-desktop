@@ -499,6 +499,69 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
     }
   });
 
+  test("PDF drags stop at the starting page even when released in a gap", () => {
+    const saved = globalThis.document;
+    const doc = new FakeDocument();
+    globalThis.document = doc as unknown as Document;
+    try {
+      const container = document.createElement("div");
+      const element = document.createElement("canvas");
+      element.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 60 } as DOMRect);
+      const crops: unknown[] = [];
+      const overlay = new CommentOverlay({
+        kind: "pdf", container,
+        getMediaAt: (_, y) => y < 60 ? { element, page: 1 } : null,
+        captureCrop: async rect => { crops.push(rect); return new Blob(["crop"]); },
+        onSend: () => {},
+      });
+      overlay.setActive(true);
+      const surface = (container as unknown as FakeElement).all().find(n => n.className === "lb-comment-overlay")!;
+      const point = (type: string, x: number, y: number) => surface.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true }), { button: 0, pointerId: 1, clientX: x, clientY: y }),
+      );
+      point("pointerdown", 10, 54);
+      point("pointerup", 50, 74);
+      expect(crops).toEqual([{ x: 10, y: 54, width: 40, height: 6 }]);
+      point("pointerdown", 50, 74);
+      point("pointerup", 10, 10);
+      expect(crops).toHaveLength(1);
+      overlay.dispose();
+    } finally {
+      globalThis.document = saved;
+    }
+  });
+
+  test("a late crop cannot apply the previous comment to a new selection", async () => {
+    const saved = globalThis.document;
+    const doc = new FakeDocument();
+    globalThis.document = doc as unknown as Document;
+    try {
+      for (const action of ["Add", "Send"]) {
+        const container = document.createElement("div");
+        const root = container as unknown as FakeElement;
+        let release!: () => void;
+        const held = new Promise<null>(resolve => { release = () => resolve(null); });
+        const overlay = new CommentOverlay({
+          kind: "page", container,
+          captureCrop: async rect => rect.x === 10 ? held : null,
+          onSend: () => {},
+        });
+        overlay.setActive(true);
+        const first = overlay.pickAt({ x: 10, y: 5, w: 20, h: 20 });
+        root.all().find(n => n.className === "lb-comment-input")!.value = "First only";
+        root.all().find(n => n.tagName === "button" && n.textContent === action)!.click();
+        await overlay.pickAt({ x: 50, y: 40, w: 20, h: 20 });
+        release();
+        await first;
+        expect(overlay.getDrafts()).toEqual([]);
+        expect(root.all().find(n => n.className === "lb-comment-popover")!.hidden).toBe(false);
+        overlay.dispose();
+      }
+    } finally {
+      globalThis.document = saved;
+    }
+  });
+
   test("single comment previews the selected PDF file and clipped page region before sending", async () => {
     const { CommentOverlay } = await import("../src/commentOverlay");
     const { FakeDocument, FakeElement } = await import("./fakeDom");
