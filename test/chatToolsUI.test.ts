@@ -1031,7 +1031,7 @@ test("ChatFilePreview shows readable messages for empty and unsupported media an
  const errNotice = findAll(preview.element, ".cfp-media-error")[0];
  expect(errNotice?.textContent).toBe("Cannot play this media file. The format or codec may not be supported, or the file may be damaged.");
 
- // A file that is gone (404 -> MEDIA_ERR_SRC_NOT_SUPPORTED / code 4) must say it could not be loaded, not codec/damaged.
+ // A file that is gone (404 -> MEDIA_ERR_SRC_NOT_SUPPORTED / code 4) looks the same as an unsupported format, so the message names both.
  preview.show("/work/gone.mp4", { name: "gone.mp4", mime: "video/mp4", size: 128, dataBase64: "", mediaUrl: "http://127.0.0.1:41234/sec/gone" });
  const gone = findAll(preview.element, "video")[0] as unknown as FakeElement & {
   error?: { code: number };
@@ -1041,7 +1041,7 @@ test("ChatFilePreview shows readable messages for empty and unsupported media an
  gone.error = { code: 4 };
  gone.dispatchEvent(new Event("error"));
  const goneNotice = findAll(preview.element, ".cfp-media-error")[0];
- expect(goneNotice?.textContent).toBe("Could not load this media file.");
+ expect(goneNotice?.textContent).toBe("Cannot play this media file. Its format may not be supported, or the file is no longer there.");
 
  // dispose() pauses, clears src, and calls load() on active media, ignoring late errors.
  preview.show("/work/live.mp4", { name: "live.mp4", mime: "video/mp4", size: 512, dataBase64: "", mediaUrl: "http://127.0.0.1:41234/sec/tok3" });
