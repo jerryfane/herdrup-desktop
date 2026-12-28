@@ -195,6 +195,13 @@ function makeBoard(machineID: string, rows = [WAITING_ROW, WORKING_ROW], listedA
   };
 }
 
+/** Idle agents only: i1, and i2 with `two`. */
+function makeIdleBoard(two: boolean) {
+  const rows = (two ? ["i1", "i2"] : ["i1"]).map(id => ({ ...WORKING_ROW, id, title: id, status: "idle", badge: "idle", activity: "", preview: "" }));
+  const b = makeBoard("m1", []);
+  return { ...b, board: { ...b.board, sections: [{ key: "idle", label: "Idle", collapsed: true, agentCount: rows.length, rows, items: rows.map(row => ({ kind: "row", row })) }] } };
+}
+
 const INITIAL_BOARD = makeBoard("m1", [WAITING_ROW, WORKING_ROW], "2026-12-26T09:00:00Z");
 
 const openViewCalls: { target: { machineID: string; session: string; paneID: string }; token: string }[] = [];
@@ -568,6 +575,25 @@ if (scenario === "drop-reconnect-chat") {
   await settle(40);
   assert.equal(sendButton().disabled, true, "a failed send must not enable Send while reconnecting");
   assert.equal(composerTextarea().value, "in flight", "the text comes back");
+} else if (scenario === "idle-one-opened" || scenario === "idle-one-left" || scenario === "idle-one-closed") {
+  const press = async (id: string) => { doc.getElementById(id)!.dispatchEvent(new Event("click", { bubbles: true })); await settle(80); };
+  const show = async (two: boolean) => { emit("board:changed", makeIdleBoard(two)); await settle(80); };
+  const listed = () => !!doc.getElementById("roster-row-i1");
+  await show(false);
+  assert.ok(listed(), "a single idle agent is listed at once");
+  if (scenario === "idle-one-opened") {
+    await press("roster-row-i1");
+    await show(true);
+    assert.ok(listed(), "the open agent stays listed when a second one starts");
+  } else if (scenario === "idle-one-left") {
+    await show(true);
+    assert.ok(!listed(), "nobody opened it: two idle agents start closed");
+  } else {
+    await press("roster-disclosure-idle");
+    assert.ok(!listed(), "the row closes");
+    await show(false);
+    assert.ok(!listed(), "and stays closed on the next list");
+  }
 } else if (scenario === "drop-same-row-pressed") {
   await openAlpha();
   emit("state:changed", { phase: "error", message: "broken pipe — retrying in 2s", machine: "dev", herdr: "", live: false });

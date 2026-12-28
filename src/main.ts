@@ -1087,7 +1087,11 @@ function adoptBoard(b: BoardUpdate | null) {
   }
   boardShown(b.session);
   board = b;
-  if (!idleToggled) open.idle = oneIdleAgent(b.board);
+  if (!idleToggled) {
+    // It must not close over the agent on the screen when a second one starts.
+    const showsOpenAgent = open.idle && b.board.sections.some(s => s.key === "idle" && s.rows.some(r => r.id === selectedAgent?.paneID));
+    open.idle = oneIdleAgent(b.board) || showsOpenAgent;
+  }
   expireSwitchToast();
   interactionBoard(b);
   const scope = { machineID: b.machineID, session: nextSession };
