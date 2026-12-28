@@ -77,7 +77,10 @@ func (w *window) createWebView() {
 	settings := webkitWebViewGetSettings(w.web)
 	webkitSettingsSetEnableDeveloperExtras(settings, o.DevTools)
 	webkitSettingsSetAllowFileAccessFromFileURLs(settings, true)
-	webkitSettingsSetJavascriptCanAccessClipboard(settings, true)
+	// Keep system clipboard inaccessible from untrusted subframe scripts; the app uses its Go clipboard bridge.
+	webkitSettingsSetJavascriptCanAccessClipboard(settings, false)
+	// Disable WebRTC in WebKitGTK so sandboxed interactive pages cannot leak via ICE/STUN.
+	gObjectSetBool(settings, cs("enable-webrtc"), false, 0)
 	if o.UserAgent != "" {
 		webkitSettingsSetUserAgent(settings, cs(userAgentWithSuffix(o.UserAgent, o.UserAgentSuffix)))
 	} else if o.UserAgentSuffix != "" {

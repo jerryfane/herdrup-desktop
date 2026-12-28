@@ -1,0 +1,386 @@
+import { isMyGo } from "mygo-runtime";
+import { Desk } from "./mygo";
+import { webGuest } from "./platform";
+import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
+import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
+import { saveChatFile } from "./chatFileReader";
+import { CommentOverlay } from "./commentOverlay";
+import {
+  DEFAULT_WEB_SANDBOX_URL,
+  loadWebSandboxBundle,
+  mountWebSandboxFrame,
+  parsePageHostMessage,
+  type PageAssetFetcher,
+  type PageHostMessage,
+} from "./web/pageSandbox";
+import "./interactivePageViewer.css";
+
+export interface InteractivePageHandle {
+  token: string;
+  url: string;
+  origin: string;
+  entryPath: string;
+}
+
+export interface DesktopPageBridge {
+  openInteractivePage(viewToken: string, filePath: string): Promise<InteractivePageHandle>;
+  closeInteractivePage(token: string): Promise<void>;
+}
+
+function defaultDesktopBridge(): DesktopPageBridge {
+  return {
+    openInteractivePage: (viewToken, filePath) => Desk.openInteractivePage(viewToken, filePath),
+    closeInteractivePage: (token) => Desk.closeInteractivePage(token),
+  };
+}
+
+export interface InteractivePageViewerOptions {
+  /** Active desktop view token for Desk.OpenInteractivePage. */
+  viewToken?: string;
+  /** Override desktop Go bridge (for tests). */
+  desktopBridge?: DesktopPageBridge;
+  /** Web asset fetcher (for browser build or tests). */
+  webFetcher?: PageAssetFetcher;
+  /** Override web sandbox loader URL (defaults to https://sandbox.herdrup.app/). */
+  sandboxUrl?: string;
+  /** Render compact inline mode inside a chat reply with bounded auto-height. */
+  inline?: boolean;
+  /** Heartbeat silence threshold in ms before surfacing the unresponsive banner (0 disables). */
+  runawayTimeoutMs?: number;
+  /** Callback for validated page-to-app messages. */
+  onPageMessage?: (msg: PageHostMessage) => void;
+}
+
+const DEFAULT_RUNAWAY_TIMEOUT_MS = 12_000;
+
+/**
+ * Implements the ChatFileViewer seam (SPEC-step2 section 3) for interactive agent
+ * HTML pages (`kind === "page"`). Static Gram HTML stays on src/chatFilePreview.ts.
+ */
+export function openInteractivePageViewer(
+  file: ChatFile,
+  options: InteractivePageViewerOptions = {}
+): ChatFileViewer {
+  const root = document.createElement("div");
+  root.className = options.inline ? "ipv-root ipv-root--inline" : "ipv-root";
+
+  const stage = document.createElement("div");
+  stage.className = "ipv-stage";
+
+  const viewport = document.createElement("div");
+  viewport.className = "ipv-viewport";
+  stage.append(viewport);
+
+  const banner = document.createElement("div");
+  banner.className = "ipv-banner";
+  banner.setAttribute("role", "status");
+  banner.hidden = true;
+
+  const bannerText = document.createElement("span");
+  bannerText.className = "ipv-banner-text";
+  const bannerSave = document.createElement("button");
+  bannerSave.type = "button";
+  bannerSave.className = "ipv-banner-btn";
+  bannerSave.textContent = "Save";
+  bannerSave.hidden = true;
+  const bannerReload = document.createElement("button");
+  bannerReload.type = "button";
+  bannerReload.className = "ipv-banner-btn";
+  bannerReload.textContent = "Reload";
+  banner.append(bannerText, bannerSave, bannerReload);
+
+  root.append(banner, stage);
+
+  const listeners = new Set<() => void>();
+  const notifyControls = () => {
+    for (const cb of listeners) cb();
+  };
+
+  let disposed = false;
+  let phoneWidth = false;
+  const PHONE_WIDTH_HIDE_PX = 430;
+  const measureNarrowPanel = (): boolean => {
+    const w = root.clientWidth || viewport.clientWidth;
+    if (w > 0) return w <= PHONE_WIDTH_HIDE_PX;
+    if (typeof window !== "undefined" && window.innerWidth > 0) {
+      return window.innerWidth <= PHONE_WIDTH_HIDE_PX;
+    }
+    return false;
+  };
+  let narrowPanel = measureNarrowPanel();
+  let stopped = false;
+  let loading = false;
+  let loadSeq = 0;
+  let activeToken = "";
+  let activeFrame: HTMLIFrameElement | null = null;
+  let webDispose: (() => void) | null = null;
+  let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
+  let runawayTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const commentOverlay = new CommentOverlay({
+    kind: "page",
+    container: viewport,
+    getIframe: () => activeFrame,
+    getExpectedOrigin: () => "null",
+    captureCrop: captureNativeCommentCrop,
+    onSend: async (msg, attachments) => {
+      await getActiveCommentSender()?.(msg, attachments);
+    },
+    onStateChange: notifyControls,
+  });
+
+  const useWebSandbox = Boolean(options.webFetcher) || (!options.desktopBridge && (webGuest || !isMyGo()));
+  const bridge = options.desktopBridge ?? defaultDesktopBridge();
+  const runawayTimeoutMs = options.runawayTimeoutMs ?? DEFAULT_RUNAWAY_TIMEOUT_MS;
+
+  function clearRunawayTimer() {
+    if (runawayTimer !== null) {
+      clearTimeout(runawayTimer);
+      runawayTimer = null;
+    }
+  }
+
+  function armRunawayTimer() {
+    clearRunawayTimer();
+    if (disposed || stopped || runawayTimeoutMs <= 0) return;
+    runawayTimer = setTimeout(() => {
+      if (disposed || stopped) return;
+      showBanner("This page stopped responding.");
+    }, runawayTimeoutMs);
+  }
+
+  function showBanner(message: string, opts?: { showSave?: boolean }) {
+    bannerText.textContent = message;
+    bannerSave.hidden = !opts?.showSave;
+    banner.hidden = false;
+  }
+
+  function hideBanner() {
+    banner.hidden = true;
+    bannerSave.hidden = true;
+    bannerText.textContent = "";
+  }
+
+  function teardownFrame() {
+    clearRunawayTimer();
+    if (webDispose) {
+      webDispose();
+      webDispose = null;
+    }
+    if (desktopMessageListener) {
+      window.removeEventListener("message", desktopMessageListener);
+      desktopMessageListener = null;
+    }
+    if (activeFrame) {
+      activeFrame.src = "about:blank";
+      activeFrame.remove();
+      activeFrame = null;
+    }
+    if (activeToken) {
+      const tok = activeToken;
+      activeToken = "";
+      void bridge.closeInteractivePage(tok).catch(() => {});
+    }
+  }
+
+  function handlePageMessage(msg: PageHostMessage) {
+    if (disposed || stopped) return;
+    if (msg.type === "alive") {
+      armRunawayTimer();
+      hideBanner();
+    } else if (msg.type === "height") {
+      armRunawayTimer();
+      if (options.inline && activeFrame) {
+        const clamped = Math.max(120, Math.min(960, msg.height));
+        activeFrame.style.height = `${clamped}px`;
+      }
+    } else if (msg.type === "crashed") {
+      clearRunawayTimer();
+      showBanner("This page ran into a problem and stopped.");
+    }
+    options.onPageMessage?.(msg);
+  }
+
+  async function loadPage() {
+    if (disposed) return;
+    const seq = ++loadSeq;
+    teardownFrame();
+    stopped = false;
+    loading = true;
+    hideBanner();
+    notifyControls();
+
+    try {
+      if (useWebSandbox) {
+        if (!options.webFetcher) {
+          showBanner("This page could not be loaded in the browser.", { showSave: true });
+          loading = false;
+          notifyControls();
+          return;
+        }
+        const bundle = await loadWebSandboxBundle(file.path, options.webFetcher);
+        if (disposed || stopped || seq !== loadSeq) return;
+        const mounted = mountWebSandboxFrame({
+          sandboxUrl: options.sandboxUrl ?? DEFAULT_WEB_SANDBOX_URL,
+          bundle,
+          onMessage: handlePageMessage,
+        });
+        activeFrame = mounted.iframe;
+        webDispose = mounted.dispose;
+        viewport.append(activeFrame);
+        armRunawayTimer();
+      } else {
+        const viewToken = options.viewToken ?? file.paneId;
+        const handle = await bridge.openInteractivePage(viewToken, file.path);
+        if (disposed || stopped || seq !== loadSeq) {
+          void bridge.closeInteractivePage(handle.token).catch(() => {});
+          return;
+        }
+        activeToken = handle.token;
+        const iframe = document.createElement("iframe");
+        iframe.className = "ipv-frame";
+        iframe.title = file.title || "Interactive page";
+        // Opaque origin: scripts only, no same-origin, no popups, no forms.
+        iframe.setAttribute("sandbox", "allow-scripts");
+        iframe.referrerPolicy = "no-referrer";
+
+        desktopMessageListener = (event: MessageEvent) => {
+          if (disposed || stopped) return;
+          if (event.source !== iframe.contentWindow) return;
+          if (event.origin !== "null") return;
+          const parsed = parsePageHostMessage(event.data);
+          if (parsed) handlePageMessage(parsed);
+        };
+        window.addEventListener("message", desktopMessageListener);
+
+        iframe.src = handle.url;
+        activeFrame = iframe;
+        viewport.append(iframe);
+        armRunawayTimer();
+      }
+    } catch (err) {
+      if (!disposed && seq === loadSeq) {
+        const raw = err instanceof Error ? err.message.trim() : "";
+        const msg = raw && raw.length <= 160 && !raw.includes("\n")
+          ? raw
+          : "This page could not be opened.";
+        showBanner(msg, { showSave: true });
+      }
+    } finally {
+      if (seq === loadSeq) {
+        loading = false;
+        if (!disposed) notifyControls();
+      }
+    }
+  }
+
+  function stopPage() {
+    if (disposed) return;
+    ++loadSeq;
+    stopped = true;
+    loading = false;
+    teardownFrame();
+    showBanner("Page stopped.");
+    notifyControls();
+  }
+
+  function toggleWidth() {
+    if (disposed) return;
+    phoneWidth = !phoneWidth;
+    viewport.classList.toggle("ipv-viewport--phone", phoneWidth);
+    notifyControls();
+  }
+
+  bannerSave.onclick = () => {
+    void saveChatFile(file).catch(() => {});
+  };
+
+  bannerReload.onclick = () => {
+    void loadPage();
+  };
+
+  const syncNarrowPanel = () => {
+    if (disposed) return;
+    const next = measureNarrowPanel();
+    if (next === narrowPanel) return;
+    narrowPanel = next;
+    if (narrowPanel && phoneWidth) {
+      phoneWidth = false;
+      viewport.classList.remove("ipv-viewport--phone");
+    }
+    notifyControls();
+  };
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => syncNarrowPanel());
+    resizeObserver.observe(root);
+  }
+  const onWindowResize = () => syncNarrowPanel();
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", onWindowResize);
+  }
+
+  void loadPage();
+
+  return {
+    element: root,
+    controls(): ViewerControl[] {
+      const list: ViewerControl[] = [];
+      if (!narrowPanel) {
+        list.push({
+          id: "width",
+          label: phoneWidth ? "Desktop width" : "Phone width",
+          icon: phoneWidth ? "desktopcomputer" : "iphone",
+          value: phoneWidth ? "phone" : "desktop",
+          run: toggleWidth,
+        });
+      }
+      list.push(
+        {
+          id: "reload",
+          label: "Reload",
+          icon: "arrow.clockwise",
+          disabled: loading,
+          run: () => {
+            void loadPage();
+          },
+        },
+        {
+          id: "stop",
+          label: "Stop",
+          icon: "stop.circle",
+          disabled: stopped,
+          run: stopPage,
+        },
+        {
+          id: "comment",
+          label: "Comment",
+          icon: "comment",
+          value: commentOverlay.isActive() ? "on" : "off",
+          run: () => {
+            commentOverlay.toggle();
+          },
+        },
+      );
+      return list;
+    },
+    onControlsChanged(cb: () => void) {
+      listeners.add(cb);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      ++loadSeq;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onWindowResize);
+      }
+      commentOverlay.dispose();
+      listeners.clear();
+      teardownFrame();
+      root.remove();
+    },
+  };
+}

@@ -19,7 +19,9 @@ const (
 	// maxHeaderLineBytes bounds each metadata line returned by the remote file helper.
 	maxHeaderLineBytes = 8 << 10
 	// streamChunkBytes is the chunk size used when streaming a remote file over SSH.
-	streamChunkBytes = 64 << 10
+	streamChunkBytes = 64 << 20 / 1024 // 64 KiB
+	// MaxReadRangeBytes is the per-call ceiling for ReadFileRange (1 MiB, matches herdr fs.read_range).
+	MaxReadRangeBytes int64 = 1 << 20
 )
 
 // FileTooLargeError wraps ErrFileTooLarge with the remote file's byte size and enforced limit.
@@ -51,6 +53,8 @@ var (
 	ErrFileInvalidCwd = errors.New("agent working directory is unavailable")
 	// ErrFileInvalidPath means the requested or resolved path is malformed.
 	ErrFileInvalidPath = errors.New("invalid file path")
+	// ErrFileChanged means the file version changed since a prior stat or range read.
+	ErrFileChanged = errors.New("file changed")
 )
 
 // ReadFileResult holds the canonical paths and bounded bytes read from the remote host.
@@ -201,6 +205,12 @@ func (c *Client) readFileTo(ctx context.Context, cwd, reqPath string, maxBytes i
 	if maxBytes <= 0 || maxBytes > maxRemoteStreamFileBytes {
 		maxBytes = maxRemoteStreamFileBytes
 	}
+
+	releaseSlot, err := c.acquireFileSlot(ctx)
+	if err != nil {
+		return ReadFileMeta{}, err
+	}
+	defer releaseSlot()
 
 	s, in, err := c.start(ctx, remoteReadFileCmd, true)
 	if err != nil {
@@ -431,7 +441,258 @@ func classifyReadFileStderr(stderr string, limit int64) error {
 			return ErrFileInvalidCwd
 		case "invalid_path", "bad_input":
 			return ErrFileInvalidPath
+		case "file_changed":
+			return ErrFileChanged
 		}
 	}
 	return nil
+}
+
+// StatFileResult holds canonical paths, size, mtime, and an opaque version token
+// for one remote regular file.
+type StatFileResult struct {
+	RealPath  string
+	RealCwd   string
+	Size      int64
+	ModTimeNs int64
+	Version   string
+}
+
+// ReadFileRangeResult holds one bounded byte range read from a remote regular file.
+type ReadFileRangeResult struct {
+	RealPath  string
+	RealCwd   string
+	Offset    int64
+	Size      int64
+	ModTimeNs int64
+	Version   string
+	EOF       bool
+	Data      []byte
+}
+
+// remoteReadRangeCmd reads a single bounded byte range (or stats when length == 0)
+// against pinned directory descriptors with O_NOFOLLOW. Parameters are passed only
+// via stdin (offset, length, expected_version, cwd, reqPath).
+const remoteReadRangeCmd = `python3 -I -S -c '
+import os, stat, sys
+
+def fail(reason):
+    sys.exit("HERDR_ERR:" + reason)
+
+inp = sys.stdin.buffer
+lines = [inp.readline() for _ in range(5)]
+if any(not ln.endswith(b"\n") for ln in lines):
+    fail("bad_input")
+offset = int(lines[0][:-1].decode("utf-8"))
+length = int(lines[1][:-1].decode("utf-8"))
+expected_ver = lines[2][:-1].decode("utf-8")
+cwd = lines[3][:-1].decode("utf-8")
+request = lines[4][:-1].decode("utf-8")
+if offset < 0 or length < 0:
+    fail("bad_input")
+if length > 1048576:
+    length = 1048576
+if cwd and not os.path.isdir(cwd):
+    fail("invalid_cwd")
+root = os.path.realpath(cwd) if cwd else ""
+if "\n" in root or "\r" in root:
+    fail("invalid_cwd")
+target = os.path.join(root, request)
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+try:
+    parent = os.open("/", flags | os.O_DIRECTORY)
+    parts = target.lstrip("/").split("/")
+    for component in parts[:-1]:
+        if component in ("", ".", ".."):
+            fail("invalid_path")
+        child = os.open(component, flags | os.O_DIRECTORY, dir_fd=parent)
+        os.close(parent)
+        parent = child
+    name = parts[-1]
+    mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+    if stat.S_ISLNK(mode):
+        fail("symlink")
+    if not stat.S_ISREG(mode):
+        fail("not_regular")
+    fd = os.open(name, flags, dir_fd=parent)
+    os.close(parent)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd)
+        fail("not_regular")
+    size = info.st_size
+    ver = f"{info.st_dev}:{info.st_ino}:{size}:{info.st_mtime_ns}"
+    if expected_ver and ver != expected_ver:
+        os.close(fd)
+        fail("file_changed")
+    data = b""
+    if length > 0 and offset < size:
+        os.lseek(fd, offset, os.SEEK_SET)
+        rem = min(length, size - offset)
+        chunks = []
+        while rem > 0:
+            c = os.read(fd, min(rem, 65536))
+            if not c:
+                break
+            chunks.append(c)
+            rem -= len(c)
+        data = b"".join(chunks)
+    os.close(fd)
+    eof = "1" if (offset + len(data) >= size) else "0"
+    out = sys.stdout.buffer
+    header = f"{root}\n{target}\n{size}\n{info.st_mtime_ns}\n{ver}\n{eof}\n{len(data)}\n"
+    out.write(header.encode("utf-8"))
+    if data:
+        out.write(data)
+    out.flush()
+except BrokenPipeError:
+    sys.exit(0)
+except FileNotFoundError:
+    fail("not_found")
+except PermissionError:
+    fail("permission_denied")
+except NotADirectoryError:
+    fail("symlink")
+except OSError:
+    fail("invalid_path")
+'`
+
+// StatFile returns canonical path, size, modification time, and opaque version
+// for one regular file on the connected SSH host without reading its content.
+func (c *Client) StatFile(ctx context.Context, cwd, reqPath string) (StatFileResult, error) {
+	r, err := c.ReadFileRange(ctx, cwd, reqPath, 0, 0, "")
+	if err != nil {
+		return StatFileResult{}, err
+	}
+	return StatFileResult{
+		RealPath:  r.RealPath,
+		RealCwd:   r.RealCwd,
+		Size:      r.Size,
+		ModTimeNs: r.ModTimeNs,
+		Version:   r.Version,
+	}, nil
+}
+
+// ReadFileRange reads one bounded byte range (up to 1 MiB) from a regular file
+// over the existing SSH connection. If version is non-empty and differs from
+// the opened file's current identity+size+mtime, ErrFileChanged is returned.
+func (c *Client) ReadFileRange(ctx context.Context, cwd, reqPath string, offset, length int64, version string) (ReadFileRangeResult, error) {
+	if ctx.Err() != nil {
+		return ReadFileRangeResult{}, Unsent(ctx, nil)
+	}
+	if reqPath == "" || strings.ContainsAny(reqPath, "\x00\r\n") {
+		return ReadFileRangeResult{}, ErrFileInvalidPath
+	}
+	if cwd != "" && (!strings.HasPrefix(cwd, "/") || strings.ContainsAny(cwd, "\x00\r\n")) {
+		return ReadFileRangeResult{}, ErrFileInvalidCwd
+	}
+	if !strings.HasPrefix(reqPath, "/") && cwd == "" {
+		return ReadFileRangeResult{}, ErrFileInvalidCwd
+	}
+	if offset < 0 || length < 0 || strings.ContainsAny(version, "\x00\r\n") {
+		return ReadFileRangeResult{}, ErrFileInvalidPath
+	}
+	if length > MaxReadRangeBytes {
+		length = MaxReadRangeBytes
+	}
+
+	releaseSlot, err := c.acquireFileSlot(ctx)
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	defer releaseSlot()
+
+	s, in, err := c.start(ctx, remoteReadRangeCmd, true)
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	defer s.Close()
+
+	payload := strconv.FormatInt(offset, 10) + "\n" +
+		strconv.FormatInt(length, 10) + "\n" +
+		version + "\n" +
+		cwd + "\n" +
+		reqPath + "\n"
+	_, writeErr := io.WriteString(in, payload)
+	closeErr := in.Close()
+	if writeErr != nil {
+		if ctx.Err() != nil {
+			return ReadFileRangeResult{}, ctx.Err()
+		}
+		return ReadFileRangeResult{}, fmt.Errorf("write remote range request: %w", writeErr)
+	}
+	if closeErr != nil && ctx.Err() != nil {
+		return ReadFileRangeResult{}, ctx.Err()
+	}
+
+	readHeader := func() (string, error) {
+		line, err := readBoundedLine(s.r, maxHeaderLineBytes)
+		if err != nil {
+			return "", finishReadFileErr(ctx, s, err, length)
+		}
+		return line, nil
+	}
+	realCwd, err := readHeader()
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	realPath, err := readHeader()
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	sizeStr, err := readHeader()
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	size, err := strconv.ParseInt(sizeStr, 10, 64)
+	if err != nil || size < 0 {
+		return ReadFileRangeResult{}, ErrFileInvalidPath
+	}
+	mtimeStr, err := readHeader()
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	mtimeNs, err := strconv.ParseInt(mtimeStr, 10, 64)
+	if err != nil {
+		return ReadFileRangeResult{}, ErrFileInvalidPath
+	}
+	ver, err := readHeader()
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	eofStr, err := readHeader()
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	dataLenStr, err := readHeader()
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	dataLen, err := strconv.ParseInt(dataLenStr, 10, 64)
+	if err != nil || dataLen < 0 || dataLen > MaxReadRangeBytes {
+		return ReadFileRangeResult{}, ErrFileInvalidPath
+	}
+
+	data := make([]byte, dataLen)
+	if dataLen > 0 {
+		if _, err := io.ReadFull(s.r, data); err != nil {
+			return ReadFileRangeResult{}, finishReadFileErr(ctx, s, err, length)
+		}
+	}
+	if err := s.sess.Wait(); err != nil {
+		if mapped := classifyReadFileStderr(s.stderr.String(), length); mapped != nil {
+			return ReadFileRangeResult{}, mapped
+		}
+		return ReadFileRangeResult{}, finishReadFileErr(ctx, s, err, length)
+	}
+	return ReadFileRangeResult{
+		RealPath:  realPath,
+		RealCwd:   realCwd,
+		Offset:    offset,
+		Size:      size,
+		ModTimeNs: mtimeNs,
+		Version:   ver,
+		EOF:       eofStr == "1" || offset+dataLen >= size,
+		Data:      data,
+	}, nil
 }

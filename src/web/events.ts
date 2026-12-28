@@ -64,6 +64,7 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  stateChanged: event("stateChanged"),
  machineStatusChanged: event("machineStatusChanged"),
  paneToolRequested: event("paneToolRequested"),
+ agentFilesChanged: event("agentFilesChanged"),
  agentActionRequested: event("agentActionRequested"),
  paneActionChosen: event("paneActionChosen"),
  gramChanged: event("gramChanged"),
@@ -116,6 +117,9 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  pushStillRegistered: event("pushStillRegistered"),
  // Voice settings (app/voice_settings.go) are the desktop's: never emitted here.
  voiceSettingsChanged: event("voiceSettingsChanged"),
+ // Live browser site list changes and proxy navigations (app/desk_site_proxy.go) are the desktop's: never emitted here.
+ siteListChanged: event("siteListChanged"),
+ siteTabNavigated: event("siteTabNavigated"),
 };
 
 /** Sends payload to every listener of name, in subscription order, as Broadcast does. A listener

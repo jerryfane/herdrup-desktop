@@ -60,6 +60,9 @@ func main() {
 	if err := protocol.Handle(chatMediaScheme, desk.mediaHandler()); err != nil {
 		log.Printf("chat media protocol: %v", err)
 	}
+	if err := protocol.Handle(interactivePageScheme, desk.pageHandler()); err != nil {
+		log.Printf("interactive page protocol: %v", err)
+	}
 	mygo.Bind(Symbols{})
 	dictation := &Dictation{voice: bindVoice(desk)}
 	mygo.Bind(dictation)
@@ -143,7 +146,7 @@ func main() {
 			BackgroundColor: design.ColorGround,
 			StateKey:        "main",
 			URL:             url,
-			Page:            mygo.PageOptions{PreloadScript: smokePreload() + refPreload()},
+			Page:            mygo.PageOptions{PreloadScript: smokePreload() + refPreload() + videoGuardPreload()},
 			// The menu bar of Linux and Windows windows stays out of the
 			// way of herdrup's layout until Alt or F10; its shortcuts work.
 			AutoHideMenuBar: true,
@@ -159,6 +162,7 @@ func main() {
 		}
 		smokeWindowOptions(&options)
 		win = mygo.NewWindow(options)
+		desk.setSiteWindow(win)
 		if len(features) > 0 {
 			if err := enableWebKitFeatures(win, features); err != nil {
 				log.Printf("WebKit features: keeping the engine's layout (%v)", err)
@@ -169,6 +173,37 @@ func main() {
 		}
 		// A web content process that dies is reported without a stack.
 		win.Page().OnRenderProcessGone(desk.crash.renderGone)
+		// Wire both OnWillNavigate and OnWillFrameNavigate (SPEC-step3-4 section 9.2:
+		// Linux WebKitGTK < 2.56 may route subframe navigations through OnWillNavigate).
+		appOrigin := appOriginFromPageURL(pageURL)
+		win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+			if !desk.pageMainNavAllowed(appOrigin, e.URL) && !desk.isAllowedSiteFrameURL(e.URL) {
+				e.PreventDefault()
+			}
+		})
+		win.Page().OnWillFrameNavigate(func(e *mygo.NavigateEvent) {
+			if !desk.pageFrameNavAllowed(e.URL) && !desk.isAllowedSiteFrameURL(e.URL) {
+				e.PreventDefault()
+			}
+		})
+		// Defense-in-depth content rules on WebKit engines only (SPEC-step3-4 section 9.5:
+		// Windows WebView2 cannot scope rules to subframes on the shared main window).
+		if shouldApplyPageContentRules(runtime.GOOS) {
+			go func() {
+				rules, err := mygo.CompileContentRules("herdrup-page-sandbox", interactivePageContentRulesJSON())
+				if err != nil {
+					// A WebKit without if-frame-url (before macOS 13) refuses the whole list:
+					// keep at least the file:// and ftp:// block; the page's own CSP blocks the rest.
+					log.Printf("interactive page content rules: %v", err)
+					rules, err = mygo.CompileContentRules("herdrup-page-files", localFileContentRulesJSON())
+				}
+				if err != nil {
+					log.Printf("local file content rules: %v", err)
+					return
+				}
+				win.Page().SetContentRules(rules)
+			}()
+		}
 		if !isMobile {
 			startPresence(desk, win)
 		}
@@ -183,7 +218,10 @@ func main() {
 		if !isMobile {
 			win.OnFocus(desk.nudgeAppUpdates)
 		}
-		win.OnClose(func(*mygo.CloseEvent) { dictation.stopAll() })
+		win.OnClose(func(*mygo.CloseEvent) {
+			dictation.stopAll()
+			desk.closeSitesAndPages()
+		})
 		if refEnabled() {
 			runRef(desk, win)
 			return

@@ -1,0 +1,427 @@
+// Pure history state machine for the Live Browser tab (no DOM, no timers).
+//
+// Single source of truth:
+// - Document loads come ONLY from the proxy's committing top-frame document report
+//   (onDocLoad(path, loadId)). Helper 'load' messages only mark the helper alive.
+// - App-initiated loads (open, typed, reload, back, forward) set `pending` for their
+//   target entry; the first proxy report replaces that entry's path (handling redirects
+//   and percent-encoding) and clears `pending`.
+// - Every entry loaded through the proxy becomes kind "doc" in startProxyLoad.
+// - SPA transitions (push, replace, hash, pop) come only from the helper, tagged with
+//   the document's loadId so stale messages from previous documents are ignored.
+// - Back uses helper history.back() ONLY when leaving an "spa" entry whose previous
+//   entry belongs to the exact same currently-loaded document (matching loadId) with
+//   the helper alive; otherwise Back loads through the proxy.
+// - The proxy cannot tell a load of the top frame from one of a frame inside the page. While the
+//   current page has a live helper, a reported load therefore only waits as a candidate, however
+//   long its body takes: the helper of the new page or the old page leaving confirms it, a frame
+//   inside the page reporting it as its own removes it. No timers.
+
+/** Entries kept for one tab; a page may call pushState without end, the oldest go first. */
+export const MAX_HISTORY_ENTRIES = 200;
+/** Helper messages come from the page and may lie. Only the proxy advances the load numbers; a helper
+ *  message may be this far ahead of it (it can overtake the proxy's own report), not more. */
+const MAX_HELPER_LEAD = 16;
+const MAX_EARLY_SPA_EVENTS = 50;
+
+export type HistoryEntryKind = "doc" | "spa";
+
+export interface HistoryEntry {
+  path: string;
+  kind: HistoryEntryKind;
+  loadId: number | null;
+}
+
+export interface PendingLoad {
+  index: number;
+  requestedPath: string;
+}
+
+export type SpaEventKind = "push" | "replace" | "hash" | "pop";
+
+export type NavigationAction =
+  | { action: "none" }
+  | { action: "proxy"; path: string }
+  | { action: "helper_back"; path: string; loadId: number };
+
+export function normalizeSitePath(raw: string): string {
+  return raw.startsWith("/") && !raw.startsWith("//") ? raw : "/";
+}
+
+export function stripHash(path: string): string {
+  const i = path.indexOf("#");
+  return i >= 0 ? path.slice(0, i) || "/" : path;
+}
+
+export class SiteHistory {
+  entries: HistoryEntry[] = [];
+  index = -1;
+  pending: PendingLoad | null = null;
+  activeLoadId: number | null = null;
+  helperLoadId: number | null = null;
+
+  /** Reported loads that nothing has confirmed yet, by load number. */
+  private candidates = new Map<number, string>();
+  /** The full path the live helper reported at its start; only it knows the part after '#'. */
+  private helperPath = "";
+  private maxSeenLoadId = 0;
+  private minValidLoadId = 1;
+  private ignoredLoads = new Set<number>();
+  private confirmedTopLoads = new Set<number>();
+  private earlySpaEvents = new Map<number, Array<{ kind: SpaEventKind; path: string }>>();
+  private truncatedByLoad = new Map<number, HistoryEntry[]>();
+
+  currentPath(): string {
+    if (this.index >= 0 && this.index < this.entries.length) {
+      return this.entries[this.index]!.path;
+    }
+    return "/";
+  }
+
+  canGoBack(): boolean {
+    return this.index > 0;
+  }
+
+  isHelperAlive(): boolean {
+    return (
+      this.activeLoadId !== null &&
+      this.helperLoadId !== null &&
+      this.helperLoadId === this.activeLoadId
+    );
+  }
+
+  /** Whether a load number sent by the page can be a real, still current load. */
+  private plausibleHelperLoad(loadId: number): boolean {
+    return (
+      Number.isInteger(loadId) &&
+      loadId > 0 &&
+      loadId <= Math.max(this.maxSeenLoadId, this.minValidLoadId) + MAX_HELPER_LEAD
+    );
+  }
+
+  /** Drops what lies ahead of the current entry and adds one, within MAX_HISTORY_ENTRIES. */
+  private pushEntry(entry: HistoryEntry): void {
+    this.entries = this.entries.slice(Math.max(0, this.index + 2 - MAX_HISTORY_ENTRIES), this.index + 1);
+    this.entries.push(entry);
+    this.index = this.entries.length - 1;
+  }
+
+  private startProxyLoad(targetIndex: number, path: string): NavigationAction {
+    const clean = normalizeSitePath(path);
+    this.entries[targetIndex] = { path: clean, kind: "doc", loadId: null };
+    this.index = targetIndex;
+    this.pending = { index: targetIndex, requestedPath: clean };
+    this.activeLoadId = null;
+    this.helperLoadId = null;
+    this.minValidLoadId = this.maxSeenLoadId + 1;
+    this.truncatedByLoad.clear();
+    this.candidates.clear();
+    return { action: "proxy", path: clean };
+  }
+
+  open(initialPath = "/"): NavigationAction {
+    const clean = normalizeSitePath(initialPath);
+    this.entries = [{ path: clean, kind: "doc", loadId: null }];
+    this.maxSeenLoadId = 0;
+    this.minValidLoadId = 1;
+    this.ignoredLoads.clear();
+    this.confirmedTopLoads.clear();
+    this.earlySpaEvents.clear();
+    return this.startProxyLoad(0, clean);
+  }
+
+  /** Resets proxy load tracking when reattaching to a new TabProxy while keeping visited history. */
+  resetForNewProxy(): NavigationAction {
+    if (this.index < 0 || this.entries.length === 0) {
+      return this.open("/");
+    }
+    for (let i = 0; i < this.entries.length; i++) {
+      this.entries[i] = { path: this.entries[i]!.path, kind: "doc", loadId: null };
+    }
+    this.maxSeenLoadId = 0;
+    this.minValidLoadId = 1;
+    this.ignoredLoads.clear();
+    this.confirmedTopLoads.clear();
+    this.earlySpaEvents.clear();
+    return this.startProxyLoad(this.index, this.entries[this.index]!.path);
+  }
+
+  navigateTyped(rawPath: string): NavigationAction {
+    const clean = normalizeSitePath(rawPath);
+    if (this.index >= 0 && this.entries[this.index]!.path === clean) {
+      return this.startProxyLoad(this.index, clean);
+    }
+    this.pushEntry({ path: clean, kind: "doc", loadId: null });
+    return this.startProxyLoad(this.index, clean);
+  }
+
+  reload(): NavigationAction {
+    if (this.index < 0 || this.index >= this.entries.length) {
+      return { action: "none" };
+    }
+    return this.startProxyLoad(this.index, this.entries[this.index]!.path);
+  }
+
+  back(): NavigationAction {
+    if (this.index <= 0) {
+      return { action: "none" };
+    }
+    const leaving = this.entries[this.index]!;
+    const targetIndex = this.index - 1;
+    const target = this.entries[targetIndex]!;
+    if (
+      leaving.kind === "spa" &&
+      leaving.loadId !== null &&
+      target.loadId === leaving.loadId &&
+      this.pending === null &&
+      this.activeLoadId === leaving.loadId &&
+      this.helperLoadId === leaving.loadId
+    ) {
+      this.index = targetIndex;
+      return { action: "helper_back", path: target.path, loadId: leaving.loadId };
+    }
+    return this.startProxyLoad(targetIndex, target.path);
+  }
+
+  /** Advances the minimum accepted loadId (e.g. from RenewStartURL's gen param) to drop stale in-flight reports. */
+  setMinValidLoadId(minLoadId: number): void {
+    if (Number.isInteger(minLoadId) && minLoadId > this.minValidLoadId) {
+      this.minValidLoadId = minLoadId;
+    }
+  }
+
+  /** Records a committing top-frame document load reported by the proxy. */
+  onDocLoad(rawPath: string, loadId: number): boolean {
+    if (!Number.isInteger(loadId) || loadId <= 0) return false;
+    if (this.ignoredLoads.has(loadId)) return false;
+    if (loadId < this.minValidLoadId) return false;
+    if (this.activeLoadId !== null && loadId < this.activeLoadId) return false;
+
+    if (loadId > this.maxSeenLoadId) {
+      this.maxSeenLoadId = loadId;
+    }
+    const clean = normalizeSitePath(rawPath);
+    if (this.pending === null && this.isHelperAlive() && loadId !== this.activeLoadId) {
+      this.candidates.set(loadId, clean);
+      return false;
+    }
+    this.commitDocLoad(clean, loadId);
+    return true;
+  }
+
+  private commitDocLoad(clean: string, loadId: number): void {
+    for (const key of this.candidates.keys()) {
+      if (key <= loadId) this.candidates.delete(key);
+    }
+    for (const key of this.earlySpaEvents.keys()) {
+      if (key < loadId) this.earlySpaEvents.delete(key);
+    }
+
+    if (this.pending !== null) {
+      const { index: targetIdx, requestedPath } = this.pending;
+      this.pending = null;
+      const finalPath =
+        requestedPath.includes("#") && stripHash(requestedPath) === clean
+          ? requestedPath
+          : clean;
+      if (targetIdx >= 0 && targetIdx < this.entries.length) {
+        this.entries[targetIdx] = { path: finalPath, kind: "doc", loadId };
+        this.index = targetIdx;
+      } else {
+        this.entries = [{ path: finalPath, kind: "doc", loadId }];
+        this.index = 0;
+      }
+    } else if (this.index >= 0 && this.entries[this.index]!.path === clean) {
+      this.entries[this.index] = { path: clean, kind: "doc", loadId };
+    } else {
+      const truncated = this.entries.slice(this.index + 1);
+      if (truncated.length > 0) {
+        this.truncatedByLoad.set(loadId, truncated);
+      }
+      this.pushEntry({ path: clean, kind: "doc", loadId });
+    }
+
+    this.activeLoadId = loadId;
+    this.addHelperHash();
+
+    const queued = this.earlySpaEvents.get(loadId);
+    if (queued) {
+      this.earlySpaEvents.delete(loadId);
+      for (const ev of queued) {
+        this.applySpaEvent(ev.kind, ev.path, loadId);
+      }
+    }
+  }
+
+  /** Marks the top-frame helper as alive for loadId, which confirms that load. `rawPath` is the
+   *  page's full path when it started. Returns whether the history changed. */
+  onHelperAlive(loadId: number, rawPath = ""): boolean {
+    if (!this.plausibleHelperLoad(loadId)) return false;
+    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return false;
+    if (this.activeLoadId !== null && loadId < this.activeLoadId) return false;
+    this.confirmedTopLoads.add(loadId);
+    if (this.helperLoadId === null || loadId >= this.helperLoadId) {
+      if (loadId !== this.helperLoadId || rawPath) this.helperPath = rawPath;
+      this.helperLoadId = loadId;
+    }
+    const waiting = this.candidates.get(loadId);
+    if (waiting !== undefined) {
+      this.commitDocLoad(waiting, loadId);
+      return true;
+    }
+    return this.addHelperHash();
+  }
+
+  /** Gives the entry of the current page the part after '#', which never reaches the proxy. */
+  private addHelperHash(): boolean {
+    const entry = this.entries[this.index];
+    if (!entry || !this.isHelperAlive() || entry.loadId !== this.activeLoadId) return false;
+    // Only once: a later step to the page without '#' is a place of its own.
+    const full = this.helperPath;
+    this.helperPath = "";
+    if (!full.includes("#") || entry.path !== stripHash(full)) return false;
+    entry.path = full;
+    return true;
+  }
+
+  /** The page of `loadId` is being replaced: the newest waiting load is what replaces it. If its
+   *  report is still on the way, it is recorded when it arrives. Returns whether the history changed. */
+  onLeaving(loadId: number): boolean {
+    if (this.helperLoadId !== loadId) return false;
+    this.helperLoadId = null;
+    if (this.activeLoadId !== loadId || this.candidates.size === 0) return false;
+    const newest = Math.max(...this.candidates.keys());
+    this.commitDocLoad(this.candidates.get(newest)!, newest);
+    return true;
+  }
+
+  /** A frame inside the page finished loading `rawPath`, which may have no helper of its own. */
+  onNestedPath(rawPath: string): boolean {
+    const clean = stripHash(normalizeSitePath(rawPath));
+    for (const [loadId, path] of this.candidates) {
+      if (path === clean) return this.onNestedLoad(loadId);
+    }
+    return false;
+  }
+
+  /** Records an in-document SPA transition reported by the top-frame helper. */
+  onSpaEvent(kind: SpaEventKind, rawPath: string, loadId: number): boolean {
+    if (!this.plausibleHelperLoad(loadId)) return false;
+    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return false;
+    this.confirmedTopLoads.add(loadId);
+
+    const clean = normalizeSitePath(rawPath);
+    if (this.activeLoadId === null || loadId > this.activeLoadId) {
+      // Helper SPA event arrived before the proxy's onDocLoad for the same loadId:
+      // buffer it so the final state is independent of event order.
+      if (this.helperLoadId === null || loadId >= this.helperLoadId) {
+        this.helperLoadId = loadId;
+      }
+      const list = this.earlySpaEvents.get(loadId) ?? [];
+      if (list.length < MAX_EARLY_SPA_EVENTS) list.push({ kind, path: clean });
+      this.earlySpaEvents.set(loadId, list);
+      return false;
+    }
+
+    if (loadId !== this.activeLoadId) {
+      // Stale SPA message from a previous document.
+      return false;
+    }
+
+    this.helperLoadId = loadId;
+    return this.applySpaEvent(kind, clean, loadId);
+  }
+
+  /** Ignores or removes a loadId reported as belonging to a nested iframe. */
+  onNestedLoad(loadId: number): boolean {
+    if (!this.plausibleHelperLoad(loadId)) return false;
+    if (this.confirmedTopLoads.has(loadId)) return false;
+    this.ignoredLoads.add(loadId);
+    this.earlySpaEvents.delete(loadId);
+    this.candidates.delete(loadId);
+
+    let removed = false;
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      if (this.entries[i]!.loadId === loadId) {
+        const restored = this.truncatedByLoad.get(loadId);
+        this.truncatedByLoad.delete(loadId);
+        if (restored && restored.length > 0) {
+          this.entries.splice(i, 1, ...restored);
+        } else {
+          this.entries.splice(i, 1);
+        }
+        if (this.index >= i) {
+          this.index = this.entries.length > 0 ? Math.max(0, this.index - 1) : -1;
+        }
+        removed = true;
+      }
+    }
+    if (removed) {
+      if (this.pending && this.pending.index >= this.entries.length) {
+        this.pending = null;
+      }
+      this.activeLoadId = this.index >= 0 ? this.entries[this.index]!.loadId : null;
+    }
+    return removed;
+  }
+
+  private applySpaEvent(kind: SpaEventKind, clean: string, loadId: number): boolean {
+    if (kind === "replace") {
+      if (this.index >= 0 && this.index < this.entries.length) {
+        this.entries[this.index] = {
+          path: clean,
+          kind: this.entries[this.index]!.kind,
+          loadId,
+        };
+      } else {
+        this.entries = [{ path: clean, kind: "doc", loadId }];
+        this.index = 0;
+      }
+      return true;
+    }
+
+    if (kind === "push" || kind === "hash") {
+      if (this.index >= 0 && this.entries[this.index]!.path === clean) {
+        return false;
+      }
+      this.pushEntry({ path: clean, kind: "spa", loadId });
+      return true;
+    }
+
+    // kind === "pop"
+    if (this.index >= 0 && this.entries[this.index]!.path === clean) {
+      return false;
+    }
+    if (
+      this.index > 0 &&
+      this.entries[this.index - 1]!.loadId === loadId &&
+      this.entries[this.index - 1]!.path === clean
+    ) {
+      this.index -= 1;
+      return true;
+    }
+    if (
+      this.index + 1 < this.entries.length &&
+      this.entries[this.index + 1]!.loadId === loadId &&
+      this.entries[this.index + 1]!.path === clean
+    ) {
+      this.index += 1;
+      return true;
+    }
+    // Search within the same document's entries before pushing.
+    for (let i = this.index - 1; i >= 0 && this.entries[i]!.loadId === loadId; i--) {
+      if (this.entries[i]!.path === clean) {
+        this.index = i;
+        return true;
+      }
+    }
+    for (let i = this.index + 1; i < this.entries.length && this.entries[i]!.loadId === loadId; i++) {
+      if (this.entries[i]!.path === clean) {
+        this.index = i;
+        return true;
+      }
+    }
+    this.pushEntry({ path: clean, kind: "spa", loadId });
+    return true;
+  }
+}

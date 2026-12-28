@@ -172,6 +172,15 @@ type PaneToolRequested struct {
 	RequestedAtMs int64  `json:"requestedAtMs"`
 }
 
+// AgentFilesChanged is broadcast when an agent's named/sent file list changes
+// (herdr agent.files_changed, gated by capabilities.agent_files).
+type AgentFilesChanged struct {
+	MachineID string `json:"machineID"`
+	Session   string `json:"session"`
+	PaneID    string `json:"paneID"`
+	Revision  uint64 `json:"revision"`
+}
+
 var (
 	// BoardChanged is sent after every agent.list.
 	BoardChanged = mygo.NewEvent[BoardUpdate]("board:changed")
@@ -182,6 +191,8 @@ var (
 	MachineStatusChanged = mygo.NewEvent[[]SavedMachineStatus]("machine-status:changed")
 	// PaneToolRequestedEvent is sent when an agent asks to open a Chat tool.
 	PaneToolRequestedEvent = mygo.NewEvent[PaneToolRequested]("pane:tool-requested")
+	// AgentFilesChangedEvent is sent when an agent's file list changed.
+	AgentFilesChangedEvent = mygo.NewEvent[AgentFilesChanged]("agent:files-changed")
 )
 
 // storeLock serialises reads and writes of the desk's files (machines.json,
@@ -399,6 +410,8 @@ type Desk struct {
 	cacheDir string
 	// media serves cached audio/video preview files over the herdrup-media:// scheme.
 	media mediaRegistry
+	// pages serves sandboxed interactive agent HTML pages over herdrup-page://<tok>/.
+	pages pageRegistry
 	// previewCancels tracks in-flight preview downloads so the UI can cancel them.
 	previewCancels previewCancelRegistry
 	// The system's file dialogs, opener and clipboard (mygo), replaced in
@@ -1542,6 +1555,7 @@ func (d *Desk) Disconnect() {
 	if !d.accountSync.background.WaitBound(time.Until(deadline)) {
 		log.Printf("disconnect: account sync background work still runs after %s", disconnectWait)
 	}
+	d.closeSitesAndPages()
 	x.remove()
 }
 
@@ -1562,6 +1576,7 @@ func (d *Desk) endLocked() detached {
 	d.presence.show(nil, "", "")
 	d.state = ConnState{Phase: "idle"}
 	StateChanged.Broadcast(d.state)
+	d.clearPageRegistry()
 	x.composer = d.gramSwap(nil, "")
 	x.hub = d.detachGuestGram()
 	x.cache = d.gramDetachCache()
@@ -1640,10 +1655,12 @@ func (d *Desk) replaceLinkLocked(l *link, cancel context.CancelFunc) *link {
 	d.link = l
 	d.board, d.peers = nil, nil
 	d.presence.show(nil, "", "")
+	d.clearPageRegistry()
 	return prev
 }
 
 func (d *Desk) retireDetached(prev *link, x detached) {
+	d.closeSitesAndPages()
 	d.retireLinks(append(x.stop(), prev)...)
 	x.remove()
 }
@@ -1798,6 +1815,20 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 						Path:          u.ToolRequested.Path,
 						TerminalID:    u.ToolRequested.TerminalID,
 						RequestedAtMs: u.ToolRequested.RequestedAtMs,
+					})
+				}
+				return
+			}
+			if u.AgentFilesChanged != nil {
+				d.mu.Lock()
+				current := wctx.Err() == nil && d.link == l
+				d.mu.Unlock()
+				if current {
+					AgentFilesChangedEvent.Broadcast(AgentFilesChanged{
+						MachineID: l.id,
+						Session:   name,
+						PaneID:    u.AgentFilesChanged.PaneID,
+						Revision:  u.AgentFilesChanged.Revision,
 					})
 				}
 				return

@@ -546,7 +546,9 @@ func (d *Desk) RunAgentAction(ctx context.Context, paneID string, origin *AgentA
 	defer cancel()
 	switch command.Kind {
 	case "stop":
-		return "", client.PaneClose(ctx, paneID)
+		err := client.PaneClose(ctx, paneID)
+		d.closeSitesAndPagesForPane("", paneID)
+		return "", err
 	case "archive":
 		_, err := client.AgentArchive(ctx, herdrapi.AgentArchiveParams{Target: paneID, Reason: new(appArchiveReason), By: new(appArchiveActor)})
 		return "", err

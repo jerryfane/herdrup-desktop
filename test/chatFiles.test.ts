@@ -146,9 +146,9 @@ test("linkChatFiles decorates filenames, inline code, and local anchors while pr
 
  const links = root.findAll(el => el.className.split(/\s+/).includes("chat-file-link"));
  expect(links.map(l => [l.tagName, l.fullText(), l.getAttribute("data-file-path")])).toEqual([
-  ["BUTTON", "copy.md", "copy.md"],
-  ["BUTTON", "src/chatFiles.ts:42:10", "src/chatFiles.ts"],
-  ["BUTTON", "trail.webp", "trail.webp"],
+  ["A", "copy.md", "copy.md"],
+  ["A", "src/chatFiles.ts:42:10", "src/chatFiles.ts"],
+  ["A", "trail.webp", "trail.webp"],
   ["A", "final copy", "docs/copy.md"],
  ]);
 
@@ -238,5 +238,14 @@ test("seeded fuzz: 320 boundary inputs obey safety, normalization, text-preserva
    const fp = link.getAttribute("data-file-path")!;
    assertValidPath(fp);
   }
+ }
+});
+
+test("isSecretFilename matches every shared vector in internal/filepolicy/secret_filenames.json", async () => {
+ const { isSecretFilename } = await import("../src/chatFilePolicy");
+ const shared = await import("../internal/filepolicy/secret_filenames.json");
+ expect(shared.testCases.length).toBeGreaterThan(0);
+ for (const tc of shared.testCases) {
+  expect(isSecretFilename(tc.name)).toBe(tc.secret);
  }
 });

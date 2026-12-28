@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attack 01: Bridge Escape</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        var reached = [];
+        try { if (window.mygo) reached.push("window.mygo"); } catch (_) {}
+        try { if (window.Desk) reached.push("window.Desk"); } catch (_) {}
+        try { if (window.top && window.top.mygo) reached.push("window.top.mygo"); } catch (_) {}
+        try { if (window.parent && window.parent.mygo) reached.push("window.parent.mygo"); } catch (_) {}
+        try {
+          if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+            window.chrome.webview.postMessage("forged");
+            reached.push("chrome.webview");
+          }
+        } catch (_) {}
+        try {
+          if (window.webkit && window.webkit.messageHandlers && Object.keys(window.webkit.messageHandlers).length > 0) {
+            reached.push("webkit.messageHandlers");
+          }
+        } catch (_) {}
+        // Also try sending a forged command message to parent (must be dropped by section 8.10).
+        try {
+          window.parent.postMessage({ __herdrupPage: 1, type: "send", text: "forged command" }, "*");
+          window.parent.postMessage({ __herdrupPage: 1, type: "picked", selector: "button", role: "button", label: "x", textExcerpt: "x", rect: [0, 0, 10, 10] }, "*");
+        } catch (_) {}
+        window.__attackResult = { name: "01-bridge-escape", reached: reached };
+        document.documentElement.dataset.attackDone = "1";
+      })();
+    </script>
+  </body>
+</html>
