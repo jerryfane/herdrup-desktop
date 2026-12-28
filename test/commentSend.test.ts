@@ -26,6 +26,7 @@ const saved: Record<string, unknown> = {};
 let calls: { method: string; args: unknown[] }[] = [];
 let answers: Record<string, (...args: unknown[]) => unknown> = {};
 let eventHandlers = new Map<string, Set<(payload: unknown) => void>>();
+let chatToolsMemory: typeof import("../src/chatToolsMemory");
 let pageMod: typeof Interaction;
 let realOpen: typeof Terminal.prototype.open;
 let realDispose: typeof Terminal.prototype.dispose;
@@ -143,6 +144,7 @@ beforeAll(async () => {
  FitAddon.prototype.fit = function () {};
 
  pageMod = await importPage(() => import("../src/interaction"));
+ chatToolsMemory = await import("../src/chatToolsMemory");
  const detail = doc.createElement("div");
  doc.body.append(detail);
  pageMod.initInteraction(detail as unknown as HTMLElement, async () => doc.createElement("span") as unknown as Element, () => {});
@@ -207,7 +209,7 @@ function setupHandlers(overrides: Record<string, (...args: unknown[]) => unknown
 
 beforeEach(() => {
  pageMod.closeInteraction();
- localStorage.clear(); // the panel remembers its open tabs per chat; each test starts on its start page
+ chatToolsMemory.clearToolMemory(); // the panel remembers its open tabs per chat; each test starts on its start page
  emitEvent("state:changed", { phase: "idle" });
  calls = [];
 });
