@@ -133,7 +133,10 @@ type conn struct {
 	lastInbound *atomic.Int64
 	// remoteBridge is true when this host's herdr has no `api-bridge`
 	// subcommand and requests must ride `remote-api-bridge` instead.
-	remoteBridge atomic.Bool
+	// bridgeSettled is true once oneShot or a ping has determined whether
+	// `api-bridge` is present on this connection.
+	remoteBridge  atomic.Bool
+	bridgeSettled atomic.Bool
 	// hostKey is the key the server proved it holds in the first
 	// handshake, after it matched the pin kept under hostAddr (the exact
 	// "host:port" dialled), or was pinned there. A rekey never changes it.
@@ -534,8 +537,12 @@ func (c *Client) oneShot(ctx context.Context, line []byte) ([]byte, error) {
 		reply2, err2 := c.oneShotViaRemote(ctx, line)
 		if err2 == nil || !errors.Is(err2, ErrHerdrIncompatible) {
 			c.remoteBridge.Store(true)
+			c.bridgeSettled.Store(true)
 		}
 		return reply2, err2
+	}
+	if err == nil {
+		c.bridgeSettled.Store(true)
 	}
 	return reply, err
 }
@@ -569,7 +576,6 @@ type Stream struct {
 	once             sync.Once
 	missingAPIBridge bool
 	gotLine          bool
-	fallback         func() (*Stream, error)
 }
 
 // OpenStream starts a streaming request. The stream closes when ctx ends.
@@ -581,31 +587,33 @@ func (c *Client) OpenStream(ctx context.Context, method string, params any) (*St
 	return c.openStream(ctx, line)
 }
 
+func (c *Client) settleBridge(ctx context.Context) error {
+	ping, err := EncodeRequest(c.nextID("ping"), "ping", nil)
+	if err != nil {
+		return err
+	}
+	reply, err := c.oneShot(ctx, ping)
+	if err != nil {
+		return err
+	}
+	c.learnCapability(reply)
+	return nil
+}
+
 // openStream sends line on a new exec channel (the per-request path). Every
 // failure before the exec request is made fails unsent (Unsent), with why:
 // a line too large for one exec argument (ErrRequestTooLarge), an invalid
 // session, or a channel that would not open (newSession, start).
 func (c *Client) openStream(ctx context.Context, line []byte) (*Stream, error) {
+	if !c.bridgeSettled.Load() {
+		if err := c.settleBridge(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if c.remoteBridge.Load() {
 		return c.openStreamViaRemote(ctx, line)
 	}
-	s, err := c.openStreamAPIBridge(ctx, line)
-	if err != nil {
-		return nil, err
-	}
-	// If OpenStream is called before any oneShot discovered that api-bridge
-	// is missing, Next() falls back transparently on the first line.
-	s.fallback = func() (*Stream, error) {
-		if ctx.Err() != nil {
-			return nil, Unsent(ctx, nil)
-		}
-		next, err := c.openStreamViaRemote(ctx, line)
-		if err == nil {
-			c.remoteBridge.Store(true)
-		}
-		return next, err
-	}
-	return s, nil
+	return c.openStreamAPIBridge(ctx, line)
 }
 
 func (c *Client) openStreamAPIBridge(ctx context.Context, line []byte) (*Stream, error) {
@@ -749,20 +757,6 @@ func (s *Stream) Next() ([]byte, error) {
 	stderr := s.stderr.String()
 	if !s.gotLine && isMissingAPIBridge(stderr, waitErr) {
 		s.missingAPIBridge = true
-		if fb := s.fallback; fb != nil {
-			s.fallback = nil
-			next, ferr := fb()
-			if ferr == nil {
-				s.stop()
-				_ = s.sess.Close()
-				s.sess = next.sess
-				s.r = next.r
-				s.stderr = next.stderr
-				s.stop = next.stop
-				s.missingAPIBridge = false
-				return s.Next()
-			}
-		}
 	}
 	if waitErr == nil && stderr == "" {
 		return nil, io.EOF

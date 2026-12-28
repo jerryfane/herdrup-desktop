@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
@@ -204,5 +205,49 @@ func TestTwoUsersSameHostDoNotShareRemoteBridge(t *testing.T) {
 		if strings.Contains(cmd, "remote-api-bridge") {
 			t.Fatalf("c2 unexpectedly used remote-api-bridge: %q", cmd)
 		}
+	}
+}
+
+func TestOpenStreamCloseDuringOrdinaryFallback(t *testing.T) {
+	m := startMachine(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Events = func(ctx context.Context, _ func([]byte) error) {
+			<-ctx.Done()
+		}
+	})
+	for i := range 20 {
+		c := m.dial(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		st, err := c.OpenStream(ctx, "events.subscribe", nil)
+		if err != nil {
+			cancel()
+			_ = c.Close()
+			t.Fatalf("OpenStream: %v", err)
+		}
+		if i == 0 {
+			// Deterministic case: Close runs before Next sees the missing api-bridge.
+			_ = st.Close()
+		}
+		done := make(chan error, 1)
+		go func() {
+			for {
+				if _, err := st.Next(); err != nil {
+					done <- err
+					return
+				}
+			}
+		}()
+		if i > 0 {
+			_ = st.Close()
+		}
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			cancel()
+			_ = c.Close()
+			t.Fatalf("iter %d: Stream.Next remained blocked 500ms after Close", i)
+		}
+		cancel()
+		_ = c.Close()
 	}
 }

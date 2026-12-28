@@ -186,6 +186,7 @@ func (c *Client) learnCapability(reply []byte) {
 		// Host now advertises api-bridge --multi (e.g. after updating from
 		// ordinary herdr to our fork): return to the fork's bridge path.
 		c.remoteBridge.Store(false)
+		c.bridgeSettled.Store(true)
 	}
 	p := &c.pool
 	p.mu.Lock()
