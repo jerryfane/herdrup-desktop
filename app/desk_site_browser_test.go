@@ -222,20 +222,12 @@ func TestDeskSiteBrowserLifecycleAndAuthorization(t *testing.T) {
 		t.Fatalf("SiteBrowserReload: %v", err)
 	}
 
-	cropB64, err := d.SiteBrowserCaptureCrop(h.TabID, 10, 10, 40, 30)
+	snapshot, err := d.SiteBrowserCapture(h.TabID)
 	if err != nil {
-		t.Fatalf("SiteBrowserCaptureCrop: %v", err)
+		t.Fatalf("SiteBrowserCapture: %v", err)
 	}
-	raw, err := base64.StdEncoding.DecodeString(cropB64)
-	if err != nil {
-		t.Fatalf("decode crop PNG: %v", err)
-	}
-	img, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("png.Decode crop: %v", err)
-	}
-	if img.Bounds().Dx() != 40 || img.Bounds().Dy() != 30 {
-		t.Fatalf("unexpected crop dimensions: %v", img.Bounds())
+	if snapshot != base64.StdEncoding.EncodeToString(drv.pngBytes) {
+		t.Fatal("snapshot differs from the original page image")
 	}
 
 	mu.Lock()

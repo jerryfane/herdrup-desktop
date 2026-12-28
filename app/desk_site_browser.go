@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
-	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
 )
 
 // SiteBrowserState notifies the UI when an embedded native browser tab's real
@@ -319,22 +318,4 @@ func (d *Desk) SiteBrowserCapture(tabID string) (string, error) {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(pngBytes), nil
-}
-
-// SiteBrowserCaptureCrop captures and crops an embedded native browser tab at
-// physical-pixel coordinates relative to the child WebView's top-left corner.
-func (d *Desk) SiteBrowserCaptureCrop(tabID string, x, y, w, h int) (string, error) {
-	tab, err := d.siteState().nativeBrowsers.lookup(tabID)
-	if err != nil {
-		return "", err
-	}
-	pngBytes, err := tab.CapturePNG()
-	if err != nil {
-		return "", err
-	}
-	cropped, err := siteproxy.CropPNG(pngBytes, x, y, w, h)
-	if err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(cropped), nil
 }

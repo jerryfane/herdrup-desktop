@@ -1637,10 +1637,6 @@ export function createGuestDesk(env: DeskEnv) {
    return "";
   },
 
-  async siteBrowserCaptureCrop(_tabID: string, _x: number, _y: number, _w: number, _h: number): Promise<string> {
-   return "";
-  },
-
   async siteOpenPublicTab(_token: string, _origin: string, _appOrigin: string): Promise<TabHandle> {
    throw new Error("Public websites open in your normal browser on the web.");
   },

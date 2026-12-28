@@ -204,12 +204,6 @@ function createDefaultBackend(): SiteBrowserBackend {
       if (!isNative) return null;
       return decodeBase64Png(await Desk.siteBrowserCapture(tabId));
     },
-    async captureNativeTabCrop(tabId: string, rect) {
-      if (!isNative) return null;
-      return decodeBase64Png(
-        await Desk.siteBrowserCaptureCrop(tabId, rect.x, rect.y, rect.width, rect.height),
-      );
-    },
     onNativeTabState(tabId: string, cb: (state: NativeBrowserState) => void) {
       if (!isNative) return () => {};
       return events.siteBrowserState.on((ev) => {
@@ -377,7 +371,7 @@ export function openSiteTab(
     if (typeof document === "undefined" || typeof document.querySelector !== "function") return false;
     return Boolean(
       document.querySelector(
-        'dialog[open], [role="dialog"]:not([hidden]), .modal:not([hidden]), .sheet-backdrop:not([hidden]), .lb-comment-preview-backdrop:not([hidden])',
+        'dialog[open], .lb-comment-preview-backdrop:not([hidden])',
       ),
     );
   };
@@ -498,26 +492,8 @@ export function openSiteTab(
     container: viewportFrame,
     getIframe: () => iframe,
     getExpectedOrigin: () => activeHandle?.origin ?? "",
-    captureCrop:
-      backend.captureCrop || backend.captureNativeTabCrop
-        ? async (r) => {
-            if (nativeTab && backend.captureNativeTabCrop) {
-              const dpr = typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-              const vr = typeof viewportFrame.getBoundingClientRect === "function"
-                ? viewportFrame.getBoundingClientRect()
-                : { left: 0, top: 0 };
-              const rx = Math.max(0, Math.round(r.x - vr.left * dpr));
-              const ry = Math.max(0, Math.round(r.y - vr.top * dpr));
-              return await backend.captureNativeTabCrop(nativeTab.tabId, {
-                x: rx,
-                y: ry,
-                width: r.width,
-                height: r.height,
-              });
-            }
-            return backend.captureCrop ? await backend.captureCrop(r) : null;
-          }
-        : undefined,
+    getPageSnapshot: () => nativeSnapshotImg,
+    captureCrop: (rect) => nativeTab || !backend.captureCrop ? Promise.resolve(null) : backend.captureCrop(rect),
     onSend: async (msg, attachments) => {
       if (opts.onSendComment) {
         await opts.onSendComment(msg, attachments);
@@ -619,6 +595,8 @@ export function openSiteTab(
   const closeActiveNativeTab = async () => {
     clearNativeSnapshot();
     nativeCommentActive = false;
+    ancestorObserver?.disconnect();
+    ancestorObserver = null;
     unsubNativeState?.();
     unsubNativeState = null;
     lastSyncedRect = null;
@@ -665,6 +643,9 @@ export function openSiteTab(
         attributes: true,
         attributeFilter: ["class"],
       });
+      for (const dialog of document.querySelectorAll("dialog")) {
+        ancestorObserver.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+      }
     }
   };
 

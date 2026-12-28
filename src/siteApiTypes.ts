@@ -102,7 +102,6 @@ export interface SiteBrowserBackend {
   reloadNativeTab?(tabId: string): Promise<void>;
   closeNativeTab?(tabId: string): Promise<void>;
   captureNativeTab?(tabId: string): Promise<Blob | null>;
-  captureNativeTabCrop?(tabId: string, rect: { x: number; y: number; width: number; height: number }): Promise<Blob | null>;
   onNativeTabState?(tabId: string, cb: (state: NativeBrowserState) => void): () => void;
   openPublicSite(url: string): Promise<void>;
   openExternalBrowser(url: string): void;

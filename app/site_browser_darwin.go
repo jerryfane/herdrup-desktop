@@ -112,14 +112,12 @@ func (darwinNativeBrowserDriver) Open(
 				return
 			}
 			store := nbSend(nbClass("WKWebsiteDataStore"), "nonPersistentDataStore")
-			if store != 0 {
-				nbSend(cfg, "setWebsiteDataStore:", uintptr(store))
+			if store == 0 {
+				nbRelease(cfg)
+				openErr = errors.New("could not create private browser storage")
+				return
 			}
-			ucc := nbSend(nbSend(nbClass("WKUserContentController"), "alloc"), "init")
-			if ucc != 0 {
-				nbSend(cfg, "setUserContentController:", uintptr(ucc))
-				nbRelease(ucc)
-			}
+			nbSend(cfg, "setWebsiteDataStore:", uintptr(store))
 
 			web := nbKit.initRectID(nbSend(nbClass("WKWebView"), "alloc"), nbSel("initWithFrame:configuration:"), frame, cfg)
 			nbRelease(cfg)
@@ -226,7 +224,8 @@ func (t *darwinNativeBrowserTab) emitState(errMsg string) {
 	t.hasState = true
 	t.mu.Unlock()
 
-	go t.onState(st)
+	// Broadcast enqueues without waiting for JavaScript. Keep WebKit's event order.
+	t.onState(st)
 }
 
 func (t *darwinNativeBrowserTab) Navigate(rawURL string) error {

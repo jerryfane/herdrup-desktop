@@ -1568,6 +1568,35 @@ export interface MachinePatch {
   session?: string;
 }
 
+/** NativeBrowserHandle identifies one open embedded native browser tab. */
+export interface NativeBrowserHandle {
+  tabId: string;
+  url: string;
+}
+
+/**
+ * NativeBrowserRect places an embedded native browser view in logical window
+ * coordinates (origin top-left of the main window's content area).
+ */
+export interface NativeBrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+/** NativeBrowserState is one SiteBrowserState event payload. */
+export interface NativeBrowserState {
+  tabId: string;
+  url: string;
+  title?: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  error?: string;
+}
+
 /**
  * NotificationPreferences are device-local: changing hosts does not silently
  * change which desktop alerts the owner has enabled.
@@ -2310,35 +2339,6 @@ export interface SiteInfo {
   started_unix_ms: number;
   /** "process_tree" | "pane_env" | "owner_port" */
   source: string;
-}
-
-/** NativeBrowserHandle identifies one open embedded native browser tab. */
-export interface NativeBrowserHandle {
-  tabId: string;
-  url: string;
-}
-
-/**
- * NativeBrowserRect places an embedded native browser view in logical window
- * coordinates (origin top-left of the main window's content area).
- */
-export interface NativeBrowserRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  visible: boolean;
-}
-
-/** NativeBrowserState is one SiteBrowserState event payload. */
-export interface NativeBrowserState {
-  tabId: string;
-  url: string;
-  title?: string;
-  canGoBack: boolean;
-  canGoForward: boolean;
-  loading: boolean;
-  error?: string;
 }
 
 /** SiteListChange is one SiteListChanged event payload. */
@@ -3734,18 +3734,6 @@ export const Desk = {
    * account (guest.Access.AccountShare).
    */
   sharedConnections: bind<[], Access[]>("Desk.SharedConnections", () => []),
-  /**
-   * SiteCaptureCrop captures a native screenshot of the window via CapturePage()
-   * and crops it strictly at OUR coordinates (x, y, w, h in physical pixels),
-   * returning base64 PNG bytes. Never trusts a page-supplied canvas.
-   */
-  siteCaptureCrop: bind<[number, number, number, number], string>("Desk.SiteCaptureCrop", (x: number, y: number, w: number, h: number) => [x, y, w, h]),
-  /**
-   * SiteCloseTab shuts down the per-tab loopback listener, drops active HTTP/WS
-   * tunnels, and invokes site.close on herdr.
-   */
-  siteCloseTab: bind<[string], void>("Desk.SiteCloseTab", (tabID: string) => [tabID]),
-  /** SiteList returns the live loopback sites owned by the target pane. */
   /** SiteBrowserBack navigates back in an embedded native browser tab. */
   siteBrowserBack: bind<[string], void>("Desk.SiteBrowserBack", (tabID: string) => [tabID]),
   /**
@@ -3753,11 +3741,6 @@ export const Desk = {
    * tab (used to freeze the view behind Comment Mode).
    */
   siteBrowserCapture: bind<[string], string>("Desk.SiteBrowserCapture", (tabID: string) => [tabID]),
-  /**
-   * SiteBrowserCaptureCrop captures and crops an embedded native browser tab at
-   * physical-pixel coordinates relative to the child WebView's top-left corner.
-   */
-  siteBrowserCaptureCrop: bind<[string, number, number, number, number], string>("Desk.SiteBrowserCaptureCrop", (tabID: string, x: number, y: number, w: number, h: number) => [tabID, x, y, w, h]),
   /**
    * SiteBrowserClose closes and releases an embedded native browser tab and its
    * ephemeral storage.
@@ -3784,6 +3767,18 @@ export const Desk = {
    * untrusted native child WebViews inside the right panel.
    */
   siteBrowserSupported: bind<[], boolean>("Desk.SiteBrowserSupported", () => []),
+  /**
+   * SiteCaptureCrop captures a native screenshot of the window via CapturePage()
+   * and crops it strictly at OUR coordinates (x, y, w, h in physical pixels),
+   * returning base64 PNG bytes. Never trusts a page-supplied canvas.
+   */
+  siteCaptureCrop: bind<[number, number, number, number], string>("Desk.SiteCaptureCrop", (x: number, y: number, w: number, h: number) => [x, y, w, h]),
+  /**
+   * SiteCloseTab shuts down the per-tab loopback listener, drops active HTTP/WS
+   * tunnels, and invokes site.close on herdr.
+   */
+  siteCloseTab: bind<[string], void>("Desk.SiteCloseTab", (tabID: string) => [tabID]),
+  /** SiteList returns the live loopback sites owned by the target pane. */
   siteList: bind<[string], ListResult>("Desk.SiteList", (token: string) => [token]),
   /**
    * SiteNavigateTab issues a fresh one-time start address for nextPath on an

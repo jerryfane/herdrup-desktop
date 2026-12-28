@@ -30,6 +30,8 @@ export interface CommentSurfaceDescriptor {
   container: HTMLElement;
   /** For kind === "page": the iframe being inspected and its expected origin. */
   getIframe?: () => HTMLIFrameElement | null;
+  /** Inset browsers freeze the visible page while a region is selected. */
+  getPageSnapshot?: () => HTMLImageElement | null;
   getExpectedOrigin?: () => string;
   /** Resolve the actual file surface under the pointer, not the toolbar's current page. */
   filePath?: string;
@@ -489,6 +491,17 @@ export class CommentOverlay {
     const bounds = this.overlayEl.getBoundingClientRect();
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
 
+    const snapshot = this.desc.getPageSnapshot?.();
+    if (snapshot) {
+      // Crop exactly the frame the user saw, even if a video is still playing.
+      return cropMediaElement({
+        element: snapshot,
+        normalizedRect: {
+          x: localRect.x / bounds.width, y: localRect.y / bounds.height,
+          w: localRect.w / bounds.width, h: localRect.h / bounds.height,
+        },
+      });
+    }
     // 1. Prefer native Page.CapturePage() crop (desktop).
     if (this.desc.captureCrop) {
       try {
