@@ -6,7 +6,8 @@
 // the list, the chat and Gram share the relay's 30 connects a minute).
 
 import { grantKey } from "../grantKey";
-import type { ChatFile, Desk as GoDesk, GramAgent, GramAgentFile, GramAgentFilesPage, GramAgentFileSample, GramFile, GramMessage, GramSnapshot, GuestGramSnapshot, GuestGramState, SavedGram } from "../mygo";
+import type { GuestGramFeed } from "../guestGramView";
+import type { ChatFile, Desk as GoDesk, GramAgent, GramAgentFile, GramAgentFilesPage, GramAgentFileSample, GramFile, GramMessage, GramSnapshot, GuestGramState, SavedGram } from "../mygo";
 import type { Access as TransportAccess } from "../webguest/transport";
 import { emit } from "./events";
 import { fileForPath, forgetFile, pickFiles, registerFiles } from "./files";
@@ -170,6 +171,7 @@ const guestHub = new Map<string, HubEntry>();
 /** Held grants whose link could not be opened: listed with the error, opened again by hubRetry. */
 const guestUnopened = new Map<string, { access: TransportAccess; error: string }>();
 let hubRetry: ReturnType<typeof setTimeout> | undefined;
+let grantListFailed = false;
 let guestOrder: string[] = [];
 let guestRecipient = "";
 let hubSyncVersion = 0;
@@ -306,6 +308,7 @@ function clearGuestHub() {
  for (const entry of guestHub.values()) closeHubEntry(entry);
  guestHub.clear();
  guestUnopened.clear();
+ grantListFailed = false;
  clearTimeout(hubRetry);
  hubRetry = undefined;
  guestOrder = [];
@@ -518,10 +521,15 @@ async function syncGuestHub() {
  const activeID = grantKey(activeLink.access);
  let grants: TransportAccess[];
  try { grants = await source.listGrants(); } catch {
-  if (at === hubSyncVersion) retryGuestHub();
+  if (at === hubSyncVersion) {
+   grantListFailed = true;
+   retryGuestHub();
+   publish();
+  }
   return;
  }
  if (at !== hubSyncVersion || g.owner || g.link !== activeLink) return;
+ grantListFailed = false;
  const wanted = new Set<string>();
  const order: string[] = [];
  for (const grant of grants) {
@@ -551,8 +559,8 @@ async function syncGuestHub() {
   try { opened = await source.openGrant(grant); } catch (error) {
    if (at !== hubSyncVersion) return;
    guestUnopened.set(id, { access: grant, error: error instanceof Error ? error.message : String(error) });
-   publish();
    retryGuestHub();
+   publish();
    return;
   }
   if (at !== hubSyncVersion || g.owner || g.link !== activeLink || guestHub.has(id)) {
@@ -793,18 +801,21 @@ function failedLaneSnapshot(state: Pick<State, "headSeq" | "visible">, local: st
  };
 }
 
-function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapshot {
+function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramFeed {
  const link = g.owner ? null : g.link;
  if (!link) return { active: false, grants: [], recipient: "", saved: activeSnap.saved };
  const activeID = grantKey(link.access);
  const grants: GuestGramState[] = [];
  const savedAll: SavedGram[] = [];
+ let missing = 0, missingName = "";
+ let actionFailed = false;
  const seen = new Set<string>();
  const addActive = () => {
   if (seen.has(activeID)) return;
   seen.add(activeID);
   const access = link.access;
   const gram = stateSharesGram(g);
+  if (gram && g.notes.size) actionFailed = true;
   grants.push({
    grant: { id: activeID, agent: access.folderID ? (g.folderName || access.folderName || access.agentName) : (sharedAgentName(link.agentRev) || access.agentName), owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true, ...(access.folderID ? { folder: true, members: g.folderMembers ?? [] } : {}) },
    gram: prefixGuestSnap(activeSnap, activeID),
@@ -821,6 +832,11 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
    ...(access.folderID ? { folder: true, members: entry.state.folderMembers ?? [] } : {}),
    ...(entry.error ? { error: entry.error } : {}),
   };
+  if (grantMeta.gram && entry.state.notes.size) actionFailed = true;
+  if (entry.error && !grantMeta.gram && !entry.state.revoked) {
+   missing++;
+   missingName = grantMeta.agent;
+  }
   try {
    const snap = snapshot(entry.state);
    grants.push({ grant: grantMeta, gram: prefixGuestSnap(snap, entry.id) });
@@ -840,6 +856,8 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
    if (entry) addEntry(entry);
    else if (unopened) {
     const { access, error } = unopened;
+    missing++;
+    missingName = (access.folderID ? access.folderName : access.agentName)?.trim() ?? "";
     grants.push({
      grant: {
       id, agent: access.folderName || access.agentName, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget,
@@ -861,6 +879,12 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapsho
   recipient,
   saved: savedAll,
   grants,
+  // "Up to date" for one inbox doesn't cover a missing share. Action errors still come first.
+  discoveryNotice: actionFailed ? undefined
+   : grantListFailed ? "Couldn't load your shared agents. Retrying."
+   : missing === 0 ? undefined
+   : missing === 1 && missingName && missingName.length <= 48 ? `Couldn't connect to ${missingName}. Retrying.`
+   : "Couldn't connect to some shared agents. Retrying.",
  };
 }
 

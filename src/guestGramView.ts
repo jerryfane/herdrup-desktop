@@ -11,6 +11,11 @@ export const GRANT_SEP = "\u001f";
  *  feed groups by agent without reading ids. */
 export interface Row extends GuestGramMessage { row: GramMessage & { source: string } }
 
+/** The browser can fail to read or open a share before it has an inbox. */
+export interface GuestGramFeed extends GuestGramSnapshot {
+ discoveryNotice?: string;
+}
+
 export interface GuestGramView {
  /** What gram.ts draws: the merged feed, newest first, and the scope's counts and state. */
  snapshot: GramSnapshot;
@@ -58,7 +63,7 @@ function lane(state: GuestGramState, label: string): GuestGramLane<Row> & { info
 /** The view of `s` for the selected grant (null: All agents), an explicit recipient pick, and
  *  the previously established All-agents recipient (kept across transient inbox refresh failures). */
 export function guestGramView(
- s: GuestGramSnapshot,
+ s: GuestGramFeed,
  selected: string | null,
  picked: string | null = null,
  established: string | null = null,
@@ -132,7 +137,7 @@ export function guestGramView(
   hasMore: merge.hasMore,
   loadingOlder: snaps.some(g => g.loadingOlder),
   olderError: snaps.find(g => g.olderError)?.olderError,
-  status: posting?.status || snaps.find(g => g.status)?.status,
+  status: (selected === null && s.discoveryNotice) || posting?.status || snaps.find(g => g.status)?.status,
   refreshing: snaps.some(g => g.refreshing),
   markingAllRead: snaps.some(g => g.markingAllRead),
   saved: s.saved ?? [],

@@ -491,6 +491,7 @@ test("sibling discovery recovers from transient failures, rediscovers later-enab
   let snap = await guestGramDesk.guestGramState!();
   expect(snap.grants.find(item => item.grant.id === transientID)?.grant).toMatchObject({ ready: true, gram: false, error: "host offline" });
   expect(snap.grants.find(item => item.grant.id === delayedID)?.grant).toMatchObject({ ready: true, gram: false });
+  expect(guestGramView(snap, null).snapshot.status).toBe("Couldn't connect to jarvis. Retrying.");
 
   // 1) Transient sibling comes back online -> bounded retry (30 s) rediscovers it automatically.
   transientOnline = true;
@@ -501,6 +502,7 @@ test("sibling discovery recovers from transient failures, rediscovers later-enab
   expect(trRecovered.grant.gram).toBe(true);
   expect(trRecovered.grant.error).toBeUndefined();
   expect(trRecovered.gram.messages.map(m => m.text)).toEqual(["back online"]);
+  expect(guestGramView(snap, null).snapshot.status).toBeUndefined();
 
   // 2) Delayed sibling enables Gram later -> bounded rediscovery (2 min) picks it up automatically.
   delayedGram = true;
@@ -576,6 +578,7 @@ test("a share revoked while its Gram is watched is withdrawn at once, shown or h
   await flushMicrotasks();
   expect((await state(shown)).grant).toMatchObject({ gram: false, ready: true, error: revoked().message });
   expect((await state(shown)).gram.messages).toEqual([]);
+  expect(guestGramView(await guestGramDesk.guestGramState!(), null).snapshot.status).toBeUndefined();
   expect((await guestGramDesk.guestGramState!()).recipient).toBe("");
   await expect(guestGramDesk.guestGramSetRecipient!(grantKey(shown))).rejects.toThrow("doesn't share Gram");
   expect((await state(hidden)).grant.gram).toBe(true);
@@ -606,12 +609,13 @@ test("a held grant whose link cannot be opened, or whose list cannot be read, is
  const active = makeAccess("g-act", "active", "H1");
  const late = makeAccess("g-late", "late", "H2");
  const lateID = grantKey(late);
- let listFails = true, openFails = true;
+ let listFails = true, openFails = true, unreadFails = false;
  const link = (grant: TransportAccess) => makeMockLinkWithFeatures(
   grant,
   () => ({ gram: true, push: false, multiRequest: true }),
   method => {
    if (method === "agent.list") return { type: "agent_list", agents: [{ terminal_id: grant.agentTarget, name: grant.agentName }] };
+   if (method === "gram.list" && unreadFails) throw new Error("unread list failed");
    if (method === "gram.list") return { messages: [], has_more: false };
    throw new Error("unexpected " + method);
   },
@@ -628,21 +632,38 @@ test("a held grant whose link cannot be opened, or whose list cannot be read, is
   await flushMicrotasks();
   const lateState = async () => (await guestGramDesk.guestGramState!()).grants.find(item => item.grant.id === lateID);
   expect(await lateState()).toBeUndefined();
+  const view = async () => guestGramView(await guestGramDesk.guestGramState!(), null);
+  expect((await view()).snapshot.status).toBe("Couldn't load your shared agents. Retrying.");
 
   // The list reads again on its own; the link still fails: listed, with why.
   listFails = false;
   jest.advanceTimersByTime(30_000 + 1);
   await flushMicrotasks();
   expect((await lateState())?.grant).toMatchObject({ agent: "late", ready: true, gram: false, error: "storage failed" });
+  const failed = await guestGramDesk.guestGramState!();
+  expect(guestGramView(failed, null).snapshot.status).toBe("Couldn't connect to late. Retrying.");
+  expect(guestGramView(failed, null).grants.has(lateID)).toBe(false);
+  expect(guestGramView(failed, grantKey(active)).snapshot.status).toBeUndefined();
+  unreadFails = true;
+  await guestGramDesk.guestGramMarkAllRead!([]);
+  expect((await view()).snapshot.status).toContain("Some may still be unread");
+  unreadFails = false;
+  await guestGramDesk.guestGramMarkAllRead!([]);
+  expect((await view()).snapshot.status).toBe("Couldn't connect to late. Retrying.");
 
-  // A refresh tries it now, and the timer does later.
+  // A refresh tries it now, and the timer does later. Without a display name
+  // neither the storage error nor the terminal id should take its place.
+  late.agentName = "";
   await guestGramDesk.guestGramRefresh!([]);
   expect((await lateState())?.grant.error).toBe("storage failed");
+  expect((await view()).snapshot.status).toBe("Couldn't connect to some shared agents. Retrying.");
+  late.agentName = "late";
   openFails = false;
   jest.advanceTimersByTime(30_000 + 1);
   await flushMicrotasks();
   expect((await lateState())?.grant).toMatchObject({ ready: true, gram: true });
   expect((await lateState())?.grant.error).toBeUndefined();
+  expect((await view()).snapshot.status).toBeUndefined();
  } finally {
   jest.useRealTimers();
  }
