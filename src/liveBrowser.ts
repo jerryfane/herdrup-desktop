@@ -267,6 +267,7 @@ export function openSiteTab(
   const siteHistory = new SiteHistory();
   let unsubTabNav: (() => void) | null = null;
   let navSeq = 0;
+  let pendingRenewCount = 0;
   let pendingNavFallback: { nonce: string; timer: ReturnType<typeof setTimeout> } | null = null;
   let disposed = false;
   const controlListeners = new Set<() => void>();
@@ -425,6 +426,7 @@ export function openSiteTab(
       unsubTabNav =
         backend.onTabNavigated?.(handle.tabId, (navPath, loadId) => {
           if (disposed || activeHandle?.tabId !== handle.tabId) return;
+          if (pendingRenewCount > 0) return;
           const wasPending = siteHistory.pending !== null;
           const prevLoadId = siteHistory.activeLoadId;
           if (siteHistory.onDocLoad(navPath, loadId)) {
@@ -472,6 +474,7 @@ export function openSiteTab(
     const clean = normalizeSitePath(targetPath);
     const seq = ++navSeq;
     if (backend.navigateTab) {
+      pendingRenewCount++;
       try {
         const freshUrl = await backend.navigateTab(handle.tabId, clean);
         if (disposed || activeHandle?.tabId !== handle.tabId || navSeq !== seq) return;
@@ -485,6 +488,8 @@ export function openSiteTab(
         return;
       } catch {
         // Ignore renew errors if tab closed mid-navigation.
+      } finally {
+        pendingRenewCount--;
       }
     }
   };
