@@ -34,8 +34,9 @@ var SiteTabNavigated = mygo.NewEvent[SiteTabNavigation]("site-tab:navigated")
 
 // SiteTabNavigation is one SiteTabNavigated event payload.
 type SiteTabNavigation struct {
-	TabID string `json:"tabId"`
-	Path  string `json:"path"`
+	TabID  string `json:"tabId"`
+	Path   string `json:"path"`
+	LoadID uint64 `json:"loadId"`
 }
 
 var broadcastSiteListChanged = func(c SiteListChange) {
@@ -250,8 +251,8 @@ func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string)
 		SiteID:       siteID,
 		AppOrigin:    appOrigin,
 		InjectPicker: true,
-		OnNavigate: func(tabID, path string) {
-			broadcastSiteTabNavigated(SiteTabNavigation{TabID: tabID, Path: path})
+		OnNavigate: func(tabID, path string, loadID uint64) {
+			broadcastSiteTabNavigated(SiteTabNavigation{TabID: tabID, Path: path, LoadID: loadID})
 		},
 	})
 }

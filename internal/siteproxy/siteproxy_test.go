@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -967,15 +968,17 @@ func TestRenewStartURLPreservesCookiesAndInvalidatesOldToken(t *testing.T) {
 	defer mgr.CloseAll()
 
 	var navs []string
+	var navIDs []uint64
 	var navMu sync.Mutex
 	h, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
 		PaneID:       "w1:p1",
 		SiteID:       opened.Site.ID,
 		AppOrigin:    "mygo://localhost",
 		InjectPicker: true,
-		OnNavigate: func(_ string, p string) {
+		OnNavigate: func(_ string, p string, loadID uint64) {
 			navMu.Lock()
 			navs = append(navs, p)
+			navIDs = append(navIDs, loadID)
 			navMu.Unlock()
 		},
 	})
@@ -1062,13 +1065,101 @@ func TestRenewStartURLPreservesCookiesAndInvalidatesOldToken(t *testing.T) {
 
 	navMu.Lock()
 	gotNavs := append([]string(nil), navs...)
+	gotIDs := append([]uint64(nil), navIDs...)
 	navMu.Unlock()
 	if !strings.Contains(strings.Join(gotNavs, ","), "/whoami.json") {
 		t.Fatalf("expected /whoami.json in OnNavigate log, got %v", gotNavs)
+	}
+	for i, id := range gotIDs {
+		if id == 0 || (i > 0 && id <= gotIDs[i-1]) {
+			t.Fatalf("expected strictly increasing non-zero loadIDs, got %v", gotIDs)
+		}
 	}
 	for _, p := range gotNavs {
 		if p == "/noop" {
 			t.Fatalf("204 /noop must not be reported to OnNavigate: %v", gotNavs)
 		}
+	}
+	// Non-HTML document responses must also carry Cache-Control: no-store (Finding 5).
+	if got := whoResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("non-HTML document Cache-Control=%q, want no-store", got)
+	}
+}
+
+func TestDocumentNoStoreVsSubresourceCacheHeaders(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		w.Header().Set("ETag", `"asset-v1"`)
+		w.Header().Set("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT")
+		if r.URL.Path == "/data.json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "hello")
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	herdr := siteproxytest.NewFakeHerdr()
+	site := herdr.RegisterSite("w1:p1", uint16(port), "static", "process_tree")
+	var lastID atomic.Uint64
+	proxy, err := siteproxy.NewTabProxy(herdr, siteproxy.TabOptions{
+		PaneID:       "w1:p1",
+		SiteID:       site.ID,
+		AppOrigin:    "mygo://localhost",
+		InjectPicker: true,
+		OnNavigate: func(_ string, _ string, loadID uint64) {
+			lastID.Store(loadID)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	h := proxy.Handle()
+
+	// Document request to /data.json: must get Cache-Control: no-store, no ETag/Last-Modified, and OnNavigate.
+	raw := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	docReq, _ := http.NewRequest(http.MethodGet, h.Origin+"/data.json", nil)
+	docReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	docReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	docReq.Header.Set("Sec-Fetch-Dest", "iframe")
+	docResp, err := raw.Do(docReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docResp.Body.Close()
+	if docResp.Header.Get("Cache-Control") != "no-store" ||
+		docResp.Header.Get("ETag") != "" ||
+		docResp.Header.Get("Last-Modified") != "" {
+		t.Fatalf("document /data.json cache headers not stripped: cc=%q etag=%q lm=%q",
+			docResp.Header.Get("Cache-Control"), docResp.Header.Get("ETag"), docResp.Header.Get("Last-Modified"))
+	}
+	if lastID.Load() == 0 {
+		t.Fatalf("expected OnNavigate loadID > 0 for document /data.json")
+	}
+
+	// Subresource fetch to /data.json: must keep upstream Cache-Control, ETag, Last-Modified, and not emit OnNavigate.
+	prevID := lastID.Load()
+	subReq, _ := http.NewRequest(http.MethodGet, h.Origin+"/data.json", nil)
+	subReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	subReq.Header.Set("Sec-Fetch-Mode", "cors")
+	subReq.Header.Set("Sec-Fetch-Dest", "empty")
+	subResp, err := raw.Do(subReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subResp.Body.Close()
+	if subResp.Header.Get("Cache-Control") != "public, max-age=600" ||
+		subResp.Header.Get("ETag") != `"asset-v1"` ||
+		subResp.Header.Get("Last-Modified") == "" {
+		t.Fatalf("subresource /data.json cache headers altered: cc=%q etag=%q lm=%q",
+			subResp.Header.Get("Cache-Control"), subResp.Header.Get("ETag"), subResp.Header.Get("Last-Modified"))
+	}
+	if lastID.Load() != prevID {
+		t.Fatalf("subresource fetch must not trigger OnNavigate")
 	}
 }

@@ -60,8 +60,9 @@ type TabOptions struct {
 	InjectPicker bool
 	// OnNavigate, when set, is called when a committing document navigation
 	// (including helper-less JSON, plain text, image, 404, 500 responses) is
-	// served by this TabProxy.
-	OnNavigate func(tabID, path string)
+	// served by this TabProxy. loadID is a monotonically increasing per-tab
+	// document load number also embedded in any injected helper script.
+	OnNavigate func(tabID, path string, loadID uint64)
 }
 
 // TabHandle is the metadata returned to the UI when a local site tab is opened.
@@ -118,7 +119,8 @@ type TabProxy struct {
 	startUsed      bool
 	cookieToken    string
 	injectPick     bool
-	onNavigate     func(tabID, path string)
+	onNavigate     func(tabID, path string, loadID uint64)
+	docLoadSeq     atomic.Uint64
 	jar            *tabCookieJar
 
 	backend Backend
@@ -649,15 +651,28 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	// Report committing document navigations (including helper-less JSON, plain
 	// text, image, 404, 500 pages) so the host's history stays accurate without
 	// relying on the helper script. Skip 204/3xx/downloads/attachments.
-	if p.onNavigate != nil &&
-		isDocLoad &&
+	var loadID uint64
+	isCommittingDoc := isDocLoad &&
 		!isDownload &&
 		r.Method != http.MethodHead &&
 		!isAttachmentDisposition(contentDisposition) &&
 		status != http.StatusNoContent &&
 		status != http.StatusNotModified &&
-		((status >= 200 && status < 300) || status >= 400) {
-		p.onNavigate(p.id, reqPath)
+		((status >= 200 && status < 300) || status >= 400)
+	if isCommittingDoc {
+		loadID = p.docLoadSeq.Add(1)
+		if p.onNavigate != nil {
+			p.onNavigate(p.id, reqPath, loadID)
+		}
+	}
+
+	// Every document response (with or without helper, including redirects, JSON,
+	// text, and images) must not be cached or stored in bfcache so each load
+	// reaches the proxy and is recorded. Subresources keep their cache headers.
+	if isDocLoad && !isDownload {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Del("ETag")
+		w.Header().Del("Last-Modified")
 	}
 
 	scriptNonce := ""
@@ -682,12 +697,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		if enc == "gzip" || enc == "deflate" {
 			w.Header().Del("Content-Encoding")
 		}
-		// The helper carries this response's nonce and this tab's cookie token. A cached copy
-		// would meet the headers of a later 304 (another nonce, or none) and be blocked.
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Del("ETag")
-		w.Header().Del("Last-Modified")
-		p.streamHTMLWithHelper(reqCtx, w, stream, status, enc, scriptNonce)
+		p.streamHTMLWithHelper(reqCtx, w, stream, status, enc, scriptNonce, loadID)
 		return
 	}
 
@@ -733,6 +743,7 @@ func (p *TabProxy) streamHTMLWithHelper(
 	status int,
 	enc string,
 	scriptNonce string,
+	loadID uint64,
 ) {
 	pr, pw := io.Pipe()
 	go func() {
@@ -801,7 +812,7 @@ func (p *TabProxy) streamHTMLWithHelper(
 		defer closeDec()
 	}
 
-	helper := buildHelperScript(p.appOrigin, p.cookieToken, scriptNonce)
+	helper := buildHelperScript(p.appOrigin, p.cookieToken, scriptNonce, loadID)
 	flusher, canFlush := w.(http.Flusher)
 
 	// Buffer only until we see <head...>, <html>, htmlHeadInspectLimit, or EOF,
@@ -1465,6 +1476,10 @@ func forwardRequestHeaders(hdr http.Header, tabOrigin, upstreamOrigin, method st
 				hasAcceptEncoding = true
 				continue
 			}
+		case "if-none-match", "if-modified-since":
+			if isDocLoad {
+				continue
+			}
 		}
 		for _, v := range vals {
 			out = append(out, SiteHeader{Name: lower, Value: v})
@@ -1569,7 +1584,7 @@ func writeBackendError(w http.ResponseWriter, err error) {
 //     nav state changes to appOrigin.
 //  3. Resolves DOM element metadata for Comment Mode on a one-time nonce query
 //     from appOrigin, and syncs phone-width scrollbar styling.
-func buildHelperScript(appOrigin, cookieToken, scriptNonce string) []byte {
+func buildHelperScript(appOrigin, cookieToken, scriptNonce string, loadID uint64) []byte {
 	appOriginJSON, _ := json.Marshal(appOrigin)
 	cookieTokenJSON, _ := json.Marshal(cookieToken)
 	cookiePathJSON, _ := json.Marshal(cookieAPIPath)
@@ -1585,6 +1600,7 @@ const APP_ORIGIN=%s;
 const COOKIE_TOKEN=%s;
 const COOKIE_API=%s;
 const COOKIE_HDR=%s;
+const LOAD_ID=%d;
 const NativeXHR=window.XMLHttpRequest;
 const xhrOpen=NativeXHR&&NativeXHR.prototype.open;
 const xhrSetHdr=NativeXHR&&NativeXHR.prototype.setRequestHeader;
@@ -1620,7 +1636,10 @@ try{
 var isNested=false;
 try{if(window.top&&window.parent!==window.top)isNested=true;}catch(_){isNested=true;}
 try{if(window.parent&&window.parent!==window&&window.parent.location&&window.parent.location.origin===window.location.origin)isNested=true;}catch(_){}
-if(isNested)return;
+if(isNested){
+ try{window.top.postMessage({type:"herdrup-nested-load",loadId:LOAD_ID},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
+ return;
+}
 function buildSelector(el){
  if(!el||el.nodeType!==1)return "";
  if(el.id)return "#"+el.id.slice(0,60);
@@ -1637,7 +1656,7 @@ function buildSelector(el){
  return parts.join(" > ").slice(0,200);
 }
 function ackNav(ev){
- try{window.parent.postMessage({type:"herdrup-nav-ack"},ev.origin);}catch(_){}
+ try{window.parent.postMessage({type:"herdrup-nav-ack",loadId:LOAD_ID},ev.origin);}catch(_){}
 }
 window.addEventListener("message",function(ev){
  if(ev.source!==window.parent)return;
@@ -1696,6 +1715,7 @@ function reportNav(kind){
   window.parent.postMessage({
    type:"herdrup-nav-state",
    kind:kind||"load",
+   loadId:LOAD_ID,
    path:String(location.pathname+location.search+location.hash).slice(0,2048),
    canGoBack:history.length>1
   },APP_ORIGIN==="*"?"*":APP_ORIGIN);
@@ -1721,6 +1741,6 @@ window.addEventListener("scroll",function(){
   try{window.parent.postMessage({type:"herdrup-page-scrolled"},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
  });
 },{passive:true,capture:true});
-})();</script>`, nonceAttr, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON))
+})();</script>`, nonceAttr, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON), loadID)
 	return []byte(script)
 }

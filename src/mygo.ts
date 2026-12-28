@@ -2304,6 +2304,7 @@ export interface SiteListChange {
 export interface SiteTabNavigation {
   tabId: string;
   path: string;
+  loadId: number;
 }
 
 /**
