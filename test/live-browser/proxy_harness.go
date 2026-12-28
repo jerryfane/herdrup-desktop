@@ -545,11 +545,13 @@ window.addEventListener("message", (ev) => {
 
 	var navMu sync.Mutex
 	navEvents := map[string][]string{}
+	navRecords := map[string][]navRecord{}
 	sseSubs := map[chan navRecord]string{}
 	recordNav := func(tabID, p string, loadID uint64) {
 		rec := navRecord{TabID: tabID, Path: p, LoadID: loadID}
 		navMu.Lock()
 		navEvents[tabID] = append(navEvents[tabID], p)
+		navRecords[tabID] = append(navRecords[tabID], rec)
 		for ch, wantTab := range sseSubs {
 			if wantTab == "" || wantTab == tabID {
 				select {
@@ -626,6 +628,10 @@ window.addEventListener("message", (ev) => {
 
 		ch := make(chan navRecord, 64)
 		navMu.Lock()
+		var backlog []navRecord
+		if wantTab != "" {
+			backlog = append(backlog, navRecords[wantTab]...)
+		}
 		sseSubs[ch] = wantTab
 		navMu.Unlock()
 		defer func() {
@@ -633,6 +639,11 @@ window.addEventListener("message", (ev) => {
 			delete(sseSubs, ch)
 			navMu.Unlock()
 		}()
+		for _, rec := range backlog {
+			b, _ := json.Marshal(rec)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			flusher.Flush()
+		}
 		for {
 			select {
 			case <-r.Context().Done():
