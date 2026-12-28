@@ -235,6 +235,46 @@ func TestRealOrdinaryHerdrBinary(t *testing.T) {
 	err = c.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &paneID, Cols: 80, Rows: 24})
 	assertUnsupported("pane.set_pty_size", err)
 
+	// 6b. Split and zoom: verify pane.list scroll.viewport_rows stays accurate
+	// even when pane.layout rect shrinks on split without an attached client,
+	// and pane.layout reports zoomed=true with the full area when zoomed.
+	if err := bc.Call(ctx, "pane.split", map[string]any{"pane_id": paneID, "direction": "down"}, nil); err != nil {
+		t.Fatalf("pane.split: %v", err)
+	}
+	splitPanes, err := c.PaneList(ctx)
+	if err != nil {
+		t.Fatalf("PaneList after split: %v", err)
+	}
+	if len(splitPanes.Panes) < 2 {
+		t.Fatalf("expected >=2 panes after split, got %d", len(splitPanes.Panes))
+	}
+	var p1Viewport uint64
+	for _, p := range splitPanes.Panes {
+		if p.PaneID == paneID && p.Scroll != nil {
+			p1Viewport = p.Scroll.ViewportRows
+		}
+	}
+	if p1Viewport == 0 {
+		t.Fatalf("pane.list missing scroll.viewport_rows for %s after split", paneID)
+	}
+	splitLayout, err := c.PaneLayout(ctx, paneID)
+	if err != nil {
+		t.Fatalf("PaneLayout after split: %v", err)
+	}
+	if splitLayout.Layout.Area.Width == 0 || len(splitLayout.Layout.Panes) < 2 {
+		t.Fatalf("unexpected split layout: %+v", splitLayout.Layout)
+	}
+	if err := bc.Call(ctx, "pane.zoom", map[string]any{"pane_id": paneID}, nil); err != nil {
+		t.Fatalf("pane.zoom: %v", err)
+	}
+	zoomLayout, err := c.PaneLayout(ctx, paneID)
+	if err != nil {
+		t.Fatalf("PaneLayout after zoom: %v", err)
+	}
+	if !zoomLayout.Layout.Zoomed || zoomLayout.Layout.FocusedPaneID != paneID {
+		t.Fatalf("expected zoomed=true focused=%s, got zoomed=%v focused=%s", paneID, zoomLayout.Layout.Zoomed, zoomLayout.Layout.FocusedPaneID)
+	}
+
 	// 7. Reconnect to the same host: first ping learns remote-api-bridge cleanly.
 	bc2, err := bridge.Dial(ctx, bridge.Config{
 		Host: host, Port: port, User: "tester", KeyPEM: clientKey, Pins: pins,

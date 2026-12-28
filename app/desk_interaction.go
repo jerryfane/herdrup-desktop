@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
@@ -197,6 +198,10 @@ type TerminalEvent struct {
 	// Reconnect: herdr ended the stream on purpose (stream_stalled,
 	// stream_failed; herdr #410) and expects the app to open a new one.
 	Reconnect bool `json:"reconnect,omitempty"`
+	// HostGrid: true when the host owns the terminal grid (e.g. ordinary herdr
+	// polled via pane.read without pane.set_pty_size). Sent on the polled reset
+	// frame so the client locks to the host's grid as data.
+	HostGrid bool `json:"hostGrid,omitempty"`
 }
 
 // streamEndedForReconnect reports whether herdr ended a pane stream on
@@ -556,37 +561,161 @@ func formatPaneReadRedraw(text string) string {
 	return b.String()
 }
 
-// fetchRemotePaneGrid queries the remote pane's real grid size from pane.layout
-// (rect) and falls back to pane.list scroll.viewport_rows when layout has no
-// rows for the pane. Returns (0, 0) when neither is available.
-func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID string) (uint16, uint16) {
-	var cols, rows uint16
-	if layout, err := client.PaneLayout(ctx, paneID); err == nil {
+const (
+	defaultRemotePaneCols = 120
+	maxRemotePaneGridDim  = 500
+)
+
+// maxVisibleANSICols returns the maximum visible column width across lines of
+// an ANSI-formatted pane.read snapshot (skipping CSI/OSC/ESC sequences),
+// capped at maxRemotePaneGridDim.
+func maxVisibleANSICols(text string) uint16 {
+	var maxCols, cur int
+	i := 0
+	for i < len(text) {
+		b := text[i]
+		if b == '\r' {
+			i++
+			continue
+		}
+		if b == '\n' {
+			if cur > maxCols {
+				maxCols = cur
+			}
+			cur = 0
+			i++
+			continue
+		}
+		if b == 0x1b {
+			i++
+			if i >= len(text) {
+				break
+			}
+			switch text[i] {
+			case '[':
+				i++
+				for i < len(text) && (text[i] < 0x40 || text[i] > 0x7e) {
+					i++
+				}
+				if i < len(text) {
+					i++
+				}
+			case ']':
+				i++
+				for i < len(text) {
+					if text[i] == 0x07 {
+						i++
+						break
+					}
+					if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
+						i += 2
+						break
+					}
+					i++
+				}
+			default:
+				i++
+			}
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+		if r >= 0x1100 {
+			cur += 2
+		} else {
+			cur++
+		}
+	}
+	if cur > maxCols {
+		maxCols = cur
+	}
+	if maxCols > maxRemotePaneGridDim {
+		maxCols = maxRemotePaneGridDim
+	}
+	return uint16(maxCols)
+}
+
+// resolveRemotePaneGrid computes the remote pane's terminal grid from
+// pane.list (scroll.viewport_rows), pane.layout (area/rect/zoomed), and the
+// visible ANSI text. Rows always come from scroll.viewport_rows when present
+// because pane.layout rect reflects split geometry rather than the pane's PTY
+// size (especially when zoomed or split without an attached client). Columns
+// never go below the real width: use layout.area.width when zoomed or when
+// viewport_rows >= rect.height (an unresized split pane), fall back to
+// defaultRemotePaneCols (120) when layout has no width, and never go below the
+// widest visible line in text.
+func resolveRemotePaneGrid(paneID string, list *herdrapi.ResponseResultPaneList, layout *herdrapi.ResponseResultPaneLayout, text string) (uint16, uint16) {
+	var rows, cols uint16
+	if list != nil {
+		for _, p := range list.Panes {
+			if p.PaneID == paneID && p.Scroll != nil && p.Scroll.ViewportRows > 0 {
+				vr := p.Scroll.ViewportRows
+				if vr > maxRemotePaneGridDim {
+					vr = maxRemotePaneGridDim
+				}
+				rows = uint16(vr)
+				break
+			}
+		}
+	}
+	var rectW, rectH, areaW, areaH uint16
+	var zoomedFocused bool
+	if layout != nil {
+		areaW, areaH = layout.Layout.Area.Width, layout.Layout.Area.Height
+		zoomedFocused = layout.Layout.Zoomed && layout.Layout.FocusedPaneID == paneID
 		for _, p := range layout.Layout.Panes {
 			if p.PaneID == paneID {
-				cols, rows = p.Rect.Width, p.Rect.Height
+				rectW, rectH = p.Rect.Width, p.Rect.Height
 				break
 			}
 		}
 	}
 	if rows == 0 {
-		if list, err := client.PaneList(ctx); err == nil {
-			for _, p := range list.Panes {
-				if p.PaneID == paneID && p.Scroll != nil && p.Scroll.ViewportRows > 0 {
-					vr := p.Scroll.ViewportRows
-					if vr > 500 {
-						vr = 500
-					}
-					rows = uint16(vr)
-					break
-				}
-			}
+		if zoomedFocused && areaH > 0 {
+			rows = areaH
+		} else if rectH > 0 {
+			rows = rectH
+		} else if areaH > 0 {
+			rows = areaH
 		}
 	}
+	if zoomedFocused && areaW > 0 {
+		cols = areaW
+	} else if rows > 0 && rectH > 0 && rows >= rectH && areaW > rectW {
+		cols = areaW
+	} else if rectW > 0 {
+		cols = rectW
+	} else if areaW > 0 {
+		cols = areaW
+	}
 	if rows > 0 && cols == 0 {
-		cols = 80
+		cols = defaultRemotePaneCols
+	}
+	if lineCols := maxVisibleANSICols(text); lineCols > cols {
+		cols = lineCols
+	}
+	if cols > maxRemotePaneGridDim {
+		cols = maxRemotePaneGridDim
 	}
 	return cols, rows
+}
+
+// fetchRemotePaneGrid queries the remote pane's real grid size from pane.list
+// (scroll.viewport_rows) and pane.layout (area/rect/zoomed).
+func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID, text string) (uint16, uint16) {
+	var listPtr *herdrapi.ResponseResultPaneList
+	if list, err := client.PaneList(ctx); err == nil {
+		listPtr = &list
+	}
+	var layoutPtr *herdrapi.ResponseResultPaneLayout
+	if layout, err := client.PaneLayout(ctx, paneID); err == nil {
+		layoutPtr = &layout
+	}
+	return resolveRemotePaneGrid(paneID, listPtr, layoutPtr, text)
 }
 
 // startPaneReadPoller polls pane.read (visible ANSI) when pane.stream is not
@@ -607,30 +736,33 @@ func startPaneReadPoller(
 ) {
 	// Read once here: the poller outlives its caller, tests set these.
 	fastInterval, calmSteps, nudgeDelay := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
-	go func() {
-		var seq uint64 = 1
-		lastRev := initial.Read.Revision
-		lastText := initial.Read.Text
-		curCols, curRows := initCols, initRows
-		initData := base64.StdEncoding.EncodeToString([]byte(normalizePaneReadANSI(lastText)))
-		resetFrame := &herdrapi.PaneStreamFrame{
-			Stream:  herdrapi.PaneStreamTag,
-			Frame:   herdrapi.PaneStreamFrameReset,
-			Epoch:   1,
-			Seq:     seq,
-			DataB64: &initData,
-		}
-		if curCols > 0 && curRows > 0 {
-			c, r := curCols, curRows
-			resetFrame.Cols = &c
-			resetFrame.Rows = &r
-		}
-		emit(TerminalEvent{
-			Token:    token,
-			StreamID: streamID,
-			Frame:    resetFrame,
-		})
+	var seq uint64 = 1
+	lastRev := initial.Read.Revision
+	lastText := initial.Read.Text
+	curCols, curRows := initCols, initRows
+	initData := base64.StdEncoding.EncodeToString([]byte(normalizePaneReadANSI(lastText)))
+	resetFrame := &herdrapi.PaneStreamFrame{
+		Stream:  herdrapi.PaneStreamTag,
+		Frame:   herdrapi.PaneStreamFrameReset,
+		Epoch:   1,
+		Seq:     seq,
+		DataB64: &initData,
+	}
+	if curCols > 0 && curRows > 0 {
+		c, r := curCols, curRows
+		resetFrame.Cols = &c
+		resetFrame.Rows = &r
+	}
+	// Emit the initial reset frame synchronously before StartTerminal returns
+	// so the client learns hostGrid=true before its first fit/resize pass.
+	emit(TerminalEvent{
+		Token:    token,
+		StreamID: streamID,
+		Frame:    resetFrame,
+		HostGrid: true,
+	})
 
+	go func() {
 		idleStep := 0
 		nextDelay := fastInterval
 		format := herdrapi.ReadFormatAnsi
@@ -720,7 +852,7 @@ func startPaneReadPoller(
 
 			if res.Read.Revision != lastRev || res.Read.Text != lastText {
 				gctx, gcancel := context.WithTimeout(ctx, 5*time.Second)
-				newCols, newRows := fetchRemotePaneGrid(gctx, client, paneID)
+				newCols, newRows := fetchRemotePaneGrid(gctx, client, paneID, res.Read.Text)
 				gcancel()
 				if ctx.Err() != nil {
 					return
@@ -1030,7 +1162,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 			})
 			if readErr == nil {
 				pollInitial = &readRes
-				pollCols, pollRows = fetchRemotePaneGrid(ctx, client, paneID)
+				pollCols, pollRows = fetchRemotePaneGrid(ctx, client, paneID, readRes.Read.Text)
 				err = nil
 			} else {
 				err = readErr
@@ -1072,21 +1204,19 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	v.stream = stream
 	v.terminalCtx = ctx
 	v.unconfirmedInputErr = nil
+	var pollVisible *atomic.Bool
+	var pollNudge chan struct{}
 	if pollInitial != nil {
-		visible := &atomic.Bool{}
-		visible.Store(true)
-		nudge := make(chan struct{}, 1)
-		v.pollVisible = visible
-		v.pollNudge = nudge
+		pollVisible = &atomic.Bool{}
+		pollVisible.Store(true)
+		pollNudge = make(chan struct{}, 1)
+		v.pollVisible = pollVisible
+		v.pollNudge = pollNudge
 		v.pollVisSeq = 0
-		startPaneReadPoller(ctx, client, paneID, *pollInitial, pollCols, pollRows, token, streamID, visible, nudge, emitTerminalEvent)
 	} else {
 		v.pollVisible = nil
 		v.pollNudge = nil
 		v.pollVisSeq = 0
-		// Start draining pane.stream immediately before opening pane.input.stream,
-		// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
-		startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
 	}
 	v.input = client.OpenPaneInputAsync(ctx, paneID, func(err error) {
 		if ctx.Err() != nil {
@@ -1099,6 +1229,13 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		})
 	})
 	v.mu.Unlock()
+	if pollInitial != nil {
+		startPaneReadPoller(ctx, client, paneID, *pollInitial, pollCols, pollRows, token, streamID, pollVisible, pollNudge, emitTerminalEvent)
+	} else {
+		// Start draining pane.stream immediately before opening pane.input.stream,
+		// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
+		startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
+	}
 	return nil
 }
 
@@ -1285,12 +1422,16 @@ func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, r
 	}
 	v.mu.Lock()
 	terminalCtx := v.terminalCtx
+	polled := v.pollVisible != nil
 	if streamID != v.terminalID {
 		terminalCtx = nil
 	}
 	v.mu.Unlock()
 	if terminalCtx == nil {
 		return errors.New("terminal surface changed")
+	}
+	if polled {
+		return nil
 	}
 	target, err := v.viewTarget()
 	if err != nil {

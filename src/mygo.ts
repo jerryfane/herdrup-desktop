@@ -2296,6 +2296,12 @@ export interface TerminalEvent {
    * stream_failed; herdr #410) and expects the app to open a new one.
    */
   reconnect?: boolean;
+  /**
+   * HostGrid: true when the host owns the terminal grid (e.g. ordinary herdr
+   * polled via pane.read without pane.set_pty_size). Sent on the polled reset
+   * frame so the client locks to the host's grid as data.
+   */
+  hostGrid?: boolean;
 }
 
 /**

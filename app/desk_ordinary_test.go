@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
 func TestOrdinaryHerdrConnectsAndPollsTerminal(t *testing.T) {
@@ -153,19 +154,19 @@ func TestOrdinaryHerdrConnectsAndPollsTerminal(t *testing.T) {
 		}
 	}
 
-	// Initial reset frame arrives immediately with CRLF-normalized screen.
+	// Initial reset frame arrives immediately with HostGrid=true and CRLF-normalized screen.
 	evs := waitForFrames(1)
-	if evs[0].Frame == nil || evs[0].Frame.Frame != "reset" || evs[0].Frame.DataB64 == nil {
-		t.Fatalf("first event = %+v, want reset frame with data", evs[0])
+	if !evs[0].HostGrid || evs[0].Frame == nil || evs[0].Frame.Frame != "reset" || evs[0].Frame.DataB64 == nil {
+		t.Fatalf("first event = %+v, want HostGrid=true reset frame with data", evs[0])
 	}
 	decoded, _ := base64.StdEncoding.DecodeString(*evs[0].Frame.DataB64)
 	if string(decoded) != "$ ready\r\n" {
 		t.Fatalf("initial screen = %q, want %q", string(decoded), "$ ready\r\n")
 	}
 
-	// TerminalSize reports unsupported pane.set_pty_size so the client locks to the remote grid.
-	if err := d.TerminalSize(context.Background(), "tok1", "stream1", 80, 24); err == nil {
-		t.Fatal("TerminalSize returned nil on ordinary herdr; want unsupported error")
+	// TerminalSize is a no-op on polled streams because HostGrid=true already tells the client.
+	if err := d.TerminalSize(context.Background(), "tok1", "stream1", 80, 24); err != nil {
+		t.Fatalf("TerminalSize returned unexpected error on polled stream: %v", err)
 	}
 
 	// Typing sends via pane.send_text and nudges the poller to emit the updated screen.
@@ -392,13 +393,13 @@ func TestOrdinaryHerdrPolledTerminalCarriesRemoteGrid(t *testing.T) {
 
 	evs := waitForFrames(1)
 	f0 := evs[0].Frame
-	if f0 == nil || f0.Frame != "reset" || f0.Cols == nil || f0.Rows == nil || *f0.Cols != 120 || *f0.Rows != 40 {
-		t.Fatalf("reset frame = %+v, want cols=120 rows=40", f0)
+	if !evs[0].HostGrid || f0 == nil || f0.Frame != "reset" || f0.Cols == nil || f0.Rows == nil || *f0.Cols != 120 || *f0.Rows != 40 {
+		t.Fatalf("reset event = %+v (frame=%+v), want HostGrid=true cols=120 rows=40", evs[0], f0)
 	}
 
-	// TerminalSize must report unsupported so the client keeps streamGrid.
-	if err := d.TerminalSize(context.Background(), "tok-grid", "stream-grid", 80, 24); err == nil {
-		t.Fatal("TerminalSize returned nil on ordinary herdr; want unsupported error so client keeps remote grid")
+	// TerminalSize is a no-op on polled streams; HostGrid=true on the reset frame locks the grid.
+	if err := d.TerminalSize(context.Background(), "tok-grid", "stream-grid", 80, 24); err != nil {
+		t.Fatalf("TerminalSize returned unexpected error on polled stream: %v", err)
 	}
 
 	// When the remote pane resizes and redraws, a resize frame must precede the data frame.
@@ -574,5 +575,137 @@ func TestOrdinaryHerdrReconnectPreservesFlag(t *testing.T) {
 	}
 	if !sawDrop {
 		t.Fatal("timed out waiting for reconnect state after closing SSH")
+	}
+}
+
+func TestResolveRemotePaneGrid(t *testing.T) {
+	mkList := func(paneID string, viewportRows uint64) *herdrapi.ResponseResultPaneList {
+		return &herdrapi.ResponseResultPaneList{
+			Panes: []herdrapi.PaneInfo{{
+				PaneID: paneID,
+				Scroll: &herdrapi.PaneScrollInfo{ViewportRows: viewportRows},
+			}},
+		}
+	}
+	mkLayout := func(paneID string, zoomed bool, focused string, areaW, areaH, rectW, rectH uint16) *herdrapi.ResponseResultPaneLayout {
+		return &herdrapi.ResponseResultPaneLayout{
+			Layout: herdrapi.PaneLayoutSnapshot{
+				FocusedPaneID: focused,
+				Zoomed:        zoomed,
+				Area:          herdrapi.PaneLayoutRect{Width: areaW, Height: areaH},
+				Panes: []herdrapi.PaneLayoutPane{{
+					PaneID: paneID,
+					Rect:   herdrapi.PaneLayoutRect{Width: rectW, Height: rectH},
+				}},
+			},
+		}
+	}
+
+	cases := []struct {
+		name     string
+		list     *herdrapi.ResponseResultPaneList
+		layout   *herdrapi.ResponseResultPaneLayout
+		text     string
+		wantCols uint16
+		wantRows uint16
+	}{
+		{
+			name:     "unsplit no client",
+			list:     mkList("w1:p1", 40),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 120, 40),
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "split down no client keeps 40 rows and area width 120",
+			list:     mkList("w1:p1", 40),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 60, 20),
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "split right no client keeps area width 120 when unresized",
+			list:     mkList("w1:p1", 40),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 60, 40),
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "split pane with borders uses rect width and viewport rows",
+			list:     mkList("w1:p2", 38),
+			layout:   mkLayout("w1:p2", false, "w1:p1", 120, 40, 60, 40),
+			wantCols: 60, wantRows: 38,
+		},
+		{
+			name:     "zoomed pane with client uses area width and viewport rows",
+			list:     mkList("w1:p1", 47),
+			layout:   mkLayout("w1:p1", true, "w1:p1", 134, 49, 67, 25),
+			wantCols: 134, wantRows: 47,
+		},
+		{
+			name:     "layout unavailable falls back to 120 cols instead of 80",
+			list:     mkList("w1:p1", 40),
+			layout:   nil,
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "wide ansi line prevents under-estimating columns",
+			list:     mkList("w1:p1", 23),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 120, 40),
+			text:     "\x1b[32m" + strings.Repeat("x", 150) + "\x1b[0m\n",
+			wantCols: 150, wantRows: 23,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cols, rows := resolveRemotePaneGrid("w1:p1", tc.list, tc.layout, tc.text)
+			if tc.name == "split pane with borders uses rect width and viewport rows" {
+				cols, rows = resolveRemotePaneGrid("w1:p2", tc.list, tc.layout, tc.text)
+			}
+			if cols != tc.wantCols || rows != tc.wantRows {
+				t.Fatalf("resolveRemotePaneGrid = %dx%d, want %dx%d", cols, rows, tc.wantCols, tc.wantRows)
+			}
+		})
+	}
+}
+
+func TestOrdinaryHerdrNewLinkSameMachinePreservesFlag(t *testing.T) {
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{"type": "agent_list", "agents": []map[string]any{}}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	if !d.State().OrdinaryHerdr {
+		t.Fatalf("initial state = %+v, want OrdinaryHerdr=true", d.State())
+	}
+	b := d.Board()
+	if b == nil {
+		t.Fatal("expected board")
+	}
+
+	// Verify Desk remembered ordinaryHerdr for this machine ID and carries it
+	// onto a new link for the same machine, not a different machine.
+	d.mu.Lock()
+	sameKnown := d.ordinaryByMachine[b.MachineID]
+	otherKnown := d.ordinaryByMachine["other-machine-id"]
+	d.mu.Unlock()
+	if !sameKnown {
+		t.Fatalf("expected ordinaryByMachine[%q] = true", b.MachineID)
+	}
+	if otherKnown {
+		t.Fatal("ordinaryByMachine leaked to an unrelated machine ID")
 	}
 }
