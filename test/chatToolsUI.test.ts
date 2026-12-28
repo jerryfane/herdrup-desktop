@@ -138,12 +138,10 @@ test("ChatTools start page fills from loaded reply messages, opens ChatFile via 
  const termEl = document.createElement("div");
  let page = 1;
  let notifyControls: (() => void) | null = null;
- let sharedPath = "";
  let disposed = false;
 
  const tools = new ChatTools({
   changed() {},
-  share: info => { sharedPath = info.path; },
   openViewer: file => {
    const el = document.createElement("div");
    el.textContent = `Viewer for ${file.title}`;
@@ -196,9 +194,7 @@ test("ChatTools start page fills from loaded reply messages, opens ChatFile via 
  findAll(tools.element, ".panel-float-btn[data-control-id=\"next\"]")[0]!.click();
  expect(findAll(tools.element, ".panel-float-value")[0]?.textContent).toBe("2 of 2");
 
- // Share and Full size buttons work in the top bar.
- findAll(tools.element, "button[aria-label=\"Share\"]")[0]!.click();
- expect(sharedPath).toBe("/shop/report.pdf");
+ // Full size stays in the top bar beside Share.
  const expandBtn = findAll(tools.element, "button[aria-label=\"Full size\"]")[0]!;
  expandBtn.click();
  expect(tools.isExpanded).toBe(true);
@@ -292,6 +288,45 @@ test("ChatToolPrompts groups prompts by Today/Yesterday and supports jump + reus
  firstReuse?.click();
  expect(jumped).toEqual(["p2"]);
  expect(reused).toEqual(["Update tools panel layout"]);
+});
+
+test("Your messages keeps searching past no-match pages and retries without losing the query", async () => {
+ const { ChatToolPrompts } = await import("../src/chatToolPrompts");
+ let enter!: () => void;
+ G.IntersectionObserver = class {
+  constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+  observe() { enter = () => this.callback([{ isIntersecting: true }]); }
+  disconnect() {}
+ };
+ const entry = (text: string) => ({ kind: "user" as const, id: text, text, ts_ms: Date.now() });
+ const entries = [entry("Latest")];
+ let page = 0;
+ const reused: string[] = [];
+ const prompts = new ChatToolPrompts({
+  async earlier() {
+   page++;
+   if (page === 2) return false;
+   entries.unshift(entry(page === 1 ? "Unrelated" : "Original NeedLE"));
+   prompts.update([...entries], page === 1);
+   return true;
+  },
+  jump() {},
+  reuse: text => reused.push(text),
+ });
+ prompts.update([...entries], true);
+ prompts.show();
+ const search = findAll(prompts.element, ".tool-search")[0]!;
+ search.value = "needle";
+ search.dispatchEvent(new Event("input"));
+ enter();
+ await new Promise<void>(resolve => setImmediate(resolve));
+ const retry = findAll(prompts.element, ".tool-action")[0]!;
+ expect(retry.textContent).toContain("Retry");
+ retry.click();
+ await new Promise<void>(resolve => setImmediate(resolve));
+ expect(findAll(prompts.element, ".tool-prompt-jump").map(n => n.text())).toEqual(["Original NeedLE"]);
+ findAll(prompts.element, ".tool-prompt-reuse")[0]!.click();
+ expect(reused).toEqual(["Original NeedLE"]);
 });
 
 test("ChatToolFiles defaults to Grid view and toggles cleanly to List view", async () => {
@@ -914,12 +949,19 @@ test("start page shows running local sites above files, updates live, opens on t
    terminalView: { element: termEl, selectTerminal: async () => {} } as never,
   }, { token: "t1", paneID: "p1" } as never, root);
   doc.body.append(tools.element as unknown as FakeElement);
-  tools.setChatFiles([chatFileFromPath("/work/report.pdf", { paneId: "p1", hostId: "h1" })]);
+  const report = chatFileFromPath("/work/report.pdf", { paneId: "p1", hostId: "h1" });
+  tools.setChatFiles([report]);
 
   // No sites yet -> no sites section rendered.
   tools.openStartPage();
   await Bun.sleep(15);
   expect(findAll(tools.element, ".panel-sites-section").length).toBe(0);
+
+  const original = findAll(tools.element, ".panel-file-thumb")[0]!;
+  const photo = chatFileFromPath("/work/photo.png");
+  tools.setChatFiles([photo, { ...report }]);
+  const image = findAll(tools.element, ".panel-file-thumb")[0]!;
+  expect(findAll(tools.element, ".panel-file-thumb")[1]).toBe(original);
 
   // A site starts -> live event updates start page and renders it ABOVE the files grid.
   sites = [
@@ -933,6 +975,11 @@ test("start page shows running local sites above files, updates live, opens on t
   const filesIdx = sections.findIndex(el => el.classList.contains("panel-files-grid"));
   expect(siteIdx).toBeGreaterThanOrEqual(0);
   expect(filesIdx).toBeGreaterThan(siteIdx);
+  expect(findAll(tools.element, ".panel-file-thumb")[0]).toBe(image);
+  tools.setChatFiles([{ ...photo, namedAt: photo.namedAt + 1 }]);
+  const refreshed = findAll(tools.element, ".panel-file-thumb");
+  expect(refreshed).toHaveLength(1);
+  expect(refreshed[0]).not.toBe(image);
 
   const cards = findAll(tools.element, ".panel-site-card");
   expect(cards.length).toBe(1);

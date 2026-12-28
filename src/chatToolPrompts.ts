@@ -1,3 +1,4 @@
+import { placeRows } from "./chatTail";
 import { toolPrompts, type ToolPrompt } from "./chatToolsModel";
 import type { Entry } from "./interactionModel";
 
@@ -30,6 +31,7 @@ export class ChatToolPrompts {
  private readonly sentinel: IntersectionObserver;
  private entries: readonly Entry[] = [];
  private prompts?: ToolPrompt[];
+ private rows = new Map<string, { prompt: ToolPrompt; start: number; row: HTMLElement }>();
  private active = false;
  private more = false;
  private loading = false;
@@ -56,10 +58,20 @@ export class ChatToolPrompts {
  }
  update(entries: readonly Entry[], more: boolean) {
   if (entries === this.entries && this.more === more) return;
-  this.entries = entries;
-  this.prompts = undefined;
+  if (entries !== this.entries) {
+   // Older pages normally prepend without changing the existing turns. A
+   // re-send or origin correction can also replace a turn, so check identity.
+   const added = entries.length - this.entries.length;
+   if (this.active && this.prompts && added > 0 && this.entries.every((e, i) => entries[i + added] === e)) {
+    for (const prompt of toolPrompts(entries.slice(0, added))) this.prompts.push(prompt);
+   } else {
+    this.prompts = undefined;
+   }
+   this.entries = entries;
+  }
   this.more = more;
-  if (this.active) this.render();
+  // A read updates us before its promise resolves. Paint the result once.
+  if (this.active && !this.loading) this.render();
  }
  show() { this.active = true; this.render(); }
  hide() { this.active = false; this.sentinel.disconnect(); }
@@ -68,6 +80,7 @@ export class ChatToolPrompts {
   this.sentinel.disconnect();
   this.entries = [];
   this.prompts = undefined;
+  this.rows.clear();
   this.loading = this.more = this.failed = false;
   this.field.value = "";
   this.list.replaceChildren();
@@ -78,17 +91,30 @@ export class ChatToolPrompts {
   this.loading = true;
   this.failed = false;
   this.sentinel.disconnect();
-  this.status.textContent = "Searching history…";
-  const advanced = await this.actions.earlier();
-  if (generation !== this.generation) return;
-  this.loading = false;
-  this.failed = !advanced && this.more;
-  if (this.active) this.render();
+  this.status.textContent = this.field.value.trim() ? "Searching history…" : "Loading prompts…";
+  for (;;) {
+   const advanced = await this.actions.earlier();
+   if (generation !== this.generation) return;
+   this.loading = false;
+   this.failed = !advanced && this.more;
+   if (!this.active) return;
+   // No match yet: the sentinel is still the only row. Don't wait for two
+   // layout/observer turns between every pair of network requests.
+   const query = this.field.value.trim().toLowerCase();
+   if (this.more && advanced && !this.rows.size && query &&
+       !(this.prompts ??= toolPrompts(this.entries)).some(p => p.text.toLowerCase().includes(query))) {
+    this.loading = true;
+    continue;
+   }
+   this.render();
+   return;
+  }
  }
  private render() {
   this.sentinel.disconnect();
   const query = this.field.value.trim().toLowerCase();
-  const fragment = document.createDocumentFragment();
+  const nodes: HTMLElement[] = [];
+  const rows: typeof this.rows = new Map();
   const now = new Date();
   let day = "";
   for (const prompt of this.prompts ??= toolPrompts(this.entries)) {
@@ -100,7 +126,13 @@ export class ChatToolPrompts {
     day = current;
     const heading = document.createElement("h3");
     heading.textContent = dayGroupLabel(date, now);
-    fragment.append(heading);
+    nodes.push(heading);
+   }
+   const previous = this.rows.get(prompt.id);
+   if (previous && previous.prompt.text === prompt.text && previous.prompt.time === prompt.time && previous.start === start) {
+    rows.set(prompt.id, previous);
+    nodes.push(previous.row);
+    continue;
    }
    const row = document.createElement("div");
    row.className = "tool-prompt";
@@ -129,9 +161,11 @@ export class ChatToolPrompts {
    right.append(time, reuse);
 
    row.append(jump, right);
-   fragment.append(row);
+   rows.set(prompt.id, { prompt, start, row });
+   nodes.push(row);
   }
-  const empty = !fragment.childElementCount;
+  this.rows = rows;
+  const empty = !rows.size;
   if (this.more || empty) {
    if (this.more && this.failed) {
     const retry = document.createElement("button");
@@ -143,9 +177,9 @@ export class ChatToolPrompts {
     this.status.textContent = this.more ? (query ? "Searching history…" : "Loading prompts…")
      : query ? "No matching prompts" : "No prompts in this conversation yet";
    }
-   fragment.append(this.status);
+   nodes.push(this.status);
   }
-  this.list.replaceChildren(fragment);
+  placeRows(this.list, nodes);
   if (this.more && !this.failed && !this.loading) this.sentinel.observe(this.status);
  }
 }

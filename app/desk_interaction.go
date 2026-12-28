@@ -1702,9 +1702,10 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 	return TerminalHistoryPage{Page: &page}, nil
 }
 
-// transcriptPageBytes is the budget for a newest or older transcript page where herdr supports it
-// (CONTRACT-net.md §3's suggested first page). The newest turn is always sent whole.
+// Keep first paint small on slow links. Once the Inbox is open, fetch more history
+// per round trip: finding one prompt can otherwise take many pages of tool output.
 const transcriptPageBytes = 32 * 1024
+const inboxHistoryBytes = 256 * 1024
 
 // ChatTranscript returns protocol JSON so unknown transcript variants survive the
 // binding generator; the frontend renders them as explicit unsupported entries.
@@ -1785,11 +1786,11 @@ func (d *Desk) transcript(ctx context.Context, token, after, before, subagent, r
 		}
 		p.Topic = &topic
 	}
-	// A newest or older page is held to transcriptPageBytes where herdr can (slow-network fix 5,
-	// herdr #409): one turn can be 130 KB, and the first page on a slow link waits for all of it.
-	// A tail read (after) ignores it, so it is not sent there.
 	if after == "" && v.pageBudget {
 		budget := uint32(transcriptPageBytes)
+		if before != "" && topic == "" && subagent == "" && review == "" {
+			budget = inboxHistoryBytes
+		}
 		p.MaxBytes = &budget
 	}
 	// Handovers between the Inbox and its topics as `relay` entries (herdr #521), drawn as

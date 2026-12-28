@@ -3,7 +3,7 @@ import {
  directoryContains,
  isBroadDirectory,
  normalizeScopePath,
- scopeToolTerminals,
+ orderToolTerminals,
  type ScopedTerminal,
  type TerminalScopeContext,
 } from "../src/chatToolTerminalsScope";
@@ -12,267 +12,190 @@ interface Case {
  name: string;
  context: TerminalScopeContext;
  terminals: ScopedTerminal[];
- pinned?: string[];
- showAll?: boolean;
- expectedVisible: string[];
- expectedHiddenCount: number;
- expectedScopingActive: boolean;
- expectedNoneBelong: boolean;
+ expectedOrder: string[];
 }
 
 const CASES: Case[] = [
  {
-  name: "1. exact directory match",
+  name: "1. exact directory match prioritized before others",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/a/b" },
-   { paneID: "p2", machineID: "m1", cwd: "/x/y" },
+   { paneID: "p1", machineID: "m1", cwd: "/x/y" },
+   { paneID: "p2", machineID: "m1", cwd: "/a/b" },
   ],
-  expectedVisible: ["p1"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p1"],
  },
  {
-  name: "2. subdirectory match",
+  name: "2. subdirectory match prioritized before parent and unrelated dirs",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/a/b/sub/dir" },
-   { paneID: "p2", machineID: "m1", cwd: "/a" },
+   { paneID: "p1", machineID: "m1", cwd: "/a" },
+   { paneID: "p2", machineID: "m1", cwd: "/a/b/sub/dir" },
+   { paneID: "p3", machineID: "m1", cwd: "/z" },
   ],
-  expectedVisible: ["p1"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p1", "p3"],
  },
  {
-  name: "3. sibling prefix rejected",
+  name: "3. sibling prefix is not prioritized",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
    { paneID: "p1", machineID: "m1", cwd: "/a/bc" },
    { paneID: "p2", machineID: "m1", cwd: "/a/b" },
   ],
-  expectedVisible: ["p2"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p1"],
  },
  {
-  name: "4. trailing slashes normalized",
+  name: "4. trailing slashes normalized while preserving server order",
   context: { machineID: "m1", agentDirs: ["/a/b///"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/a/b/" },
-   { paneID: "p2", machineID: "m1", cwd: "/a/b/c/" },
+   { paneID: "p1", machineID: "m1", cwd: "/x/y" },
+   { paneID: "p2", machineID: "m1", cwd: "/a/b/" },
+   { paneID: "p3", machineID: "m1", cwd: "/a/b/c/" },
   ],
-  expectedVisible: ["p1", "p2"],
-  expectedHiddenCount: 0,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p3", "p1"],
  },
  {
-  name: "5. root directory never matches",
+  name: "5. root directory never matches and preserves server order",
   context: { machineID: "m1", agentDirs: ["/"] },
   terminals: [
    { paneID: "p1", machineID: "m1", cwd: "/a/b" },
    { paneID: "p2", machineID: "m1", cwd: "/" },
   ],
-  expectedVisible: [],
-  expectedHiddenCount: 2,
-  expectedScopingActive: true,
-  expectedNoneBelong: true,
+  expectedOrder: ["p1", "p2"],
  },
  {
   name: "6. home directory /root never matches",
   context: { machineID: "m1", agentDirs: ["/root"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/root/proj" },
-   { paneID: "p2", machineID: "m1", cwd: "/root" },
+   { paneID: "p1", machineID: "m1", cwd: "/other" },
+   { paneID: "p2", machineID: "m1", cwd: "/root/proj" },
+   { paneID: "p3", machineID: "m1", cwd: "/root" },
   ],
-  expectedVisible: [],
-  expectedHiddenCount: 2,
-  expectedScopingActive: true,
-  expectedNoneBelong: true,
+  expectedOrder: ["p1", "p2", "p3"],
  },
  {
   name: "7. home directory /Users/alice never matches",
   context: { machineID: "m1", agentDirs: ["/Users/alice"] },
-  terminals: [{ paneID: "p1", machineID: "m1", cwd: "/Users/alice/proj" }],
-  expectedVisible: [],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: true,
+  terminals: [
+   { paneID: "p1", machineID: "m1", cwd: "/tmp" },
+   { paneID: "p2", machineID: "m1", cwd: "/Users/alice/proj" },
+  ],
+  expectedOrder: ["p1", "p2"],
  },
  {
   name: "8. home directory /home/alice never matches",
   context: { machineID: "m1", agentDirs: ["/home/alice"] },
-  terminals: [{ paneID: "p1", machineID: "m1", cwd: "/home/alice/proj" }],
-  expectedVisible: [],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: true,
+  terminals: [
+   { paneID: "p1", machineID: "m1", cwd: "/tmp" },
+   { paneID: "p2", machineID: "m1", cwd: "/home/alice/proj" },
+  ],
+  expectedOrder: ["p1", "p2"],
  },
  {
   name: "9. explicit custom homeDir never matches",
   context: { machineID: "m1", agentDirs: ["/srv/me"], homeDir: "/srv/me" },
-  terminals: [{ paneID: "p1", machineID: "m1", cwd: "/srv/me/app" }],
-  expectedVisible: [],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: true,
+  terminals: [
+   { paneID: "p1", machineID: "m1", cwd: "/tmp" },
+   { paneID: "p2", machineID: "m1", cwd: "/srv/me/app" },
+  ],
+  expectedOrder: ["p1", "p2"],
  },
  {
-  name: "10. unknown / empty agent directory",
+  name: "10. unknown / empty agent directory preserves server order",
   context: { machineID: "m1", agentDirs: [""] },
-  terminals: [{ paneID: "p1", machineID: "m1", cwd: "/a/b" }],
-  expectedVisible: [],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: true,
+  terminals: [
+   { paneID: "p1", machineID: "m1", cwd: "/a/b" },
+   { paneID: "p2", machineID: "m1", cwd: "/c/d" },
+  ],
+  expectedOrder: ["p1", "p2"],
  },
  {
-  name: "11. other machine rejected even with same cwd",
+  name: "11. other machine is not prioritized even with same cwd",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
    { paneID: "p1", machineID: "m2", cwd: "/a/b" },
    { paneID: "p2", machineID: "m1", cwd: "/a/b" },
   ],
-  expectedVisible: ["p2"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p1"],
  },
  {
-  name: "12. selected outsider stays visible in original order",
-  context: { machineID: "m1", agentDirs: ["/a/b"] },
-  terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/x/y" },
-   { paneID: "p2", machineID: "m1", cwd: "/a/b" },
-   { paneID: "p3", machineID: "m1", cwd: "/z" },
-  ],
-  pinned: ["p1"],
-  expectedVisible: ["p1", "p2"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
- },
- {
-  name: "13. showAll reveals hidden in original order and keeps hiddenCount",
-  context: { machineID: "m1", agentDirs: ["/a/b"] },
-  terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/x/y" },
-   { paneID: "p2", machineID: "m1", cwd: "/a/b" },
-   { paneID: "p3", machineID: "m1", cwd: "/z" },
-  ],
-  showAll: true,
-  expectedVisible: ["p1", "p2", "p3"],
-  expectedHiddenCount: 2,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
- },
- {
-  name: "14. HerdrUp folder sibling agent dir matches",
+  name: "12. HerdrUp folder sibling agent dirs prioritized while preserving server order in each group",
   context: { machineID: "m1", agentDirs: ["/a/b", "/c/d"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/a/b" },
+   { paneID: "p1", machineID: "m1", cwd: "/e/f" },
    { paneID: "p2", machineID: "m1", cwd: "/c/d/sub" },
-   { paneID: "p3", machineID: "m1", cwd: "/e/f" },
+   { paneID: "p3", machineID: "m1", cwd: "/g/h" },
+   { paneID: "p4", machineID: "m1", cwd: "/a/b" },
   ],
-  expectedVisible: ["p1", "p2"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p4", "p1", "p3"],
  },
  {
-  name: "15. older server without cwd on any terminal shows everything with no control",
+  name: "13. older server without cwd on any terminal preserves server order",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
    { paneID: "p1", machineID: "m1", cwd: "" },
    { paneID: "p2", machineID: "m1" },
   ],
-  expectedVisible: ["p1", "p2"],
-  expectedHiddenCount: 0,
-  expectedScopingActive: false,
-  expectedNoneBelong: false,
+  expectedOrder: ["p1", "p2"],
  },
  {
-  name: "16. empty terminal list",
+  name: "14. empty terminal list",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [],
-  expectedVisible: [],
-  expectedHiddenCount: 0,
-  expectedScopingActive: false,
-  expectedNoneBelong: false,
+  expectedOrder: [],
  },
  {
-  name: "17. terminal without cwd mixed with modern terminals is hidden unless pinned",
+  name: "15. terminal without cwd stays visible after matching terminals",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/a/b" },
-   { paneID: "p2", machineID: "m1", cwd: "" },
+   { paneID: "p1", machineID: "m1", cwd: "" },
+   { paneID: "p2", machineID: "m1", cwd: "/a/b" },
   ],
-  expectedVisible: ["p1"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p1"],
  },
  {
-  name: "18. cwd matches even after cd moved foregroundCwd elsewhere",
+  name: "16. cwd matches even after cd moved foregroundCwd elsewhere",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/a/b", foregroundCwd: "/tmp" },
-   { paneID: "p2", machineID: "m1", cwd: "/x/y", foregroundCwd: "/z" },
+   { paneID: "p1", machineID: "m1", cwd: "/x/y", foregroundCwd: "/z" },
+   { paneID: "p2", machineID: "m1", cwd: "/a/b", foregroundCwd: "/tmp" },
   ],
-  expectedVisible: ["p1"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p1"],
  },
  {
-  name: "19. foregroundCwd matches when cwd is elsewhere",
+  name: "17. foregroundCwd matches when cwd is elsewhere",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", cwd: "/tmp", foregroundCwd: "/a/b/sub" },
-   { paneID: "p2", machineID: "m1", cwd: "/x/y", foregroundCwd: "/z" },
+   { paneID: "p1", machineID: "m1", cwd: "/x/y", foregroundCwd: "/z" },
+   { paneID: "p2", machineID: "m1", cwd: "/tmp", foregroundCwd: "/a/b/sub" },
   ],
-  expectedVisible: ["p1"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p2", "p1"],
  },
  {
-  name: "20. neither cwd nor foregroundCwd matches",
-  context: { machineID: "m1", agentDirs: ["/a/b"] },
-  terminals: [{ paneID: "p1", machineID: "m1", cwd: "/tmp", foregroundCwd: "/x/y" }],
-  expectedVisible: [],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: true,
- },
- {
-  name: "21. foregroundCwd alone activates scoping and matches",
+  name: "18. neither cwd nor foregroundCwd matches preserves server order",
   context: { machineID: "m1", agentDirs: ["/a/b"] },
   terminals: [
-   { paneID: "p1", machineID: "m1", foregroundCwd: "/a/b" },
-   { paneID: "p2", machineID: "m1", foregroundCwd: "/x/y" },
+   { paneID: "p1", machineID: "m1", cwd: "/tmp", foregroundCwd: "/x/y" },
+   { paneID: "p2", machineID: "m1", cwd: "/var", foregroundCwd: "/opt" },
   ],
-  expectedVisible: ["p1"],
-  expectedHiddenCount: 1,
-  expectedScopingActive: true,
-  expectedNoneBelong: false,
+  expectedOrder: ["p1", "p2"],
+ },
+ {
+  name: "19. foregroundCwd alone prioritizes matching terminals",
+  context: { machineID: "m1", agentDirs: ["/a/b"] },
+  terminals: [
+   { paneID: "p1", machineID: "m1", foregroundCwd: "/x/y" },
+   { paneID: "p2", machineID: "m1", foregroundCwd: "/a/b" },
+  ],
+  expectedOrder: ["p2", "p1"],
  },
 ];
 
-describe("scopeToolTerminals", () => {
+describe("orderToolTerminals", () => {
  for (const tc of CASES) {
   test(tc.name, () => {
-   const got = scopeToolTerminals(tc.terminals, tc.context, {
-    pinnedPaneIDs: tc.pinned ? new Set(tc.pinned) : undefined,
-    showAll: tc.showAll,
-   });
-   expect(got.visible.map(t => t.paneID)).toEqual(tc.expectedVisible);
-   expect(got.hiddenCount).toBe(tc.expectedHiddenCount);
-   expect(got.scopingActive).toBe(tc.expectedScopingActive);
-   expect(got.noneBelong).toBe(tc.expectedNoneBelong);
+   const got = orderToolTerminals(tc.terminals, tc.context);
+   expect(got.map(t => t.paneID)).toEqual(tc.expectedOrder);
   });
  }
 

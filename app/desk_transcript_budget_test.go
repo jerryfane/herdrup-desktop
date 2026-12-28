@@ -9,9 +9,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 )
 
-// Slow-network fix 5 (herdr #409): a newest or older transcript page asks for at most
-// transcriptPageBytes where herdr advertises transcript_max_bytes; a tail read (after) and a
-// herdr without the capability get no max_bytes.
+// First paint stays small; older Inbox reads make more progress per round trip.
 func TestTranscriptPagesCarryAByteBudgetOnlyWhereHerdrTakesOne(t *testing.T) {
 	for _, supported := range []bool{true, false} {
 		var mu sync.Mutex
@@ -39,9 +37,11 @@ func TestTranscriptPagesCarryAByteBudgetOnlyWhereHerdrTakesOne(t *testing.T) {
 		if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "view"); err != nil {
 			t.Fatal(err)
 		}
-		pages := []struct{ after, before, heldFrom string }{{"", "", ""}, {"", "older", ""}, {"2", "", "b1"}, {"2", "", ""}}
+		pages := []struct{ after, before, heldFrom, subagent string }{
+			{}, {before: "older"}, {after: "2", heldFrom: "b1"}, {after: "2"}, {before: "older", subagent: "child"},
+		}
 		for _, page := range pages {
-			if _, err := d.ChatTranscript(context.Background(), "view", page.after, page.before, "", page.heldFrom); err != nil {
+			if _, err := d.ChatTranscript(context.Background(), "view", page.after, page.before, page.subagent, page.heldFrom); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -53,12 +53,19 @@ func TestTranscriptPagesCarryAByteBudgetOnlyWhereHerdrTakesOne(t *testing.T) {
 			held[i] = p["held_from"]
 		}
 		mu.Unlock()
-		want := []any{nil, nil, nil, nil}
-		if supported {
-			want = []any{float64(transcriptPageBytes), float64(transcriptPageBytes), nil, nil}
+		if len(got) != len(pages) {
+			t.Fatalf("received %d page requests, want %d", len(got), len(pages))
 		}
-		if len(got) != 4 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] || got[3] != want[3] {
-			t.Fatalf("supported %v: max_bytes newest/older/tail = %v, want %v", supported, got, want)
+		if supported {
+			older, ok := got[1].(float64)
+			if !ok || older <= transcriptPageBytes || older > 256*1024 || got[0] != float64(transcriptPageBytes) || got[4] != got[0] {
+				t.Fatalf("expected a larger bounded Inbox history budget only, got %v", got)
+			}
+		}
+		for i, budget := range got {
+			if (!supported || pages[i].after != "") && budget != nil {
+				t.Fatalf("unexpected max_bytes for request %d: %v", i, budget)
+			}
 		}
 		// herdr #430: every tail read says what the chat holds, "" for the whole session; the
 		// newest and older pages carry no held_from.

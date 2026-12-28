@@ -1,4 +1,4 @@
-import { parseAttachmentPrompt } from "./chatAttachments";
+import { concisePromptCaption } from "./chatCommentDisplay";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { isSecretFilename } from "./chatFilePolicy";
 import { isMine } from "./chatJumpMine";
@@ -15,8 +15,7 @@ export function toolPrompts(entries: readonly Entry[]): ToolPrompt[] {
   // History includes unmarked prompts typed at the terminal as well as app
   // sends. Only the jump-to-my-last-send shortcut requires an explicit mark.
   if (isMine(entry, false)) {
-   const raw = entry.text ?? "";
-   const text = parseAttachmentPrompt(raw)?.caption ?? raw;
+   const text = concisePromptCaption(entry.text ?? "");
    if (!text.trim()) continue;
    current = { id: entry.id, time: entry.ts_ms, text };
    prompts.push(current);

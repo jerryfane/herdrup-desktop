@@ -2,6 +2,7 @@ import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { DOCUMENT_SIZE_LIMITS, isSecretFilePath } from "./chatFilePolicy";
+import { inferMimeFromPath } from "./chatToolsModel";
 
 export const RANGE_CHUNK_BYTES = 512 * 1024; // 512 KiB per range call (<= 1 MiB server cap)
 
@@ -506,8 +507,24 @@ export function formatFileSize(bytes?: number): string {
 }
 
 export function safeDownloadName(name: string): string {
-  const base = name.slice(name.lastIndexOf("/") + 1).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, "_").trim();
+  const slash = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  const base = name.slice(slash + 1).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, "_").trim();
   return base || "file";
+}
+
+function resolveShareMime(file: Pick<ChatFile, "path" | "title" | "mime">, blobType?: string): string {
+  const clean = (raw?: string) => (raw ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const fromBlob = clean(blobType);
+  if (fromBlob && fromBlob !== "application/octet-stream") return fromBlob;
+  const fromFile = clean(file.mime);
+  if (fromFile && fromFile !== "application/octet-stream") return fromFile;
+  const inferred = inferMimeFromPath(file.path || file.title);
+  if (inferred && inferred !== "application/octet-stream") return inferred;
+  return fromBlob || fromFile || "application/octet-stream";
+}
+
+function isAbortError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError";
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -523,44 +540,44 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Save any ChatFile to disk (uses already-loaded bytes/blob or fetches via range reads). */
-export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
-  if (isSecretFilePath(file.path)) throw new Error("Secret files cannot be saved.");
-  let blob: Blob;
-  if (data instanceof Blob) {
-    blob = data;
-  } else if (data) {
-    blob = new Blob([toBlobPart(data)], { type: file.mime || "application/octet-stream" });
-  } else {
-    const loaded = await loadFileBytes(file);
-    blob = new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "application/octet-stream" });
-  }
-  triggerBlobDownload(blob, file.title || file.path);
+function exportBlob(file: ChatFile, data: Uint8Array | Blob, mime?: string): Blob {
+  const size = data instanceof Blob ? data.size : data.byteLength;
+  const limit = FILE_SIZE_LIMITS[file.kind];
+  if (size > limit) throw new Error(`This file (${formatFileSize(size)}) is larger than the ${formatFileSize(limit)} viewer limit.`);
+  const type = resolveShareMime(file, data instanceof Blob ? data.type : mime);
+  if (data instanceof Blob) return data.type === type ? data : data.slice(0, size, type);
+  return new Blob([toBlobPart(data)], { type });
 }
 
-/** Share any ChatFile via Web Share API when supported, falling back to Save. */
-export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
-  if (isSecretFilePath(file.path)) throw new Error("Secret files cannot be shared.");
-  const filename = safeDownloadName(file.title || file.path);
-  let blob: Blob;
-  if (data instanceof Blob) {
-    blob = data;
-  } else if (data) {
-    blob = new Blob([toBlobPart(data)], { type: file.mime || "application/octet-stream" });
-  } else {
-    const loaded = await loadFileBytes(file);
-    blob = new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "application/octet-stream" });
+async function readExportBlob(file: ChatFile): Promise<Blob> {
+  const loaded = await loadFileBytes(file);
+  if (!loaded.bytes.length && loaded.mediaUrl) {
+    if (!customSource) void Desk.releaseChatMedia([loaded.mediaUrl]).catch(() => {});
+    throw new Error("This server only supports streaming the file.");
   }
-  const mime = blob.type || file.mime || "application/octet-stream";
+  return exportBlob(file, loaded.bytes, loaded.mime);
+}
+
+export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
+  if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be saved.");
+  const blob = data ? exportBlob(file, data) : await readExportBlob(file);
+  triggerBlobDownload(blob, file.path || file.title);
+}
+
+/** Keep a loaded preview in the click's user activation; never share a server path as text. */
+export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
+  if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be shared.");
+  const filename = safeDownloadName(file.path || file.title);
+  const blob = data ? exportBlob(file, data) : await readExportBlob(file);
   if (typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
-    const shareFile = new File([blob], filename, { type: mime });
+    const files = [new File([blob], filename, { type: blob.type })];
     try {
-      if (!navigator.canShare || navigator.canShare({ files: [shareFile] })) {
-        await navigator.share({ files: [shareFile], title: file.title || filename });
+      if (!navigator.canShare || navigator.canShare({ files })) {
+        await navigator.share({ files, title: filename });
         return;
       }
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") return;
+      if (isAbortError(err)) return;
     }
   }
   triggerBlobDownload(blob, filename);

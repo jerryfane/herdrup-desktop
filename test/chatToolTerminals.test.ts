@@ -507,7 +507,7 @@ describe("ChatToolTerminals", () => {
   } finally { WebLinksAddon.prototype.activate = realActivate; }
  });
 
- test("scopes toolbar terminals to agent dirs with Show all / Show fewer, keeps selected outsider and newly created terminal visible, and handles none-belong", async () => {
+ test("shows all authorized terminals in prioritized order with no Show all toggle or empty note and never opens runtimes just to list", async () => {
   const existing: TerminalPane[] = [
    { paneID: "pane-other-1", label: "Other 1", cwd: "/root/other" },
    { paneID: "pane-mine", label: "Build", cwd: "/root/project/sub" },
@@ -559,38 +559,24 @@ describe("ChatToolTerminals", () => {
 
   const rootEl = ctrl.element as unknown as FakeElement;
   const tabKeys = () => rootEl.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
-  const toggle = rootEl.all().find(n => n.className === "ctt-scope-toggle")!;
-  const emptyNote = rootEl.all().find(n => n.className === "ctt-scope-empty")!;
 
-  // Filtered by default: only Agent + pane-mine; 2 hidden.
-  expect(tabKeys()).toEqual(["__agent__", "pane-mine"]);
-  expect(toggle.hidden).toBe(false);
-  expect(toggle.textContent).toBe("Show all (2)");
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(emptyNote.hidden).toBe(true);
+  // Agent first, then matching project terminal, then others in server order; no toggle or empty note.
+  expect(tabKeys()).toEqual(["__agent__", "pane-mine", "pane-other-1", "pane-other-2"]);
+  expect(rootEl.all().find(n => n.className === "ctt-scope-toggle")).toBeUndefined();
+  expect(rootEl.all().find(n => n.className === "ctt-scope-empty")).toBeUndefined();
+  // Listing never opens any shell runtime.
+  expect(calls.filter(c => c.method === "Desk.OpenTerminalView").length).toBe(0);
 
-  // Show all reveals all in original order.
-  toggle.click();
-  expect(tabKeys()).toEqual(["__agent__", "pane-other-1", "pane-mine", "pane-other-2"]);
-  expect(toggle.textContent).toBe("Show fewer");
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-
-  // Select outsider, then Show fewer: selected outsider stays visible, hidden count drops to 1.
-  ctrl.selectTab("pane-other-1");
-  await settle();
-  toggle.click();
-  expect(tabKeys()).toEqual(["__agent__", "pane-other-1", "pane-mine"]);
-  expect(toggle.textContent).toBe("Show all (1)");
-
-  // Creating a new terminal from here makes it visible immediately even if its cwd is outside agent dir.
+  // Creating a new terminal makes it visible and selected immediately even if its cwd is outside agent dir.
   await ctrl.createShell();
   await settle();
-  expect(tabKeys()).toEqual(["__agent__", "pane-mine", "pane-created"]);
-  expect(toggle.textContent).toBe("Show all (2)");
+  expect(tabKeys()).toEqual(["__agent__", "pane-mine", "pane-other-1", "pane-other-2", "pane-created"]);
+  expect(ctrl.selectedTerminalID).toBe("pane-created");
+  expect(calls.filter(c => c.method === "Desk.OpenTerminalView").length).toBe(1);
 
   ctrl.dispose();
 
-  // None belong: shows plain note + Show all (N), and fresh visit resets showAll to false.
+  // Even when no terminal matches the agent's dir, every authorized terminal stays visible in server order.
   const noneCtrl = new mod.ChatToolTerminals({
    target: { machineID: "m1", session: "", paneID: "pane-agent-2" },
    agentPaneID: "pane-agent-2",
@@ -608,10 +594,15 @@ describe("ChatToolTerminals", () => {
   await settle();
 
   const noneRoot = noneCtrl.element as unknown as FakeElement;
-  expect(noneRoot.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey)).toEqual(["__agent__"]);
-  expect(noneRoot.all().find(n => n.className === "ctt-scope-empty")!.hidden).toBe(false);
-  expect(noneRoot.all().find(n => n.className === "ctt-scope-toggle")!.hidden).toBe(false);
-  expect(noneRoot.all().find(n => n.className === "ctt-scope-toggle")!.textContent).toBe("Show all (4)");
+  expect(noneRoot.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey)).toEqual([
+   "__agent__",
+   "pane-other-1",
+   "pane-mine",
+   "pane-other-2",
+   "pane-created",
+  ]);
+  expect(noneRoot.all().find(n => n.className === "ctt-scope-toggle")).toBeUndefined();
+  expect(noneRoot.all().find(n => n.className === "ctt-scope-empty")).toBeUndefined();
 
   noneCtrl.dispose();
  });
@@ -679,13 +670,13 @@ describe("ChatToolTerminals", () => {
   expect(createCalls[1]!.args[1]).toBe("");
  });
 
- test("1284: setScopeDirs updates scope live without losing Show all or re-rendering on identical dirs", async () => {
+ test("1284: setScopeDirs reprioritizes live without re-rendering on identical dirs", async () => {
   handlers = {
    "Desk.Terminals": () => ({
     panes: [
-     { paneID: "pane-alpha", label: "Alpha", cwd: "/work/alpha" },
-     { paneID: "pane-beta", label: "Beta", cwd: "/work/beta" },
      { paneID: "pane-gamma", label: "Gamma", cwd: "/work/gamma" },
+     { paneID: "pane-beta", label: "Beta", cwd: "/work/beta" },
+     { paneID: "pane-alpha", label: "Alpha", cwd: "/work/alpha" },
     ],
     supported: true,
    }),
@@ -710,32 +701,23 @@ describe("ChatToolTerminals", () => {
 
   const root = ctrl.element as unknown as FakeElement;
   const tablist = root.all().find(n => n.className === "ctt-tablist")!;
-  const toggle = root.all().find(n => n.className === "ctt-scope-toggle")!;
   const tabKeys = () => root.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
 
-  // Initially only alpha belongs; beta and gamma are hidden.
-  expect(tabKeys()).toEqual(["__agent__", "pane-alpha"]);
-  expect(toggle.textContent).toBe("Show all (2)");
+  // Initially alpha is prioritized before gamma and beta (which keep server order).
+  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-gamma", "pane-beta"]);
 
-  // Folder document loads with sibling beta -> beta becomes visible immediately.
+  // Folder document loads with sibling beta -> beta and alpha are prioritized in server order ahead of gamma.
   ctrl.setScopeDirs(["/work/alpha", "/work/beta"]);
-  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-beta"]);
-  expect(toggle.textContent).toBe("Show all (1)");
+  expect(tabKeys()).toEqual(["__agent__", "pane-beta", "pane-alpha", "pane-gamma"]);
 
-  // Identical dirs do not re-render/recount the tablist.
+  // Identical dirs do not re-render the tablist.
   const firstTabBefore = tablist.children[0];
   ctrl.setScopeDirs(["/work/alpha", "/work/beta"]);
   expect(tablist.children[0]).toBe(firstTabBefore);
 
-  // Per-visit Show all choice is preserved across subsequent folder changes.
-  toggle.click();
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-beta", "pane-gamma"]);
-
+  // Narrowing scope back demotes beta without hiding it.
   ctrl.setScopeDirs(["/work/alpha"]);
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  expect(toggle.textContent).toBe("Show fewer");
-  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-beta", "pane-gamma"]);
+  expect(tabKeys()).toEqual(["__agent__", "pane-alpha", "pane-gamma", "pane-beta"]);
 
   ctrl.dispose();
  });
@@ -827,35 +809,21 @@ describe("ChatToolTerminals", () => {
   ctrl.dispose();
  });
 
- test("1286: an older terminal list never removes a newer created pane's always-visible mark", async () => {
-  let resolveOlderList!: (v: unknown) => void;
-  let listCount = 0;
+ test("keyboard navigation and selection scroll only the tablist horizontally without moving ancestors", async () => {
   handlers = {
-   "Desk.Terminals": () => {
-    listCount++;
-    if (listCount === 1) {
-     return new Promise(resolve => { resolveOlderList = resolve; });
-    }
-    return {
-     panes: [
-      { paneID: "pane-other", label: "Other", cwd: "/work/other" },
-      { paneID: "pane-created", label: "Terminal 1", cwd: "/root" },
-     ],
-     supported: true,
-    };
-   },
-   "Desk.OpenCreation": () => undefined,
-   "Desk.CreateTerminal": () => ({
-    phase: "started",
-    terminal: { paneID: "pane-created", label: "Terminal 1", cwd: "/root" },
-    message: "",
+   "Desk.Terminals": () => ({
+    panes: [
+     { paneID: "pane-1", label: "Build", cwd: "/work/app" },
+     { paneID: "pane-2", label: "Tests", cwd: "/work/other" },
+     { paneID: "pane-3", label: "Logs", cwd: "/work/other" },
+    ],
+    supported: true,
    }),
-   "Desk.CloseCreation": () => undefined,
    "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({
     token,
     paneID: (target as { paneID: string }).paneID,
-    name: "Terminal 1",
-    heading: "Terminal 1",
+    name: "Shell",
+    heading: "Shell",
     group: "terminal",
     status: "Terminal",
     guest: false,
@@ -871,9 +839,8 @@ describe("ChatToolTerminals", () => {
   const ctrl = new mod.ChatToolTerminals({
    target: { machineID: "m1", session: "", paneID: "pane-agent" },
    agentPaneID: "pane-agent",
-   agentTitle: "Broad Agent",
-   agentCwd: "/root",
-   agentScopeDirs: ["/root"],
+   agentTitle: "Agent",
+   agentScopeDirs: ["/work/app"],
    canType: true,
    canList: true,
    canCreate: true,
@@ -882,38 +849,52 @@ describe("ChatToolTerminals", () => {
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
-  // 1. Opening starts an initial list request (deferred).
-  ctrl.setVisible(true);
-  // 2. Quick click on + finishes before that older list arrives.
-  await ctrl.createShell();
-  await settle();
-  // 3. The older list arrives without pane-created (via onTerminalsUpdated or resolving the initial list).
-  resolveOlderList({
-   panes: [{ paneID: "pane-other", label: "Other", cwd: "/work/other" }],
-   supported: true,
-  });
-  await settle();
-  // 4. A fresh list brings pane-created back; it must still be visible without Show all.
-  await ctrl.refreshTerminals();
-  await settle();
-
   const root = ctrl.element as unknown as FakeElement;
-  const tabKeys = root.all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
-  expect(tabKeys).toEqual(["__agent__", "pane-created"]);
+  const tablist = root.all().find(n => n.className === "ctt-tablist")!;
+  tablist.clientWidth = 200;
+  (tablist as unknown as { scrollLeft: number }).scrollLeft = 0;
+
+  // Give each rendered tab a deterministic horizontal layout via live getBoundingClientRect.
+  const patchRects = () => {
+   (tablist as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+    ({ left: 0, right: 200, width: 200, top: 0, bottom: 32, height: 32 } as DOMRect);
+   tablist.children.forEach((child, index) => {
+    (child as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => {
+     const scroll = (tablist as unknown as { scrollLeft: number }).scrollLeft;
+     const left = index * 100 - scroll;
+     return { left, right: left + 95, width: 95, top: 0, bottom: 30, height: 30 } as DOMRect;
+    };
+   });
+  };
+  const origReplace = tablist.replaceChildren.bind(tablist);
+  tablist.replaceChildren = (...nodes: (FakeElement | string)[]) => {
+   origReplace(...nodes);
+   patchRects();
+  };
+
+  ctrl.setVisible(true);
+  await settle();
+  expect(doc.scrolled.length).toBe(0);
+
+  // Keyboard End jumps to last tab (pane-3 at 300..395) and scrolls only tablist.scrollLeft to 195.
+  const endEvent = new Event("keydown", { bubbles: true, cancelable: true });
+  Object.defineProperty(endEvent, "key", { value: "End" });
+  tablist.dispatchEvent(endEvent);
+  await settle();
+  expect(ctrl.selectedTerminalID).toBe("pane-3");
+  expect((tablist as unknown as { scrollLeft: number }).scrollLeft).toBe(195);
+  expect(doc.scrolled.length).toBe(0);
+
+  // Keyboard Home jumps back to Agent (0..95) and scrolls tablist.scrollLeft back to 0.
+  const homeEvent = new Event("keydown", { bubbles: true, cancelable: true });
+  Object.defineProperty(homeEvent, "key", { value: "Home" });
+  tablist.dispatchEvent(homeEvent);
+  await settle();
+  expect(ctrl.isAgentSelected).toBe(true);
+  expect((tablist as unknown as { scrollLeft: number }).scrollLeft).toBe(0);
+  expect(doc.scrolled.length).toBe(0);
 
   ctrl.dispose();
- });
-
- test("1282: CSS wraps tabs bar, keeps readable tablist min-width, and places empty-scope note on its own row", async () => {
-  const css = await Bun.file(new URL("../src/chatToolTerminals.css", import.meta.url)).text();
-  const tabsBar = css.match(/\.ctt-tabs-bar\s*\{[^}]*\}/)?.[0] ?? "";
-  const tablist = css.match(/\.ctt-tablist\s*\{[^}]*\}/)?.[0] ?? "";
-  const emptyNote = css.match(/\.ctt-scope-empty\s*\{[^}]*\}/)?.[0] ?? "";
-
-  expect(tabsBar).toContain("flex-wrap: wrap");
-  expect(tablist).not.toMatch(/min-width:\s*0\s*;/);
-  expect(tablist).toMatch(/min-width:\s*min\(140px,\s*100%\)/);
-  expect(emptyNote).toMatch(/flex:\s*1 0 100%/);
  });
 
  test("shell terminals report visibility to pause polling when deselected or hidden", async () => {

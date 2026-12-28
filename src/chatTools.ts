@@ -1,4 +1,5 @@
 import { ChatFilePreview } from "./chatFilePreview";
+import { decodeBase64, shareChatFile } from "./chatFileReader";
 import {
  chatFileFromPath,
  isSecretFilePath,
@@ -32,8 +33,10 @@ import {
 } from "./chatToolsModel";
 import { Desk, events, type AgentView } from "./mygo";
 import { subscribeSiteList } from "./siteWatch";
+import { reconcileChildren } from "./motion";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
+import { showToast } from "./notices";
 import { isAndroidApp } from "./platform";
 import "./chatTools.css";
 
@@ -45,7 +48,6 @@ interface Actions {
  widthChanged?(width: number | undefined): void;
  expandedChanged?(expanded: boolean): void;
  scrollChanged?(tabId: string, scrollTop: number): void;
- share?(file: { title: string; path: string; mime?: string; attachment?: AttachmentSource }): void;
  listFiles?(): Promise<ChatFile[] | null>;
  siteSupported?(): Promise<boolean>;
  listSites?(): Promise<SiteInfo[]>;
@@ -209,6 +211,9 @@ export class ChatTools {
  private readonly shortcuts = part("div", "panel-other-list");
  private shortcutsHaveBrowser?: boolean;
  private readonly startScroll = part("div", "panel-start-scroll");
+ private readonly startBody = part("div", "panel-start-body");
+ private readonly fileGrid = part("div", "panel-files-grid");
+ private fileCards = new Map<string, { file: ChatFile; card: HTMLButtonElement; meta: HTMLElement }>();
  private readonly viewerPane = part("section", "tool-pane panel-viewer-pane");
  private readonly preview = part("section", "tool-pane");
  private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
@@ -230,7 +235,7 @@ export class ChatTools {
  private serverFiles: ChatFile[] | null = null;
  private serverFilesSupported: boolean | null = null;
  private serverFilesLoading = false;
- private fallbackFiles: ChatFile[] = [];
+ private fallbackFiles?: ChatFile[];
  private toolMentionedPaths: Array<{ path: string; namedAt: number }> = [];
  private lastEntries: readonly Entry[] = [];
 
@@ -291,6 +296,7 @@ export class ChatTools {
   this.startPane.hidden = true;
   this.shortcuts.setAttribute("role", "group");
   this.shortcuts.setAttribute("aria-label", "Tools");
+  this.startScroll.append(this.startBody);
   this.startPane.append(this.shortcuts, this.startScroll);
   this.startScroll.addEventListener("scroll", () => this.recordScroll("start", this.startScroll.scrollTop), { passive: true });
 
@@ -446,7 +452,14 @@ export class ChatTools {
  }
 
  private currentFiles(): readonly ChatFile[] {
-  return (this.serverFiles ?? this.fallbackFiles).filter(f => !isSecretFilePath(f.path));
+  if (this.serverFiles) return this.serverFiles;
+  // The prompt panel can page through long transcripts. Only scan replies
+  // for files if something actually needs the fallback gallery.
+  return this.fallbackFiles ??= extractChatFilesFromEntries(
+   this.lastEntries,
+   { paneId: this.paneId, hostId: this.hostId, viewToken: this.viewToken },
+   this.toolMentionedPaths,
+  ).filter(f => !isSecretFilePath(f.path));
  }
 
  toggle() {
@@ -754,7 +767,7 @@ export class ChatTools {
    if (request.path && !isSecretFilePath(request.path)) {
     const namedAt = request.requestedAtMs || Date.now();
     this.toolMentionedPaths.push({ path: request.path, namedAt });
-    this.rebuildFallbackFiles();
+    this.fallbackFiles = undefined;
     const file = this.findChatFile(request.path) ?? chatFileFromPath(request.path, {
      paneId: this.paneId,
      hostId: this.hostId,
@@ -852,8 +865,8 @@ export class ChatTools {
   this.prompts.update(entries, more);
   if (entries !== this.lastEntries) {
    this.lastEntries = entries;
-   this.rebuildFallbackFiles();
-   if (this.activeId === "start" && !this.element.hidden) {
+   this.fallbackFiles = undefined;
+   if (!this.serverFiles && this.activeId === "start" && !this.element.hidden) {
     this.renderStartPage();
    }
   }
@@ -868,7 +881,7 @@ export class ChatTools {
   this.lastNonStartId = undefined;
   this.lastLoadedPreviewId = undefined;
   this.serverFiles = null;
-  this.fallbackFiles = [];
+  this.fallbackFiles = undefined;
   this.toolMentionedPaths = [];
   this.lastEntries = [];
   this.scrollPositions.clear();
@@ -936,14 +949,6 @@ export class ChatTools {
   };
   this.openTabs.push(created);
   return created;
- }
-
- private rebuildFallbackFiles() {
-  this.fallbackFiles = extractChatFilesFromEntries(
-   this.lastEntries,
-   { paneId: this.paneId, hostId: this.hostId, viewToken: this.viewToken },
-   this.toolMentionedPaths,
-  );
  }
 
  refreshAgentFiles() {
@@ -1236,34 +1241,63 @@ export class ChatTools {
 
  private shareActive(tab: Extract<PanelTab, { kind: "file" | "preview" }>) {
   if (tab.kind === "file") {
-   if (this.actions.share) {
-    this.actions.share({ title: tab.file.title, path: tab.file.path, mime: tab.file.mime });
-    return;
-   }
-   this.fallbackShare(tab.file.title, tab.file.path);
+   setActiveChatFileToken(this.viewToken);
+   void shareChatFile(tab.file, tab.viewer?.getData?.()).catch(err => {
+    this.surfaceShareError(tab.file.title || tab.title, err);
+   });
    return;
   }
-  if (tab.attachment?.save) {
-   void tab.attachment.save().catch(() => {});
-   return;
-  }
-  if (this.actions.share) {
-   this.actions.share({ title: tab.title, path: tab.path, attachment: tab.attachment });
-   return;
-  }
-  this.fallbackShare(tab.title, tab.path);
+  void this.sharePreviewTab(tab).catch(err => {
+   this.surfaceShareError(tab.title, err);
+  });
  }
 
- private fallbackShare(title: string, path: string) {
-  if (typeof navigator !== "undefined") {
-   if (typeof navigator.share === "function") {
-    void navigator.share({ title, text: path }).catch(() => {});
+ private async sharePreviewTab(tab: PreviewTab): Promise<void> {
+  const snap = tab.history.current;
+  const attachment = snap?.attachment ?? tab.attachment;
+  const sharePath = attachment ? (snap?.file.name || attachment.name || tab.path) : (snap?.path || tab.path);
+  if (isSecretFilePath(sharePath) || isSecretFilePath(tab.path) || (attachment && isSecretFilePath(attachment.name))) {
+   throw new Error("Secret files cannot be shared.");
+  }
+  setActiveChatFileToken(this.viewToken);
+
+  let previewFile = snap?.file;
+  if (!previewFile && attachment) {
+   previewFile = await attachment.load();
+  }
+
+  const chatFile = chatFileFromPath(sharePath, {
+   paneId: this.paneId,
+   hostId: this.hostId,
+   viewToken: this.viewToken,
+   title: previewFile?.name || tab.title,
+   mime: previewFile?.mime || undefined,
+   size: previewFile?.size,
+  });
+
+  if (previewFile) {
+   const hasLoadedBytes = previewFile.dataBase64.length > 0 || (previewFile.size === 0 && !previewFile.mediaUrl);
+   if (hasLoadedBytes) {
+    await shareChatFile(chatFile, decodeBase64(previewFile.dataBase64));
     return;
    }
-   if (navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(path).catch(() => {});
-   }
   }
+  if (attachment) {
+   if (!attachment.save) throw new Error("The attachment is not available for sharing.");
+   await attachment.save();
+   return;
+  }
+  await shareChatFile(chatFile);
+ }
+
+ private surfaceShareError(label: string, err: unknown) {
+  if (this.disposed) return;
+  const reason = errorText(err);
+  showToast({
+   title: label ? `Couldn't share ${label}: ${reason}` : `Share failed: ${reason}`,
+   tone: "died",
+   urgent: true,
+  });
  }
 
  private async refreshRunningSites() {
@@ -1329,7 +1363,7 @@ export class ChatTools {
  }
 
  private renderStartPage() {
-  const wrap = part("div", "panel-start-body");
+  const sections: HTMLElement[] = [];
 
   if (this.siteProxySupported && this.runningSites.length > 0) {
    const sitesSection = part("div", "panel-sites-section");
@@ -1353,40 +1387,59 @@ export class ChatTools {
     sitesList.append(card);
    }
    sitesSection.append(sitesList);
-   wrap.append(sitesSection);
+   sections.push(sitesSection);
   }
 
   if (this.openTabs.length > 0) {
-   wrap.append(part("h2", "panel-start-heading", "Made in this chat"));
+   sections.push(part("h2", "panel-start-heading", "Made in this chat"));
   }
 
   const files = this.currentFiles();
   const usingFallback = this.serverFiles === null && (this.serverFilesSupported === false || !this.actions.listFiles);
   if (files.length > 0) {
-   const grid = part("div", "panel-files-grid");
+   const cards: typeof this.fileCards = new Map();
+   const nodes: HTMLButtonElement[] = [];
    const makeThumb = this.actions.thumbnail ?? defaultThumbnail;
    const now = new Date();
    for (const file of files) {
+    // Site events, polling and newly mentioned files must not restart a
+    // pending thumbnail read or swap a decoded preview back to its icon.
+    const existing = this.fileCards.get(file.path);
+    const old = existing?.file;
+    const subtitle = formatChatFileSubtitle(file, now);
+    if (existing && old && old.id === file.id && old.namedAt === file.namedAt && old.size === file.size &&
+        old.kind === file.kind && old.mime === file.mime && old.exists === file.exists && old.title === file.title &&
+        old.hostId === file.hostId && old.paneId === file.paneId && old.viewToken === file.viewToken) {
+     if (existing.meta.textContent !== subtitle) existing.meta.textContent = subtitle;
+     cards.set(file.path, existing);
+     nodes.push(existing.card);
+     continue;
+    }
     const card = part("button", "panel-file-card");
     card.type = "button";
     card.title = file.path;
     const frame = part("div", "panel-file-thumb");
     frame.append(makeThumb(file));
     const title = part("span", "panel-file-title", file.title || nameOf(file.path));
-    const meta = part("span", "panel-file-meta", formatChatFileSubtitle(file, now));
+    const meta = part("span", "panel-file-meta", subtitle);
     card.append(frame, title, meta);
     card.onclick = () => this.openChatFile(file);
-    grid.append(card);
+    cards.set(file.path, { file, card, meta });
+    nodes.push(card);
    }
-   wrap.append(grid);
+   this.fileCards = cards;
+   reconcileChildren(this.fileGrid, nodes);
+   sections.push(this.fileGrid);
    if (usingFallback) {
-    wrap.append(part("p", "panel-files-note", "Showing files from loaded messages."));
+    sections.push(part("p", "panel-files-note", "Showing files from loaded messages."));
    }
   } else {
-   wrap.append(part("p", "panel-files-empty", usingFallback ? "Files from loaded messages appear here." : "Files made in this chat appear here."));
+   this.fileCards.clear();
+   this.fileGrid.replaceChildren();
+   sections.push(part("p", "panel-files-empty", usingFallback ? "Files from loaded messages appear here." : "Files made in this chat appear here."));
   }
 
-  this.startScroll.replaceChildren(wrap);
+  reconcileChildren(this.startBody, sections);
   this.renderShortcuts();
  }
 

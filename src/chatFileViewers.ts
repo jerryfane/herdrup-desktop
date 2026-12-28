@@ -309,6 +309,7 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
     element: root,
     controls,
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => loadedBytes,
     dispose() {
       disposed = true;
       abort.abort();
@@ -663,6 +664,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
     element: root,
     controls: () => (broken ? [] : baseSaveControl(onSave)),
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => loadedBytes,
     dispose() {
       disposed = true;
       abort.abort();
@@ -791,6 +793,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
     element: root,
     controls,
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => mediaBlob,
     dispose() {
       disposed = true;
       abort.abort();
@@ -939,6 +942,7 @@ function createDocxViewer(file: ChatFile): ChatFileViewer {
     element: root,
     controls,
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => loadedBytes,
     dispose() {
       disposed = true;
       abort.abort();
@@ -1070,6 +1074,7 @@ function createSlidesViewer(file: ChatFile): ChatFileViewer {
     element: root,
     controls,
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => loadedBytes,
     dispose() {
       disposed = true;
       abort.abort();
@@ -1138,6 +1143,7 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
     element: root,
     controls: () => (broken ? [] : baseSaveControl(onSave)),
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => loadedBytes,
     dispose() {
       disposed = true;
       abort.abort();
@@ -1225,6 +1231,7 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
     element: root,
     controls: () => (broken ? [] : baseSaveControl(onSave)),
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => loadedBytes,
     dispose() {
       disposed = true;
       abort.abort();
@@ -1630,7 +1637,9 @@ export function thumbnail(file: ChatFile): HTMLElement {
           if (!cleaned) return;
           img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(cleaned.svg);
         } else {
-          img.src = URL.createObjectURL(new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "image/png" }));
+          const url = URL.createObjectURL(new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "image/png" }));
+          img.onload = img.onerror = () => URL.revokeObjectURL(url);
+          img.src = url;
         }
         box.className = `cf-thumb cf-thumb--${file.kind}`;
         box.replaceChildren(img);
