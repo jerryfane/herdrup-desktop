@@ -1,5 +1,6 @@
 import { Desk, type AgentView, type GramAgentFile, type GramAgentFileSample } from "./mygo";
 import type { AttachmentSource } from "./chatToolsModel";
+import { isSecretFilePath } from "./chatFiles";
 import { errorText } from "./errors";
 import "./chatToolFiles.css";
 
@@ -16,11 +17,12 @@ function part<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?:
 
 /** Merge a newly fetched page into existing items, preserving order and deduplicating by message ID. */
 export function mergeGramFiles(existing: readonly GramAgentFile[], incoming: readonly GramAgentFile[]): GramAgentFile[] {
- if (!incoming.length) return [...existing];
- const seen = new Set(existing.map(item => item.id));
- const merged = [...existing];
+ const safeExisting = existing.filter(item => !isSecretFilePath(item.name));
+ if (!incoming.length) return safeExisting;
+ const seen = new Set(safeExisting.map(item => item.id));
+ const merged = [...safeExisting];
  for (const item of incoming) {
-  if (!item.id || seen.has(item.id)) continue;
+  if (!item.id || seen.has(item.id) || isSecretFilePath(item.name)) continue;
   seen.add(item.id);
   merged.push(item);
  }
@@ -29,9 +31,10 @@ export function mergeGramFiles(existing: readonly GramAgentFile[], incoming: rea
 
 /** Filter loaded Gram files by name, type label, or direction. */
 export function filterGramFiles(items: readonly GramAgentFile[], rawQuery: string): GramAgentFile[] {
+ const safe = items.filter(item => !isSecretFilePath(item.name));
  const query = rawQuery.trim().toLowerCase();
- if (!query) return [...items];
- return items.filter(item => {
+ if (!query) return safe;
+ return safe.filter(item => {
   if (item.name.toLowerCase().includes(query)) return true;
   if (item.typeLabel.toLowerCase().includes(query)) return true;
   if (item.mime.toLowerCase().includes(query)) return true;

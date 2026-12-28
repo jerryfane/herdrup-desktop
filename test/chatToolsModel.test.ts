@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { agentToolKey, ChatToolRouter, decodePaneToolRequest } from "../src/chatToolsModel";
+import {
+ agentToolKey,
+ ChatToolRouter,
+ decodePaneToolRequest,
+ extractChatFilesFromEntries,
+ formatChatFileSubtitle,
+} from "../src/chatToolsModel";
 
 describe("decodePaneToolRequest", () => {
  test("decodes valid preview, terminal, files, and prompts events (snake_case and camelCase)", () => {
@@ -59,7 +65,13 @@ describe("decodePaneToolRequest", () => {
  });
 
  test("ignores unknown tool values", () => {
-  expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "browser", requested_at_ms: 1 })).toBeNull();
+  expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "debugger", requested_at_ms: 1 })).toBeNull();
+  expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "browser", url: "http://localhost:5173", requested_at_ms: 1 })).toEqual({
+   paneID: "w1:p1",
+   tool: "browser",
+   url: "http://localhost:5173",
+   requestedAtMs: 1,
+  });
   expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: "", requested_at_ms: 1 })).toBeNull();
   expect(decodePaneToolRequest({ pane_id: "w1:p1", tool: 123, requested_at_ms: 1 })).toBeNull();
  });
@@ -181,5 +193,50 @@ describe("ChatToolRouter", () => {
   );
   router.clear();
   expect(router.take(agentB)).toBeNull();
+ });
+});
+
+describe("extractChatFilesFromEntries", () => {
+ test("extracts agent reply files only, deduplicates newest-first, and skips thinking/tools/users/secrets", () => {
+  const now = Date.UTC(2026, 11, 27, 15, 0, 0);
+  const files = extractChatFilesFromEntries(
+   [
+    { kind: "user", id: "u1", ts_ms: now - 5000, text: "Look at /user/upload.pdf and [mine](/user/a.csv)" },
+    { kind: "thinking", id: "th1", ts_ms: now - 4000, text: "Plan to edit /tmp/scratch.md" },
+    { kind: "step", id: "s1", ts_ms: now - 3000, tool: "read", detail: "/etc/tool-output.txt" },
+    {
+     kind: "reply",
+     id: "r1",
+     ts_ms: now - 2000,
+     text: "Created [Shop report](/shop/report.pdf), ![Chart](/shop/chart.png), and https://example.com/nope.pdf.\n```sh\ncp /shop/inside-fence.csv /tmp/out.csv\n```\nAlso ignore /shop/.env and /shop/server.pem.",
+    },
+    {
+     kind: "reply",
+     id: "r2",
+     ts_ms: now - 1000,
+     text: "Updated /shop/report.pdf and added [Orders December](/shop/orders.xlsx) plus /shop/site/index.html.",
+    },
+   ],
+   { paneId: "p1", hostId: "m1" },
+   [{ path: "/shop/studio.mp4", namedAt: now - 500, title: "Studio video" }],
+  );
+
+  expect(files.map(f => ({ path: f.path, title: f.title, kind: f.kind }))).toEqual([
+   { path: "/shop/studio.mp4", title: "Studio video", kind: "video" },
+   { path: "/shop/site/index.html", title: "Index", kind: "page" },
+   { path: "/shop/orders.xlsx", title: "Orders December", kind: "sheet" },
+   { path: "/shop/report.pdf", title: "Shop report", kind: "pdf" },
+   { path: "/shop/chart.png", title: "Chart", kind: "image" },
+  ]);
+  expect(files[0]?.id).toBe("chatfile:p1:/shop/studio.mp4");
+ });
+
+ test("formatChatFileSubtitle renders kind and relative day", () => {
+  const now = new Date(2026, 11, 27, 15, 0, 0);
+  const today = new Date(2026, 11, 27, 10, 0, 0).getTime();
+  const yesterday = new Date(2026, 11, 26, 10, 0, 0).getTime();
+  expect(formatChatFileSubtitle({ kind: "pdf", namedAt: today }, now)).toBe("PDF, today");
+  expect(formatChatFileSubtitle({ kind: "sheet", namedAt: yesterday }, now)).toBe("Table, yesterday");
+  expect(formatChatFileSubtitle({ kind: "page", namedAt: today }, now)).toBe("Web page, today");
  });
 });

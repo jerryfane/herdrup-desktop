@@ -1,4 +1,5 @@
 import type { Entry, TranscriptPage } from "./interactionModel";
+import { clearToolMemory, pruneToolMemoryMachines, removeToolMemoryMachine } from "./chatToolsMemory";
 
 /** Each agent's chat as last read, kept strictly in RAM as a per-scope (owner / web-owner / guest)
  *  LRU cache. Opening an agent again draws it immediately (0 ms network wait) and then refreshes
@@ -426,7 +427,7 @@ export class AccountCacheTransition {
 
 const defaultMemory = new ChatMemory();
 const defaultAccountTransition = new AccountCacheTransition(
- () => defaultMemory.clearAll(),
+ () => { defaultMemory.clearAll(); clearToolMemory(); },
  pending => defaultMemory.setWritesBlocked(pending),
 );
 let idleChatClearSuppressed = 0;
@@ -454,16 +455,20 @@ export function recallChat(scope: ChatMemoryScope, target: ChatCacheTarget, toke
 /** Forgets every cached chat belonging to `machineID` in `scope` and fences its in-flight reads. */
 export function removeChatMachine(scope: ChatMemoryScope, machineID: string) {
  defaultMemory.removeMachine(scope, machineID);
+ removeToolMemoryMachine(machineID);
 }
 
 /** Prunes cached chats in `scope` whose `machineID` is not in `keepMachineIDs` and fences in-flight reads. */
 export function pruneChatMachines(scope: ChatMemoryScope, keepMachineIDs: ReadonlySet<string>) {
  defaultMemory.pruneMachines(scope, keepMachineIDs);
+ pruneToolMemoryMachines(keepMachineIDs, scope);
 }
 
 /** Forgets cached chats in `scope` (or all scopes when omitted) and sweeps legacy Web Storage keys. */
 export function forgetChats(scope?: ChatMemoryScope) {
  defaultMemory.forget(scope);
+ if (scope) pruneToolMemoryMachines(new Set(), scope);
+ else clearToolMemory();
 }
 
 /** Runs `fn` while suppressing redundant chat-cache clears on `stateChanged({ phase: "idle" })`

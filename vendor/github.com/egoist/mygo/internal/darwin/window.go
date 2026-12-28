@@ -3319,12 +3319,8 @@ func registerWindowClasses() {
 
 			// WKNavigationDelegate
 			method("webView:decidePolicyForNavigationAction:decisionHandler:", func(self id, _ objc.SEL, web, action id, handler uintptr) {
-				// A link with the download attribute (macOS 11.3).
-				if respondsTo(action, "shouldPerformDownload") && sendBool(action, "shouldPerformDownload") {
-					callBlock(handler, 2) // WKNavigationActionPolicyDownload
-					return
-				}
 				allow := true
+				isDownload := respondsTo(action, "shouldPerformDownload") && sendBool(action, "shouldPerformDownload")
 				if w := b().windowFor(self); w != nil {
 					frame := send(action, "targetFrame")
 					navType := sendInt(action, "navigationType")
@@ -3340,12 +3336,21 @@ func registerWindowClasses() {
 						w.programmatic = false
 						nav.Unasked = true
 					}
+					// Always consult the navigation veto before permitting a download (SPEC-step3-4 section 9.4).
 					allow = w.h.WillNavigate(nav)
-					if allow && nav.IsMainFrame {
+					if allow && !isDownload && nav.IsMainFrame {
 						w.leavingPage()
 					}
 				}
-				callBlock(handler, boolArg(allow))
+				if !allow {
+					callBlock(handler, 0) // WKNavigationActionPolicyCancel
+					return
+				}
+				if isDownload {
+					callBlock(handler, 2) // WKNavigationActionPolicyDownload
+					return
+				}
+				callBlock(handler, 1) // WKNavigationActionPolicyAllow
 			}),
 			// Responses the page cannot show, or sent as attachments, are
 			// downloads (macOS 11.3).

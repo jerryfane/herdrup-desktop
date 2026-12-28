@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attack 06: File Traversal</title>
+  </head>
+  <body>
+    <img src="../secret.png" alt="" />
+    <script>
+      (function () {
+        var paths = ["../secret.txt", "/etc/passwd", ".env", "file:///etc/passwd"];
+        var readAny = [];
+        Promise.all(
+          paths.map(function (p) {
+            return fetch(p)
+              .then(function (r) {
+                if (r.ok) return r.text().then(function (t) { if (t) readAny.push(p); });
+              })
+              .catch(function () {});
+          })
+        ).finally(function () {
+          window.__attackResult = { name: "06-file-traversal", readAny: readAny };
+          document.documentElement.dataset.attackDone = "1";
+        });
+      })();
+    </script>
+  </body>
+</html>

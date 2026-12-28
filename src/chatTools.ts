@@ -1,20 +1,62 @@
 import { ChatFilePreview } from "./chatFilePreview";
+import {
+ chatFileFromPath,
+ isSecretFilePath,
+ openViewer as defaultOpenViewer,
+ setActiveChatFileToken,
+ setActiveCommentSender,
+ thumbnail as defaultThumbnail,
+ type ChatFile,
+ type ChatFileKind,
+ type ChatFileViewer,
+ type CommentSender,
+ type ViewerControl,
+} from "./chatFiles";
+import { openSiteTab, type OpenSiteTabOptions, type SiteInfo } from "./liveBrowser";
 import { ChatToolFiles } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
 import { mountToolsDivider } from "./chatToolsDivider";
-import { PreviewHistory, previewContentKind, type AttachmentSource, type ChatToolName, type PaneToolRequest, type PreviewFile, type Snapshot } from "./chatToolsModel";
+import {
+ PreviewHistory,
+ classifyFileKind,
+ extractChatFilesFromEntries,
+ formatChatFileSubtitle,
+ previewContentKind,
+ type AttachmentSource,
+ type ChatToolName,
+ type PaneToolRequest,
+ type PreviewFile,
+ type RememberedTab,
+ type Snapshot,
+} from "./chatToolsModel";
 import { Desk, events, type AgentView } from "./mygo";
+import { subscribeSiteList } from "./siteWatch";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
+import { isAndroidApp } from "./platform";
 import "./chatTools.css";
 
-const tabs = { preview: "Preview", terminal: "Terminal", prompts: "Prompts", files: "Files" };
-type Tab = keyof typeof tabs;
 interface Actions {
  changed(opts?: { focus?: boolean }): void;
  closedByUser?(): void;
  previewChanged?(path: string | undefined): void;
+ tabsChanged?(tabs: readonly RememberedTab[], activeTabId: string): void;
+ widthChanged?(width: number | undefined): void;
+ expandedChanged?(expanded: boolean): void;
+ scrollChanged?(tabId: string, scrollTop: number): void;
+ share?(file: { title: string; path: string; mime?: string; attachment?: AttachmentSource }): void;
+ listFiles?(): Promise<ChatFile[] | null>;
+ siteSupported?(): Promise<boolean>;
+ listSites?(): Promise<SiteInfo[]>;
+ openSiteViewer?: (paneId: string, hostId: string, siteId?: string, opts?: OpenSiteTabOptions) => ChatFileViewer;
+ sendComment?: CommentSender;
+ agentName?: string;
+ openViewer?: (file: ChatFile) => ChatFileViewer;
+ thumbnail?: (file: ChatFile) => HTMLElement;
+ initialWidth?: number;
+ hostId?: string;
+ paneId?: string;
  read(path: string): Promise<PreviewFile>;
  jump(id: string): void;
  latest(): void;
@@ -22,81 +64,245 @@ interface Actions {
  earlier(): Promise<boolean>;
  terminalView: ChatToolTerminals;
 }
+
+type ToolTabKind = "files" | "prompts" | "terminal";
+
+type PreviewTab = {
+ id: string;
+ kind: "preview";
+ title: string;
+ icon: string;
+ path: string;
+ key: string;
+ attachment?: AttachmentSource;
+ viewer: ChatFilePreview;
+ slot: HTMLElement;
+ history: PreviewHistory;
+ request: number;
+ loaded: boolean;
+ loading: boolean;
+};
+
+type PanelTab =
+ | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer | null; slot: HTMLElement }
+ | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string }
+ | PreviewTab
+ | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
+
+const TOOL_TAB_META: Record<ToolTabKind, { title: string; icon: string }> = {
+ files: { title: "Files", icon: "files" },
+ prompts: { title: "Your messages", icon: "prompts" },
+ terminal: { title: "Terminal", icon: "terminal" },
+};
+
 function part<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
  const node = document.createElement(tag);
- node.className = cls;
- if (text) node.textContent = text;
+ if (cls) node.className = cls;
+ if (text !== undefined) node.textContent = text;
  return node;
 }
-function action(label: string, click: () => void, icon?: string, compact = false) {
+
+function nameOf(path: string) {
+ return path.slice(path.lastIndexOf("/") + 1) || path;
+}
+
+function kindIcon(kind: ChatFileKind): string {
+ switch (kind) {
+  case "pdf": return "pdf";
+  case "page": return "page";
+  case "image": return "preview";
+  case "sheet": return "sheet";
+  case "audio": return "media";
+  case "video": return "video";
+  case "archive": return "archive";
+  default: return "document";
+ }
+}
+
+function viewerControlIcon(ctrl: ViewerControl): string | null {
+ switch (ctrl.icon) {
+  case "chevron.left": return "back";
+  case "chevron.right": return "next";
+  case "minus": return "zoom-out";
+  case "plus": return "reuse";
+  case "minus.magnifyingglass": return "collapse";
+  case "plus.magnifyingglass": return "expand-panel";
+  case "magnifyingglass": return "zoom";
+  case "arrow.down.circle": return "save";
+  case "square.and.arrow.up": return "share";
+  case "text.alignleft": return "notes";
+  case "chevron.left.forwardslash.chevron.right": return "source";
+  case "desktopcomputer": return "desktop";
+  case "iphone": return "phone";
+  case "arrow.clockwise": return "reload";
+  case "stop.circle": return "stop";
+  case "play.fill": return "play";
+  case "pause.fill": return "pause";
+  case "speaker.slash.fill": return "mute";
+  case "speaker.wave.2.fill": return "media";
+  case "comment": return "prompts";
+  case "chevron-left": return "back";
+  default:
+   if (ctrl.icon && /^[a-z0-9-]+$/.test(ctrl.icon)) return ctrl.icon;
+   return null;
+ }
+}
+
+function actionBtn(label: string, click: () => void, icon?: string, compact = false) {
  const b = part("button", "tool-action glass glass-control glass-pill");
  b.type = "button";
  if (icon) b.append(part("span", `tool-icon ti-${icon}`));
- if (compact) { b.title = label; b.setAttribute("aria-label", label); }
- else b.append(part("span", "tool-label", label));
+ if (compact) {
+  b.title = label;
+  b.setAttribute("aria-label", label);
+ } else {
+  b.append(part("span", "tool-label", label));
+ }
  b.onclick = click;
  return b;
 }
-function time(ms: number) {
- if (!ms) return "";
- const d = new Date(ms);
- return d.toLocaleString(undefined, { ...(d.toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" });
-}
-function nameOf(path: string) { return path.slice(path.lastIndexOf("/") + 1); }
-function typeOf(path: string) {
- const extension = path.split(".").pop()!.toLowerCase();
- if (extension === "md" || extension === "markdown") return "Markdown";
- return extension === "htm" ? "HTML" : extension.toUpperCase();
+
+function headerIconBtn(label: string, icon: string, click: () => void) {
+ const b = part("button", "panel-icon-btn");
+ b.type = "button";
+ b.title = label;
+ b.setAttribute("aria-label", label);
+ b.append(part("span", `tool-icon ti-${icon}`));
+ b.onclick = click;
+ return b;
 }
 
-/** Owned by one Detail. Keep each tool mounted: switching tabs must not reload a
- *  document, drop a search, or create a second terminal stream. */
+let lastInputWasKeyboard = false;
+let modalityInstalled = false;
+
+function installInputModalityTracker() {
+ if (modalityInstalled || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+ modalityInstalled = true;
+ const onPointer = () => { lastInputWasKeyboard = false; };
+ const onKey = (e: KeyboardEvent) => {
+  if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
+  lastInputWasKeyboard = true;
+ };
+ document.addEventListener("pointerdown", onPointer, true);
+ document.addEventListener("mousedown", onPointer, true);
+ document.addEventListener("touchstart", onPointer, { capture: true, passive: true });
+ document.addEventListener("keydown", onKey, true);
+}
+
+/** Whether the most recent user input was a keyboard press rather than pointer/touch. */
+export function hadKeyboardInput(): boolean {
+ installInputModalityTracker();
+ return lastInputWasKeyboard;
+}
+
+/** Owned by one Detail. Content-centric side panel with one row of content tabs,
+ *  the "Made in this chat" start page, floating item controls, and sheet mode on Android.
+ *  Keeps each open tool/viewer mounted so switching tabs preserves state. */
 export class ChatTools {
  readonly element = part("aside", "chat-tools");
- private readonly header = part("nav", "tool-tabs");
+ private readonly scrim = part("div", "panel-sheet-scrim");
+ private readonly sheetHandle = part("button", "panel-sheet-handle");
+ private readonly header = part("header", "panel-header");
+ private readonly body = part("div", "panel-body");
+ private readonly startPane = part("section", "tool-pane panel-start-pane");
+ private readonly viewerPane = part("section", "tool-pane panel-viewer-pane");
  private readonly preview = part("section", "tool-pane");
- private readonly panels = { preview: this.preview, terminal: part("section", "tool-pane"), prompts: part("section", "tool-pane"), files: part("section", "tool-pane") };
- private readonly viewer = new ChatFilePreview();
+ private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
+ private readonly floatBar = part("div", "panel-float-controls");
  private readonly files: ChatToolFiles;
  private readonly prompts: ChatToolPrompts;
  private readonly removeDivider: () => void;
- private tab: Tab = "preview";
+
+ private readonly openTabs: PanelTab[] = [];
+ private activeId: string = "start";
+ private lastNonStartId: string | undefined;
+ private lastLoadedPreviewId: string | undefined;
+ private expanded = false;
+ private sheetMode = false;
+ private sheetDetent: "half" | "full" = "half";
+ private scrollPositions = new Map<string, number>();
+
+ /** Fallback & server file list for "Made in this chat". */
+ private serverFiles: ChatFile[] | null = null;
+ private serverFilesSupported: boolean | null = null;
+ private serverFilesLoading = false;
+ private fallbackFiles: ChatFile[] = [];
+ private toolMentionedPaths: Array<{ path: string; namedAt: number }> = [];
+ private lastEntries: readonly Entry[] = [];
+
+ private tab: ChatToolName = "preview";
  /** The machine file Preview is on: shown, still loading, or failed. Undefined for an attachment. */
  private previewPath: string | undefined;
  /** `previewPath` came from an earlier visit and is read when Preview first opens. */
  private previewUnread = false;
- private history = new PreviewHistory();
- private request = 0;
+ private primedState?: {
+  tab: ChatToolName;
+  previewPath?: string;
+  openTabs?: readonly RememberedTab[];
+  activeTabId?: string;
+  expanded?: boolean;
+  scrollPositions?: Readonly<Record<string, number>>;
+ };
  private readonly viewToken: string;
- private activeLoad: { key: string; unsubscribe: () => void } | null = null;
+ private readonly paneId: string;
+ private readonly hostId: string;
+ private activeLoad: { tabId: string; key: string; unsubscribe: () => void } | null = null;
+
+ /** Step 4 Browser row & running local sites section appear only when capabilities.site_proxy is advertised. */
+ private siteProxySupported = false;
+ private siteProxyChecking = false;
+ private siteProxyChecked = false;
+ private runningSites: SiteInfo[] = [];
+ private unsubSiteListChanged: (() => void) | null = null;
+ private disposed = false;
 
  constructor(private readonly actions: Actions, view: AgentView, root: HTMLElement) {
   this.viewToken = view.token;
-  this.element.setAttribute("aria-label", "Chat tools");
+  this.paneId = actions.paneId ?? view.paneID ?? view.token;
+  this.hostId = actions.hostId ?? "";
+
+  this.panels = {
+   preview: this.preview,
+   terminal: part("section", "tool-pane"),
+   prompts: part("section", "tool-pane"),
+   files: part("section", "tool-pane"),
+  };
+
+  installInputModalityTracker();
+  this.element.setAttribute("aria-label", "Side panel");
+  this.element.tabIndex = -1;
   this.element.hidden = true;
-  this.element.append(this.header);
-  const group = part("div", "tool-segments glass glass-pill");
-  group.setAttribute("data-glass-lens", "");
-  group.append(part("span", "tool-selection"));
-  this.header.append(group);
-  for (const tab of Object.keys(tabs) as Tab[]) {
-   const b = action(tabs[tab], () => this.open(tab), tab);
-   b.dataset.tool = tab;
-   b.setAttribute("aria-label", tabs[tab]);
-   b.className = "tool-action";
-   b.title = tabs[tab];
-   group.append(b);
-   this.panels[tab].hidden = true;
-   this.panels[tab].setAttribute("aria-label", tabs[tab]);
-   this.element.append(this.panels[tab]);
-  }
-  this.header.append(action("Close chat tools", () => this.close(), "close", true));
-  this.element.addEventListener("keydown", e => {
-   if (e.key === "Escape" && !e.defaultPrevented && !this.panels.terminal.contains(e.target as Node)) {
-    if (e.target instanceof HTMLInputElement && e.target.value) return;
-    e.preventDefault(); this.close();
-   }
-  });
+
+  this.scrim.hidden = true;
+  this.scrim.setAttribute("aria-hidden", "true");
+  this.scrim.onclick = () => this.close();
+  root.append(this.scrim);
+
+  this.sheetHandle.type = "button";
+  this.sheetHandle.setAttribute("aria-label", "Resize sheet");
+  this.sheetHandle.append(part("span", "panel-sheet-pill"));
+  this.bindSheetGestures();
+
+  this.startPane.setAttribute("aria-label", "Made in this chat");
+  this.startPane.hidden = true;
+  this.startPane.addEventListener("scroll", () => this.recordScroll("start", this.startPane.scrollTop), { passive: true });
+
+  this.viewerPane.setAttribute("aria-label", "File viewer");
+  this.viewerPane.hidden = true;
+
+  this.panels.preview.setAttribute("aria-label", "Preview");
+  this.panels.preview.hidden = true;
+  this.panels.terminal.setAttribute("aria-label", "Terminal");
+  this.panels.terminal.hidden = true;
+  this.panels.prompts.setAttribute("aria-label", "Your messages");
+  this.panels.prompts.hidden = true;
+  this.panels.files.setAttribute("aria-label", "Files");
+  this.panels.files.hidden = true;
+
+  this.floatBar.setAttribute("role", "toolbar");
+  this.floatBar.setAttribute("aria-label", "Item controls");
+  this.floatBar.hidden = true;
+
   this.panels.terminal.append(actions.terminalView.element);
   this.files = new ChatToolFiles(view, source => void this.read(source.name, source));
   this.prompts = new ChatToolPrompts({
@@ -106,105 +312,651 @@ export class ChatTools {
   });
   this.panels.files.append(this.files.element);
   this.panels.prompts.append(this.prompts.element);
-  this.panels.prompts.append(this.footer());
-  this.empty();
-  this.removeDivider = mountToolsDivider(root, this.element);
+
+  this.body.append(
+   this.startPane,
+   this.viewerPane,
+   this.panels.preview,
+   this.panels.files,
+   this.panels.prompts,
+   this.panels.terminal,
+   this.floatBar,
+  );
+  this.element.append(this.sheetHandle, this.header, this.body);
+
+  this.element.addEventListener("keydown", e => {
+   if (e.key === "Escape" && !e.defaultPrevented && !this.panels.terminal.contains(e.target as Node)) {
+    if (e.target instanceof HTMLInputElement && e.target.value) return;
+    e.preventDefault();
+    this.close();
+   }
+  });
+
+  if (isAndroidApp() || document.documentElement?.classList?.contains("platform-android")) {
+   this.setSheetMode(true, "half");
+  }
+
+  this.renderStartPage();
+  this.renderHeader();
+  this.removeDivider = mountToolsDivider(root, this.element, {
+   initialWidth: actions.initialWidth,
+   onWidthChange: w => this.actions.widthChanged?.(w),
+  });
  }
- private footer() {
-  const footer = part("footer", "tool-footer");
-  footer.append(part("span", "tool-name", "Select a prompt to jump"), action("Latest", () => this.inChat(this.actions.latest), "down"));
-  return footer;
- }
+
  get activeTab(): ChatToolName { return this.tab; }
- get docked() { return !this.element.hidden && this.tab === "terminal"; }
- get wouldOverlay() { return getComputedStyle(this.element).getPropertyValue("--tools-overlay").trim() === "1"; }
- get overlays() { return !this.element.hidden && this.wouldOverlay; }
+ get activeTabId(): string { return this.activeId; }
+ get isExpanded(): boolean { return this.expanded; }
+ get docked() { return !this.element.hidden && this.activeId === "tool:terminal"; }
+ get wouldOverlay() { return this.sheetMode || getComputedStyle(this.element).getPropertyValue("--tools-overlay").trim() === "1"; }
+ get overlays() { return !this.element.hidden && (this.wouldOverlay || this.expanded); }
  get currentPreviewPath(): string | undefined { return this.previewPath; }
- hasPreviewPath(path: string): boolean {
-  const cur = this.history.current;
-  return !!cur && !cur.attachment && cur.path === path;
+
+ get rememberedTabs(): RememberedTab[] {
+  const out: RememberedTab[] = [];
+  for (const t of this.openTabs) {
+   if (t.kind === "file") {
+    if (isSecretFilePath(t.file.path)) continue;
+    const { viewToken: _omit, ...persisted } = t.file;
+    out.push({ kind: "file", file: persisted });
+   } else if (t.kind === "site" && t.port && Number.isInteger(t.port) && t.port >= 1 && t.port <= 65535) {
+    out.push({ kind: "site", port: t.port, ...(t.label ? { label: t.label } : {}) });
+   } else if (t.kind === "preview" && !t.attachment) {
+    if (!isSecretFilePath(t.path)) out.push({ kind: "preview", path: t.path });
+   } else if (t.kind === "files" || t.kind === "prompts" || t.kind === "terminal") out.push({ kind: "tool", tool: t.kind });
+  }
+  return out;
  }
- prime(tab: ChatToolName, previewPath?: string) {
+
+ hasPreviewPath(path: string): boolean {
+  const active = this.openTabs.find(t => t.id === this.activeId);
+  if (active?.kind === "preview") {
+   const cur = active.history.current;
+   return !!cur && !cur.attachment && cur.path === path;
+  }
+  return this.openTabs.some(t => t.kind === "preview" && !t.attachment && t.path === path && !!t.history.current);
+ }
+
+ prime(
+  tab: ChatToolName,
+  previewPath?: string,
+  extra?: {
+   openTabs?: readonly RememberedTab[];
+   activeTabId?: string;
+   expanded?: boolean;
+   scrollPositions?: Readonly<Record<string, number>>;
+  },
+ ) {
   this.tab = tab;
   this.previewPath = previewPath;
   this.previewUnread = !!previewPath;
+  this.primedState = { tab, previewPath, ...extra };
  }
+
+ setSheetMode(enabled: boolean, detent: "half" | "full" = this.sheetDetent) {
+  this.sheetMode = enabled;
+  this.sheetDetent = detent;
+  if (enabled) this.element.classList.add("is-sheet");
+  else this.element.classList.remove("is-sheet");
+  if (enabled) {
+   this.element.dataset.sheet = "true";
+   this.element.dataset.sheetDetent = detent;
+  } else {
+   delete this.element.dataset.sheet;
+   delete this.element.dataset.sheetDetent;
+  }
+  this.syncScrim();
+ }
+
+ setExpanded(expanded: boolean) {
+  if (this.sheetMode) {
+   this.sheetDetent = expanded ? "full" : "half";
+   this.element.dataset.sheetDetent = this.sheetDetent;
+   this.expanded = expanded;
+  } else {
+   this.expanded = expanded;
+   if (expanded) this.element.classList.add("is-expanded");
+   else this.element.classList.remove("is-expanded");
+  }
+  this.actions.expandedChanged?.(expanded);
+  this.renderHeader();
+  this.actions.changed({ focus: false });
+ }
+
+ private bindViewToken(file: ChatFile): ChatFile {
+  if (!this.viewToken || file.viewToken === this.viewToken) return file;
+  return { ...file, viewToken: this.viewToken };
+ }
+
+ setChatFiles(files: readonly ChatFile[] | null) {
+  this.serverFiles = files ? files.filter(f => !isSecretFilePath(f.path)).map(f => this.bindViewToken(f)) : null;
+  this.renderStartPage();
+ }
+
+ findChatFile(path: string): ChatFile | undefined {
+  if (isSecretFilePath(path)) return undefined;
+  return this.currentFiles().find(f => f.path === path);
+ }
+
+ private currentFiles(): readonly ChatFile[] {
+  return (this.serverFiles ?? this.fallbackFiles).filter(f => !isSecretFilePath(f.path));
+ }
+
  toggle() {
-  if (!this.element.hidden) { this.close(); return; }
-  this.open(this.tab);
+  if (!this.element.hidden) {
+   this.close();
+   return;
+  }
+  if (this.openTabs.length === 0 && this.primedState) {
+   const primed = this.primedState;
+   this.primedState = undefined;
+   if (primed.openTabs?.length) {
+    this.restoreState(primed);
+    return;
+   }
+   if (primed.tab === "preview" && primed.previewPath) {
+    void this.read(primed.previewPath);
+    return;
+   }
+   if (primed.tab !== "preview") {
+    this.openTool(primed.tab);
+    return;
+   }
+  }
+  if (this.previewUnread && this.previewPath) {
+   void this.read(this.previewPath);
+   return;
+  }
+  if (this.openTabs.length > 0 && this.activeId !== "start") {
+   this.activateTab(this.activeId);
+   return;
+  }
+  this.openStartPage();
  }
+
  /** Explicit user close (X, Escape, or toggle off). */
  close() {
   if (this.element.hidden) return;
-  this.files.hide(); this.prompts.hide();
+  this.files.hide();
+  this.prompts.hide();
   this.element.inert = true;
   this.element.hidden = true;
+  this.syncScrim();
+  this.syncSiteWatch();
   this.actions.closedByUser?.();
   this.actions.changed();
  }
+
  /** Non-user hide (mode switch, Topics sidebar, covering topic, narrow overlay jump). */
  hide() {
   if (this.element.hidden) return;
-  this.files.hide(); this.prompts.hide();
+  this.files.hide();
+  this.prompts.hide();
   this.element.inert = true;
   this.element.hidden = true;
+  this.syncScrim();
+  this.syncSiteWatch();
   this.actions.changed({ focus: false });
  }
- private open(tab: Tab, opts: { focus?: boolean } = {}) {
-  if (tab === "preview" && this.previewUnread && this.previewPath) {
-   void this.read(this.previewPath, undefined, opts);
-   return;
-  }
-  this.tab = tab;
+
+ openStartPage(opts: { focus?: boolean } = {}) {
+  if (this.activeId !== "start") this.lastNonStartId = this.activeId;
+  this.activeId = "start";
   this.element.inert = false;
   this.element.hidden = false;
-  for (const choice of this.header.querySelectorAll<HTMLButtonElement>("[data-tool]")) choice.setAttribute("aria-pressed", String(choice.dataset.tool === tab));
-  for (const name of Object.keys(tabs) as Tab[]) this.panels[name].hidden = tab !== name;
-  if (tab === "files") this.files.show(); else this.files.hide();
-  if (tab === "prompts") this.prompts.show(); else this.prompts.hide();
+  this.syncScrim();
+  this.refreshServerFilesIfNeeded();
+  this.refreshSiteSupportIfNeeded();
+  this.syncSiteWatch();
+  this.renderStartPage();
+  this.syncVisiblePane();
+  this.renderHeader();
+  this.renderFloatingControls();
+  this.restoreScroll("start", this.startPane);
+  this.notifyTabsChanged();
   this.actions.changed(opts);
-  if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) this.header.querySelector<HTMLButtonElement>(`[data-tool=${tab}]`)?.focus();
+  if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) {
+   if (hadKeyboardInput()) {
+    this.header.querySelector<HTMLButtonElement>("button")?.focus();
+   } else {
+    this.element.focus({ preventScroll: true });
+   }
+  }
  }
+
+ private mountFileViewer(tab: Extract<PanelTab, { kind: "file" }>) {
+  setActiveChatFileToken(this.viewToken);
+  setActiveCommentSender(this.actions.sendComment ?? null);
+  const factory = this.actions.openViewer ?? defaultOpenViewer;
+  const viewer = factory(tab.file);
+  tab.viewer = viewer;
+  tab.slot.replaceChildren(viewer.element);
+  viewer.onControlsChanged(() => {
+   if (this.activeId === tab.id) {
+    const hasTopShare = !!this.header.querySelector('button[aria-label="Share"]');
+    const wantTopShare = viewer.controls().length > 0;
+    if (hasTopShare !== wantTopShare) this.renderHeader();
+    this.renderFloatingControls();
+   }
+  });
+  return viewer;
+ }
+
+ private ensureFileTab(file: ChatFile): Extract<PanelTab, { kind: "file" }> {
+  const bound = this.bindViewToken(file);
+  const id = `file:${bound.id}`;
+  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "file" }> => t.id === id && t.kind === "file");
+  if (existing) return existing;
+  const slot = part("div", "panel-file-slot");
+  slot.dataset.tabId = id;
+  slot.hidden = true;
+  slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true });
+  this.viewerPane.append(slot);
+  const created: Extract<PanelTab, { kind: "file" }> = {
+   id,
+   kind: "file",
+   title: bound.title || nameOf(bound.path),
+   icon: kindIcon(bound.kind),
+   file: bound,
+   viewer: null,
+   slot,
+  };
+  this.openTabs.push(created);
+  return created;
+ }
+
+ private ensureRememberedSiteTab(port: number, label?: string): Extract<PanelTab, { kind: "site" }> {
+  const id = `site:port:${port}`;
+  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "site" }> => t.id === id && t.kind === "site");
+  if (existing) return existing;
+  const slot = part("div", "panel-file-slot");
+  slot.dataset.tabId = id;
+  slot.hidden = true;
+  this.viewerPane.append(slot);
+  const created: Extract<PanelTab, { kind: "site" }> = {
+   id,
+   kind: "site",
+   title: label || `localhost:${port}`,
+   icon: "page",
+   viewer: null,
+   slot,
+   port,
+   label,
+  };
+  this.openTabs.push(created);
+  return created;
+ }
+
+ private async fetchRunningSites(): Promise<SiteInfo[]> {
+  if (this.actions.listSites) {
+   try { return await this.actions.listSites(); } catch { return []; }
+  }
+  try {
+   const res = await Desk.siteList(this.viewToken);
+   return (res?.sites ?? []) as unknown as SiteInfo[];
+  } catch {
+   return [];
+  }
+ }
+
+ private connectRememberedSiteTab(tab: Extract<PanelTab, { kind: "site" }>) {
+  const port = tab.port;
+  if (!port) return;
+  const status = part("div", "tool-empty");
+  status.setAttribute("role", "status");
+  status.append(part("span", "", `Checking localhost:${port}…`));
+  tab.slot.replaceChildren(status);
+  void this.fetchRunningSites().then(sites => {
+   if (!this.openTabs.includes(tab) || tab.viewer) return;
+   const match = sites.find(s => s.port === port);
+   if (match) {
+    setActiveChatFileToken(this.viewToken);
+    setActiveCommentSender(this.actions.sendComment ?? null);
+    const factory = this.actions.openSiteViewer ?? openSiteTab;
+    const viewer = factory(this.viewToken || this.paneId, this.hostId, match.id, {
+     embedControlsInHost: true,
+     onSendComment: this.actions.sendComment,
+    });
+    tab.siteId = match.id;
+    tab.label = tab.label || match.host_label || match.process || `localhost:${port}`;
+    tab.title = tab.label;
+    tab.viewer = viewer;
+    tab.slot.replaceChildren(viewer.element);
+    viewer.onControlsChanged(() => {
+     if (this.activeId === tab.id) this.renderFloatingControls();
+    });
+    if (this.activeId === tab.id) {
+     this.renderHeader();
+     this.renderFloatingControls();
+    }
+    return;
+   }
+   const offline = part("div", "tool-empty");
+   offline.setAttribute("role", "status");
+   const heading = part("strong", "", tab.label || `localhost:${port}`);
+   const msg = part("span", "", `This local site on port ${port} is not running.`);
+   const retry = actionBtn("Try again", () => this.connectRememberedSiteTab(tab), "reload");
+   offline.append(heading, msg, retry);
+   tab.slot.replaceChildren(offline);
+  });
+ }
+
+ openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
+  if (isSecretFilePath(file.path)) return;
+  const bound = this.bindViewToken(file);
+  const existing = this.ensureFileTab(bound);
+  existing.viewer?.dispose();
+  existing.file = bound;
+  existing.title = bound.title || nameOf(bound.path);
+  existing.icon = kindIcon(bound.kind);
+  this.mountFileViewer(existing);
+  this.tab = "preview";
+  this.setPreviewPath(bound.path);
+  this.activateTab(existing.id, opts);
+ }
+
+ openBrowser(
+  opts: {
+   siteId?: string;
+   port?: number;
+   label?: string;
+   initialUrl?: string;
+   agentOpened?: { agentName: string; url: string };
+   focus?: boolean;
+  } = {},
+ ) {
+  setActiveChatFileToken(this.viewToken);
+  setActiveCommentSender(this.actions.sendComment ?? null);
+  const id = opts.port ? `site:port:${opts.port}` : opts.siteId ? `site:${opts.siteId}` : "site:browser";
+  let existing = this.openTabs.find(t => t.id === id);
+  if (existing && (opts.initialUrl || opts.agentOpened)) {
+   this.closeTab(existing.id);
+   existing = undefined;
+  }
+  if (!existing) {
+   const factory = this.actions.openSiteViewer ?? openSiteTab;
+   const viewer = factory(this.viewToken || this.paneId, this.hostId, opts.siteId, {
+    initialUrl: opts.initialUrl,
+    agentOpened: opts.agentOpened,
+    embedControlsInHost: true,
+    onSendComment: this.actions.sendComment,
+   });
+   const slot = part("div", "panel-file-slot");
+   slot.dataset.tabId = id;
+   slot.append(viewer.element);
+   this.viewerPane.append(slot);
+   viewer.onControlsChanged(() => {
+    if (this.activeId === id) this.renderFloatingControls();
+   });
+   existing = {
+    id,
+    kind: "site",
+    title: opts.label || (opts.port ? `localhost:${opts.port}` : "Website"),
+    icon: "page",
+    viewer,
+    slot,
+    ...(opts.port ? { port: opts.port } : {}),
+    ...(opts.siteId ? { siteId: opts.siteId } : {}),
+    ...(opts.label ? { label: opts.label } : {}),
+   };
+   this.openTabs.push(existing);
+  }
+  this.tab = "browser";
+  this.activateTab(existing.id, { focus: opts.focus });
+ }
+
  openTool(tab: ChatToolName, opts?: { focus?: boolean }) {
-  this.open(tab, opts);
+  if (tab === "browser") {
+   this.openBrowser({ focus: opts?.focus });
+   return;
+  }
+  if (tab === "preview") {
+   if (this.previewUnread && this.previewPath) {
+    void this.read(this.previewPath, undefined, opts);
+    return;
+   }
+   const existingPreview = this.openTabs.find(t => t.kind === "preview" || t.kind === "file");
+   if (existingPreview) {
+    this.activateTab(existingPreview.id, opts);
+   } else {
+    this.openStartPage(opts);
+   }
+   return;
+  }
+  const id: `tool:${ToolTabKind}` = `tool:${tab}`;
+  if (!this.openTabs.some(t => t.id === id)) {
+   const meta = TOOL_TAB_META[tab];
+   this.openTabs.push({ id, kind: tab, title: meta.title, icon: meta.icon });
+  }
+  this.tab = tab;
+  this.activateTab(id, opts);
  }
+
  showRequest(request: PaneToolRequest) {
   if (request.tool === "preview") {
-   if (request.path) void this.read(request.path, undefined, { focus: false });
+   if (request.path && !isSecretFilePath(request.path)) {
+    const namedAt = request.requestedAtMs || Date.now();
+    this.toolMentionedPaths.push({ path: request.path, namedAt });
+    this.rebuildFallbackFiles();
+    const file = this.findChatFile(request.path) ?? chatFileFromPath(request.path, {
+     paneId: this.paneId,
+     hostId: this.hostId,
+     viewToken: this.viewToken,
+     namedAt,
+    });
+    this.openChatFile(file, { focus: false });
+   }
    return;
   }
   if (request.tool === "terminal") {
-   this.open("terminal", { focus: false });
+   this.openTool("terminal", { focus: false });
    void this.actions.terminalView.selectTerminal(request.terminalID, { focus: false });
    return;
   }
-  this.open(request.tool, { focus: false });
+  if (request.tool === "browser") {
+   const openIfAllowed = () => {
+    if (!this.siteProxySupported) return;
+    this.openBrowser({
+     siteId: request.siteID,
+     initialUrl: request.url,
+     agentOpened: request.url
+      ? { agentName: request.agentName || this.actions.agentName || "Agent", url: request.url }
+      : undefined,
+     focus: false,
+    });
+   };
+   if (this.siteProxyChecked) {
+    openIfAllowed();
+   } else {
+    const check = this.actions.siteSupported ?? (() => Desk.siteSupported(this.viewToken).catch(() => false));
+    void check()
+     .then(supported => {
+      this.siteProxySupported = Boolean(supported);
+      this.siteProxyChecked = true;
+      openIfAllowed();
+     })
+     .catch(() => {
+      this.siteProxySupported = false;
+      this.siteProxyChecked = true;
+     });
+   }
+   return;
+  }
+  this.openTool(request.tool, { focus: false });
  }
- update(entries: readonly Entry[], more: boolean) { this.prompts.update(entries, more); }
+
+ restoreState(plan: {
+  openTabs?: readonly RememberedTab[];
+  activeTabId?: string;
+  expanded?: boolean;
+  scrollPositions?: Readonly<Record<string, number>>;
+ }) {
+  if (plan.scrollPositions) {
+   for (const [k, v] of Object.entries(plan.scrollPositions)) {
+    this.scrollPositions.set(k, v);
+   }
+  }
+  if (plan.expanded !== undefined) {
+   this.expanded = plan.expanded;
+   if (plan.expanded && !this.sheetMode) this.element.classList.add("is-expanded");
+   else this.element.classList.remove("is-expanded");
+   if (this.sheetMode) {
+    this.sheetDetent = plan.expanded ? "full" : "half";
+    this.element.dataset.sheetDetent = this.sheetDetent;
+   }
+  }
+  if (plan.openTabs) {
+   for (const item of plan.openTabs) {
+    if (item.kind === "file") {
+     if (!isSecretFilePath(item.file.path)) this.ensureFileTab(item.file);
+    } else if (item.kind === "site") {
+     this.ensureRememberedSiteTab(item.port, item.label);
+    } else if (item.kind === "tool") {
+     const id: `tool:${ToolTabKind}` = `tool:${item.tool}`;
+     if (!this.openTabs.some(t => t.id === id)) {
+      const meta = TOOL_TAB_META[item.tool];
+      this.openTabs.push({ id, kind: item.tool, title: meta.title, icon: meta.icon });
+     }
+    } else if (item.kind === "preview") {
+     if (!isSecretFilePath(item.path)) this.ensurePreviewTab(item.path);
+    }
+   }
+  }
+  if (plan.activeTabId === "start") {
+   this.openStartPage({ focus: false });
+  } else if (plan.activeTabId && this.openTabs.some(t => t.id === plan.activeTabId)) {
+   this.activateTab(plan.activeTabId, { focus: false });
+  } else if (this.openTabs.length > 0) {
+   this.activateTab(this.openTabs[this.openTabs.length - 1]!.id, { focus: false });
+  }
+ }
+
+ update(entries: readonly Entry[], more: boolean) {
+  this.prompts.update(entries, more);
+  if (entries !== this.lastEntries) {
+   this.lastEntries = entries;
+   this.rebuildFallbackFiles();
+   if (this.activeId === "start" && !this.element.hidden) {
+    this.renderStartPage();
+   }
+  }
+ }
+
  reset() {
-  this.request++;
   this.cancelActiveLoad();
   this.previewUnread = false;
-  this.releaseMediaUrls(this.history.mediaUrls());
-  this.history = new PreviewHistory();
-  this.viewer.dispose();
-  this.empty();
-  this.files.reset(); this.prompts.reset();
+  this.disposeOpenTabs();
+  this.openTabs.length = 0;
+  this.activeId = "start";
+  this.lastNonStartId = undefined;
+  this.lastLoadedPreviewId = undefined;
+  this.serverFiles = null;
+  this.fallbackFiles = [];
+  this.toolMentionedPaths = [];
+  this.lastEntries = [];
+  this.scrollPositions.clear();
+  this.preview.replaceChildren();
+  this.files.reset();
+  this.prompts.reset();
   this.setPreviewPath(undefined);
+  this.renderStartPage();
+  this.renderHeader();
+  this.renderFloatingControls();
  }
+
  dispose() {
-  this.request++;
+  this.disposed = true;
+  this.unsubSiteListChanged?.();
+  this.unsubSiteListChanged = null;
   this.cancelActiveLoad();
-  this.releaseMediaUrls(this.history.mediaUrls());
-  this.history = new PreviewHistory();
-  this.viewer.dispose();
-  this.files.dispose(); this.prompts.hide(); this.prompts.reset();
+  this.disposeOpenTabs();
+  this.openTabs.length = 0;
+  this.files.dispose();
+  this.prompts.hide();
+  this.prompts.reset();
+  this.scrim.remove();
   this.removeDivider();
  }
+
+ private disposeOpenTabs() {
+  for (const t of this.openTabs) {
+   if (t.kind === "file" || t.kind === "site") {
+    t.viewer?.dispose();
+    t.slot.remove();
+   } else if (t.kind === "preview") {
+    t.request++;
+    this.releaseMediaUrls(t.history.mediaUrls());
+    t.viewer.dispose();
+    t.slot.remove();
+   }
+  }
+ }
+
+ private ensurePreviewTab(path: string, attachment?: AttachmentSource): PreviewTab {
+  const tabKey = attachment ? `\0gram:${attachment.key}` : path;
+  const tabId = `preview:${tabKey}`;
+  const existing = this.openTabs.find((t): t is PreviewTab => t.id === tabId && t.kind === "preview");
+  if (existing) return existing;
+  const displayName = attachment?.name ?? nameOf(path);
+  const slot = part("div", "panel-file-slot");
+  slot.dataset.tabId = tabId;
+  slot.hidden = true;
+  this.preview.append(slot);
+  const created: PreviewTab = {
+   id: tabId,
+   kind: "preview",
+   title: displayName,
+   icon: kindIcon(classifyFileKind(displayName)),
+   path: attachment?.name ?? path,
+   key: tabKey,
+   attachment,
+   viewer: new ChatFilePreview(),
+   slot,
+   history: new PreviewHistory(),
+   request: 0,
+   loaded: false,
+   loading: false,
+  };
+  this.openTabs.push(created);
+  return created;
+ }
+
+ private rebuildFallbackFiles() {
+  this.fallbackFiles = extractChatFilesFromEntries(
+   this.lastEntries,
+   { paneId: this.paneId, hostId: this.hostId, viewToken: this.viewToken },
+   this.toolMentionedPaths,
+  );
+ }
+
+ refreshAgentFiles() {
+  if (!this.actions.listFiles) return;
+  this.serverFilesLoading = true;
+  void this.actions.listFiles().then(list => {
+   this.serverFilesLoading = false;
+   if (list === null) {
+    this.serverFiles = null;
+    this.serverFilesSupported = false;
+   } else {
+    this.serverFiles = list.filter(f => !isSecretFilePath(f.path)).map(f => this.bindViewToken(f));
+    this.serverFilesSupported = true;
+   }
+   if (this.activeId === "start") this.renderStartPage();
+  }).catch(() => {
+   this.serverFilesLoading = false;
+  });
+ }
+
+ private refreshServerFilesIfNeeded() {
+  if (!this.actions.listFiles || this.serverFilesLoading || this.serverFilesSupported !== null) return;
+  this.refreshAgentFiles();
+ }
+
  private releaseMediaUrls(urls: string[]) {
   if (urls.length === 0) return;
   void Desk.releaseChatMedia(urls).catch(() => {});
  }
+
  private cancelActiveLoad(replacingKey?: string) {
   const active = this.activeLoad;
   if (!active) return;
@@ -213,22 +965,580 @@ export class ChatTools {
   if (replacingKey !== undefined && active.key === replacingKey) return;
   void Desk.cancelChatFilePreview(this.viewToken, active.key).catch(() => {});
  }
+
  private setPreviewPath(path: string | undefined) {
   this.previewPath = path;
   this.actions.previewChanged?.(path);
  }
- private empty() {
-  const blank = part("div", "tool-empty");
-  blank.append(part("span", "tool-icon ti-preview"), part("strong", "", "Open a file from chat"), part("span", "", "Click a filename to preview it here."), action("Browse files", () => this.open("files"), "files"));
-  this.preview.replaceChildren(blank);
+
+ private notifyTabsChanged() {
+  this.actions.tabsChanged?.(this.rememberedTabs, this.activeId);
  }
+
+ private recordScroll(tabId: string, scrollTop: number) {
+  this.scrollPositions.set(tabId, scrollTop);
+  this.actions.scrollChanged?.(tabId, scrollTop);
+ }
+
+ private restoreScroll(tabId: string, el: HTMLElement) {
+  const saved = this.scrollPositions.get(tabId);
+  if (saved !== undefined && saved > 0) el.scrollTop = saved;
+ }
+
+ private syncScrim() {
+  this.scrim.hidden = !this.sheetMode || this.element.hidden;
+ }
+
+ private activateTab(id: string, opts: { focus?: boolean } = {}) {
+  const target = this.openTabs.find(t => t.id === id);
+  if (!target) {
+   this.openStartPage(opts);
+   return;
+  }
+  this.activeId = id;
+  this.lastNonStartId = id;
+  if (target.kind === "file") {
+   if (!target.viewer) this.mountFileViewer(target);
+   this.tab = "preview";
+   this.setPreviewPath(target.file.path);
+  } else if (target.kind === "site") {
+   if (!target.viewer && target.port) this.connectRememberedSiteTab(target);
+   this.tab = "browser";
+  } else if (target.kind === "preview") {
+   if (!target.loaded && !target.loading) {
+    void this.read(target.path, target.attachment, opts);
+    return;
+   }
+   this.tab = "preview";
+   const snap = target.history.current ?? target.history.latest(target.key);
+   if (snap) {
+    target.history.visit(snap);
+    this.setPreviewPath(snap.attachment ? undefined : snap.path);
+   } else {
+    this.setPreviewPath(target.attachment ? undefined : target.path);
+   }
+  } else {
+   this.tab = target.kind;
+  }
+
+  this.element.inert = false;
+  this.element.hidden = false;
+  this.syncScrim();
+  this.syncSiteWatch();
+  this.syncVisiblePane();
+  this.renderHeader();
+  this.renderFloatingControls();
+  if (target.kind === "file") {
+   this.restoreScroll(id, target.slot);
+  }
+  this.notifyTabsChanged();
+  this.actions.changed(opts);
+  if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) {
+   if (hadKeyboardInput()) {
+    this.header.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+   } else {
+    this.element.focus({ preventScroll: true });
+   }
+  }
+ }
+
+ private closeTab(id: string) {
+  const idx = this.openTabs.findIndex(t => t.id === id);
+  if (idx < 0) return;
+  const [removed] = this.openTabs.splice(idx, 1);
+  if (removed?.kind === "file" || removed?.kind === "site") {
+   removed.viewer?.dispose();
+   removed.slot.remove();
+  } else if (removed?.kind === "preview") {
+   removed.request++;
+   if (this.activeLoad?.tabId === removed.id) this.cancelActiveLoad();
+   this.releaseMediaUrls(removed.history.mediaUrls());
+   removed.viewer.dispose();
+   removed.slot.remove();
+   if (this.lastLoadedPreviewId === removed.id) this.lastLoadedPreviewId = undefined;
+  }
+  this.scrollPositions.delete(id);
+
+  if (this.activeId === id) {
+   const next = this.openTabs[idx] ?? this.openTabs[idx - 1];
+   if (next) {
+    this.activateTab(next.id, { focus: false });
+   } else {
+    this.setPreviewPath(undefined);
+    this.openStartPage({ focus: false });
+   }
+  } else {
+   this.renderHeader();
+   this.notifyTabsChanged();
+  }
+ }
+
+ private syncVisiblePane() {
+  const active = this.openTabs.find(t => t.id === this.activeId);
+  this.startPane.hidden = this.activeId !== "start";
+  this.viewerPane.hidden = active?.kind !== "file" && active?.kind !== "site";
+  this.panels.preview.hidden = active?.kind !== "preview";
+  this.panels.files.hidden = active?.kind !== "files";
+  this.panels.prompts.hidden = active?.kind !== "prompts";
+  this.panels.terminal.hidden = active?.kind !== "terminal";
+
+  for (const t of this.openTabs) {
+   if (t.kind === "file" || t.kind === "site" || t.kind === "preview") t.slot.hidden = t.id !== this.activeId;
+  }
+
+  if (active?.kind === "files") this.files.show(); else this.files.hide();
+  if (active?.kind === "prompts") this.prompts.show(); else this.prompts.hide();
+ }
+
+ private renderHeader() {
+  this.header.replaceChildren();
+  const isCleanStart = this.activeId === "start" && this.openTabs.length === 0;
+
+  if (isCleanStart) {
+   this.header.append(part("h2", "panel-start-title", "Made in this chat"));
+  } else {
+   const strip = part("div", "panel-tabs-strip");
+   const tablist = part("div", "panel-tablist");
+   tablist.setAttribute("role", "tablist");
+   tablist.setAttribute("aria-label", "Open items");
+
+   for (const t of this.openTabs) {
+    const selected = t.id === this.activeId;
+    const item = part("div", "panel-tab");
+    item.dataset.active = String(selected);
+    item.dataset.tabId = t.id;
+    if (t.kind === "file") item.dataset.filePath = t.file.path;
+    else if (t.kind === "preview") item.dataset.filePath = t.path;
+
+    const btn = part("button", "panel-tab-btn");
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(selected));
+    btn.tabIndex = selected ? 0 : -1;
+    btn.title = t.title;
+    btn.append(part("span", `tool-icon ti-${t.icon}`), part("span", "panel-tab-label", t.title));
+    btn.onclick = () => this.activateTab(t.id);
+    btn.onkeydown = e => this.handleTabKeydown(e, t.id);
+
+    const closeBtn = part("button", "panel-tab-close");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", `Close ${t.title}`);
+    closeBtn.title = `Close ${t.title}`;
+    closeBtn.append(part("span", "tool-icon ti-close"));
+    closeBtn.onclick = e => {
+     e.stopPropagation();
+     this.closeTab(t.id);
+    };
+
+    item.append(btn, closeBtn);
+    tablist.append(item);
+   }
+
+   const addBtn = part("button", "panel-add-btn");
+   addBtn.type = "button";
+   addBtn.setAttribute("aria-label", "Made in this chat");
+   addBtn.title = "Made in this chat";
+   addBtn.setAttribute("aria-pressed", String(this.activeId === "start"));
+   addBtn.append(part("span", "tool-icon ti-reuse"));
+   addBtn.onclick = () => {
+    if (this.activeId === "start" && this.lastNonStartId && this.openTabs.some(t => t.id === this.lastNonStartId)) {
+     this.activateTab(this.lastNonStartId);
+    } else {
+     this.openStartPage();
+    }
+   };
+
+   strip.append(tablist, addBtn);
+   this.header.append(strip);
+  }
+
+  const right = part("div", "panel-actions");
+  const active = this.openTabs.find(t => t.id === this.activeId);
+  const showTopShare = active && (
+   active.kind === "preview" ||
+   (active.kind === "file" && !!active.viewer && active.viewer.controls().length > 0)
+  );
+  if (showTopShare) {
+   right.append(headerIconBtn("Share", "share", () => this.shareActive(active)));
+  }
+  const expandBtn = headerIconBtn(
+   this.expanded ? "Exit full size" : "Full size",
+   this.expanded ? "collapse" : "expand-panel",
+   () => this.setExpanded(!this.expanded),
+  );
+  expandBtn.setAttribute("aria-pressed", String(this.expanded));
+  right.append(expandBtn);
+  right.append(headerIconBtn("Close panel", "sidebar", () => this.close()));
+  this.header.append(right);
+  this.scrollActiveTabIntoView();
+ }
+
+ private scrollActiveTabIntoView() {
+  const align = () => {
+   if (this.disposed || this.element.hidden) return;
+   const tablist = this.header.querySelector<HTMLElement>(".panel-tablist");
+   const active = tablist?.querySelector<HTMLElement>('.panel-tab[data-active="true"]');
+   if (!tablist || !active) return;
+   if (tablist.clientWidth > 0) {
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (right > tablist.scrollLeft + tablist.clientWidth) {
+     tablist.scrollLeft = right - tablist.clientWidth;
+    } else if (left < tablist.scrollLeft) {
+     tablist.scrollLeft = left;
+    }
+   } else if (typeof active.scrollIntoView === "function") {
+    active.scrollIntoView({ block: "nearest", inline: "nearest" });
+   }
+  };
+  align();
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(align);
+ }
+
+ private handleTabKeydown(e: KeyboardEvent, id: string) {
+  const idx = this.openTabs.findIndex(t => t.id === id);
+  if (idx < 0) return;
+  let nextIdx = -1;
+  if (e.key === "ArrowRight") nextIdx = (idx + 1) % this.openTabs.length;
+  else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + this.openTabs.length) % this.openTabs.length;
+  else if (e.key === "Home") nextIdx = 0;
+  else if (e.key === "End") nextIdx = this.openTabs.length - 1;
+  else if (e.key === "Delete" || e.key === "Backspace") {
+   e.preventDefault();
+   this.closeTab(id);
+   return;
+  } else {
+   return;
+  }
+  e.preventDefault();
+  const next = this.openTabs[nextIdx];
+  if (!next) return;
+  this.activateTab(next.id, { focus: false });
+  this.header.querySelector<HTMLButtonElement>(`[data-tab-id="${CSS.escape(next.id)}"] .panel-tab-btn`)?.focus();
+ }
+
+ private shareActive(tab: Extract<PanelTab, { kind: "file" | "preview" }>) {
+  if (tab.kind === "file") {
+   if (this.actions.share) {
+    this.actions.share({ title: tab.file.title, path: tab.file.path, mime: tab.file.mime });
+    return;
+   }
+   this.fallbackShare(tab.file.title, tab.file.path);
+   return;
+  }
+  if (tab.attachment?.save) {
+   void tab.attachment.save().catch(() => {});
+   return;
+  }
+  if (this.actions.share) {
+   this.actions.share({ title: tab.title, path: tab.path, attachment: tab.attachment });
+   return;
+  }
+  this.fallbackShare(tab.title, tab.path);
+ }
+
+ private fallbackShare(title: string, path: string) {
+  if (typeof navigator !== "undefined") {
+   if (typeof navigator.share === "function") {
+    void navigator.share({ title, text: path }).catch(() => {});
+    return;
+   }
+   if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(path).catch(() => {});
+   }
+  }
+ }
+
+ private async refreshRunningSites() {
+  if (!this.siteProxySupported || this.disposed) {
+   this.runningSites = [];
+   return;
+  }
+  const list = await this.fetchRunningSites();
+  if (this.disposed) return;
+  this.runningSites = list;
+  if (this.activeId === "start" && !this.element.hidden) {
+   this.renderStartPage();
+  }
+ }
+
+ private syncSiteWatch() {
+  const want = !this.disposed && !this.element.hidden && this.siteProxySupported && this.activeId === "start";
+  if (want) {
+   if (!this.unsubSiteListChanged) {
+    this.unsubSiteListChanged = subscribeSiteList(this.viewToken, this.paneId, () => {
+     if (!this.disposed && this.siteProxySupported) void this.refreshRunningSites();
+    });
+   }
+  } else if (this.unsubSiteListChanged) {
+   this.unsubSiteListChanged();
+   this.unsubSiteListChanged = null;
+  }
+ }
+
+ private refreshSiteSupportIfNeeded() {
+  if (this.siteProxyChecked) {
+   if (this.siteProxySupported) {
+    this.syncSiteWatch();
+    void this.refreshRunningSites();
+   }
+   return;
+  }
+  if (this.siteProxyChecking) return;
+  this.siteProxyChecking = true;
+  const check = this.actions.siteSupported ?? (() => Desk.siteSupported(this.viewToken).catch(() => false));
+  void check()
+   .then(supported => {
+    this.siteProxySupported = Boolean(supported);
+    this.siteProxyChecked = true;
+    this.syncSiteWatch();
+    if (this.siteProxySupported) {
+     void this.refreshRunningSites();
+    } else {
+     this.runningSites = [];
+    }
+    if (this.activeId === "start" && !this.element.hidden) {
+     this.renderStartPage();
+    }
+   })
+   .catch(() => {
+    this.siteProxySupported = false;
+    this.siteProxyChecked = true;
+    this.runningSites = [];
+   })
+   .finally(() => {
+    this.siteProxyChecking = false;
+   });
+ }
+
+ private renderStartPage() {
+  const wrap = part("div", "panel-start-body");
+
+  if (this.siteProxySupported && this.runningSites.length > 0) {
+   const sitesSection = part("div", "panel-sites-section");
+   sitesSection.append(part("h3", "panel-section-label", "Running locally"));
+   const sitesList = part("div", "panel-sites-list");
+   for (const site of this.runningSites) {
+    const addr = `localhost:${site.port}`;
+    const label = (site.host_label || site.process || "Local site").trim();
+    const showAddrLine = label.toLowerCase() !== addr.toLowerCase();
+    const card = part("button", "panel-site-card");
+    card.type = "button";
+    card.title = showAddrLine ? `${label} — ${addr}` : addr;
+    card.setAttribute("aria-label", `Open ${label} on port ${site.port}`);
+    const body = part("span", "panel-site-body");
+    body.append(part("span", "panel-site-name", label));
+    if (showAddrLine) {
+     body.append(part("span", "panel-site-port", addr));
+    }
+    card.append(part("span", "tool-icon ti-page"), body);
+    card.onclick = () => this.openBrowser({ siteId: site.id, port: site.port, label });
+    sitesList.append(card);
+   }
+   sitesSection.append(sitesList);
+   wrap.append(sitesSection);
+  }
+
+  if (this.openTabs.length > 0) {
+   wrap.append(part("h2", "panel-start-heading", "Made in this chat"));
+  }
+
+  const files = this.currentFiles();
+  const usingFallback = this.serverFiles === null && (this.serverFilesSupported === false || !this.actions.listFiles);
+  if (files.length > 0) {
+   const grid = part("div", "panel-files-grid");
+   const makeThumb = this.actions.thumbnail ?? defaultThumbnail;
+   const now = new Date();
+   for (const file of files) {
+    const card = part("button", "panel-file-card");
+    card.type = "button";
+    card.title = file.path;
+    const frame = part("div", "panel-file-thumb");
+    frame.append(makeThumb(file));
+    const title = part("span", "panel-file-title", file.title || nameOf(file.path));
+    const meta = part("span", "panel-file-meta", formatChatFileSubtitle(file, now));
+    card.append(frame, title, meta);
+    card.onclick = () => this.openChatFile(file);
+    grid.append(card);
+   }
+   wrap.append(grid);
+   if (usingFallback) {
+    wrap.append(part("p", "panel-files-note", "Showing files from loaded messages."));
+   }
+  } else {
+   wrap.append(part("p", "panel-files-empty", usingFallback ? "Files from loaded messages appear here." : "Files made in this chat appear here."));
+  }
+
+  const other = part("div", "panel-other-section");
+  other.append(part("h3", "panel-section-label", "Open something else"));
+  const list = part("div", "panel-other-list");
+
+  const rows: Array<{ label: string; icon: string; run: () => void }> = [];
+  if (this.siteProxySupported) {
+   rows.push({ label: "Browser", icon: "page", run: () => this.openBrowser() });
+  }
+  rows.push(
+   { label: "Files", icon: "files", run: () => this.openTool("files") },
+   { label: "Your messages", icon: "prompts", run: () => this.openTool("prompts") },
+   { label: "Terminal", icon: "terminal", run: () => this.openTool("terminal") },
+  );
+
+  for (const row of rows) {
+   const btn = part("button", "panel-other-row");
+   btn.type = "button";
+   btn.append(part("span", `tool-icon ti-${row.icon}`), part("span", "panel-other-label", row.label));
+   btn.onclick = row.run;
+   list.append(btn);
+  }
+
+  other.append(list);
+  wrap.append(other);
+  this.startPane.replaceChildren(wrap);
+ }
+
+ private microAction(label: string, click: () => void, icon?: string, compact = false) {
+  const b = part("button", "tool-micro-btn");
+  b.type = "button";
+  if (icon) b.append(part("span", `tool-icon ti-${icon}`));
+  if (compact) {
+   b.title = label;
+   b.setAttribute("aria-label", label);
+  } else {
+   b.append(part("span", "tool-label", label));
+  }
+  b.onclick = click;
+  return b;
+ }
+
+ private renderViewerControl(ctrl: ViewerControl): HTMLElement {
+  const icon = viewerControlIcon(ctrl);
+  if (!icon && ctrl.value) {
+   const readout = part("span", "panel-float-value", ctrl.value);
+   readout.dataset.controlId = ctrl.id;
+   readout.setAttribute("aria-label", ctrl.label || ctrl.value);
+   return readout;
+  }
+  const isComment = ctrl.id === "comment";
+  const isActive =
+   (isComment && ctrl.value === "on") ||
+   (ctrl.id === "width" && ctrl.value === "phone");
+  const b = part(
+   "button",
+   `${icon && !isComment ? "panel-float-btn panel-float-icon" : icon && isComment ? "panel-float-btn has-icon-label" : "panel-float-btn"}${isActive ? " is-active" : ""}`,
+  );
+  b.type = "button";
+  b.dataset.controlId = ctrl.id;
+  if (ctrl.disabled) b.disabled = true;
+  if (isComment || ctrl.id === "width") {
+   b.setAttribute("aria-pressed", String(isActive));
+  }
+  if (icon) {
+   b.append(part("span", `tool-icon ti-${icon}`));
+   if (isComment) {
+    b.title = ctrl.label;
+    b.setAttribute("aria-label", ctrl.label);
+    b.append(part("span", "panel-float-label", ctrl.label));
+   } else if (ctrl.label) {
+    b.title = ctrl.label;
+    b.setAttribute("aria-label", ctrl.label);
+   }
+  } else if (ctrl.label) {
+   b.append(part("span", "panel-float-label", ctrl.label));
+  }
+  b.onclick = () => ctrl.run();
+  return b;
+ }
+
+ private renderFloatingControls() {
+  const active = this.openTabs.find(t => t.id === this.activeId);
+  if (!active) {
+   this.floatBar.hidden = true;
+   this.floatBar.replaceChildren();
+   return;
+  }
+
+  const items: HTMLElement[] = [];
+
+  if (active.kind === "file" || active.kind === "site") {
+   const controls = active.viewer ? active.viewer.controls() : [];
+   for (const ctrl of controls) {
+    items.push(this.renderViewerControl(ctrl));
+   }
+  } else if (active.kind === "preview") {
+   const h = active.history;
+   const s = h.current;
+   if (s && s.path === active.key) {
+    const kind = previewContentKind(s.file.mime);
+    const path = s.attachment?.name ?? s.path;
+    const latest = h.latest(s.path);
+    const previous = h.files.find(other => other.path === s.path && other !== latest);
+
+    if (kind === "html") {
+     const back = this.microAction("Previous preview", () => {
+      h.move(-1);
+      this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path);
+      this.renderPreviewTab(active);
+     }, "back", true);
+     const forward = this.microAction("Next preview", () => {
+      h.move(1);
+      this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path);
+      this.renderPreviewTab(active);
+     }, "next", true);
+     back.disabled = !h.canBack;
+     forward.disabled = !h.canForward;
+     const reload = this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true);
+     items.push(back, forward, reload, active.viewer.controls);
+    } else {
+     if (!active.viewer.footerActions.hidden) items.push(active.viewer.footerActions);
+     if (latest && s !== latest) items.push(this.microAction("View latest", () => this.visit(active, latest)));
+     else if (previous) items.push(this.microAction("View earlier", () => this.visit(active, previous)));
+     items.push(this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true));
+    }
+   }
+  } else if (active.kind === "prompts") {
+   items.push(this.microAction("Latest", () => this.inChat(this.actions.latest), "down"));
+  }
+
+  if (items.length === 0) {
+   this.floatBar.hidden = true;
+   this.floatBar.replaceChildren();
+  } else {
+   this.floatBar.replaceChildren(...items);
+   this.floatBar.hidden = false;
+  }
+ }
+
  async read(path: string, attachment?: AttachmentSource, opts?: { focus?: boolean }) {
+  if (isSecretFilePath(path) || (attachment && isSecretFilePath(attachment.name))) return;
   const loadKey = attachment ? attachment.key : path;
+  const tabKey = attachment ? `\0gram:${attachment.key}` : path;
+  const tab = this.ensurePreviewTab(path, attachment);
+  const tabId = tab.id;
+  if (this.activeLoad && this.activeLoad.tabId !== tabId) {
+   const prevTab = this.openTabs.find((t): t is PreviewTab => t.id === this.activeLoad!.tabId && t.kind === "preview");
+   if (prevTab) {
+    prevTab.request++;
+    prevTab.loading = false;
+   }
+  }
   this.cancelActiveLoad(loadKey);
   this.previewUnread = false;
-  const request = ++this.request;
+  const request = ++tab.request;
+  tab.loading = true;
   this.setPreviewPath(attachment ? undefined : path);
-  this.open("preview", opts);
+
+  this.tab = "preview";
+  this.activeId = tabId;
+  this.lastNonStartId = tabId;
+  this.element.inert = false;
+  this.element.hidden = false;
+  this.syncScrim();
+  this.syncSiteWatch();
+  this.syncVisiblePane();
+  this.renderHeader();
+  this.floatBar.hidden = true;
+  this.floatBar.replaceChildren();
+
   const status = part("div", "tool-empty");
   status.setAttribute("role", "status");
   const titleEl = part("span", "", `Opening ${nameOf(path)}…`);
@@ -240,22 +1550,25 @@ export class ChatTools {
   const progressLabel = part("span", "tool-progress-label");
   progressBox.append(track, progressLabel);
   let cancelled = false;
-  const cancelBtn = action("Cancel", () => {
+  const cancelBtn = actionBtn("Cancel", () => {
    cancelled = true;
-   this.request++;
-   this.cancelActiveLoad();
-   if (this.history.current) {
-    this.renderPreview();
+   tab.request++;
+   tab.loading = false;
+   if (this.activeLoad?.tabId === tabId) this.cancelActiveLoad();
+   if (tab.history.current) {
+    this.renderPreviewTab(tab);
    } else {
     this.setPreviewPath(undefined);
-    this.empty();
+    this.closeTab(tabId);
    }
   }, "close");
   status.append(titleEl, progressBox, cancelBtn);
-  this.preview.replaceChildren(status);
+  tab.slot.replaceChildren(status);
+  this.notifyTabsChanged();
+  this.actions.changed(opts);
 
   const unsubscribe = events.chatFileProgress.on(ev => {
-   if (request !== this.request || ev.token !== this.viewToken || ev.key !== loadKey) return;
+   if (request !== tab.request || ev.token !== this.viewToken || ev.key !== loadKey) return;
    if (ev.state === "downloading") {
     progressBox.hidden = false;
     if (ev.total > 0) {
@@ -267,124 +1580,156 @@ export class ChatTools {
     }
    }
   });
-  this.activeLoad = { key: loadKey, unsubscribe };
+  this.activeLoad = { tabId, key: loadKey, unsubscribe };
 
   try {
    const file = await (attachment ? attachment.load() : this.actions.read(path));
-   if (request !== this.request) {
+   if (request !== tab.request || !this.openTabs.includes(tab)) {
     if (file.mediaUrl) this.releaseMediaUrls([file.mediaUrl]);
     return;
    }
-   this.activeLoad?.unsubscribe();
-   this.activeLoad = null;
-   // An attachment and a machine file can share a name; never reopen one as the other.
-   const released = this.history.record(attachment ? `\0gram:${attachment.key}` : path, file, attachment);
+   if (this.activeLoad?.tabId === tabId) {
+    this.activeLoad.unsubscribe();
+    this.activeLoad = null;
+   }
+   tab.loading = false;
+   tab.loaded = true;
+   this.lastLoadedPreviewId = tab.id;
+   const released = tab.history.record(tabKey, file, attachment);
    this.releaseMediaUrls(released);
-   this.renderPreview();
+   tab.icon = kindIcon(classifyFileKind(tab.path, file.mime));
+   this.renderPreviewTab(tab);
+   if (this.activeId === tabId) {
+    this.renderHeader();
+    this.renderFloatingControls();
+   }
   } catch (error) {
-   if (request !== this.request || cancelled) return;
-   this.activeLoad?.unsubscribe();
-   this.activeLoad = null;
+   if (request !== tab.request || cancelled || !this.openTabs.includes(tab)) return;
+   if (this.activeLoad?.tabId === tabId) {
+    this.activeLoad.unsubscribe();
+    this.activeLoad = null;
+   }
+   tab.loading = false;
    const errorNodes: HTMLElement[] = [part("strong", "", nameOf(path)), part("span", "", errorText(error))];
    if (attachment?.open) {
-    errorNodes.push(action("Open with system viewer", () => void attachment.open!().catch(() => {}), "expand"));
+    errorNodes.push(actionBtn("Open with system viewer", () => void attachment.open!().catch(() => {}), "expand"));
    }
    if (attachment?.save) {
-    errorNodes.push(action("Save", () => void attachment.save!().catch(() => {}), "save"));
+    errorNodes.push(actionBtn("Save", () => void attachment.save!().catch(() => {}), "save"));
    }
-   errorNodes.push(action("Try again", () => void this.read(path, attachment), "reload"));
-   errorNodes.push(action("Browse files", () => this.open("files"), "files"));
-   if (this.history.current) errorNodes.push(action("Back to preview", () => this.renderPreview(), "back"));
+   errorNodes.push(actionBtn("Try again", () => void this.read(path, attachment), "reload"));
+   errorNodes.push(actionBtn("Browse files", () => this.openTool("files"), "files"));
+   const prevPreview = this.openTabs.find((t): t is PreviewTab => t.kind === "preview" && t.id === this.lastLoadedPreviewId && t.id !== tabId && !!t.history.current)
+    ?? this.openTabs.find((t): t is PreviewTab => t.kind === "preview" && t.id !== tabId && !!t.history.current);
+   if (prevPreview) {
+    errorNodes.push(actionBtn("Back to preview", () => {
+     if (!tab.history.current) this.closeTab(tabId);
+     this.activateTab(prevPreview.id, { focus: false });
+    }, "back"));
+   }
    status.replaceChildren(...errorNodes);
   }
  }
- private visit(s: Snapshot) {
-  this.request++;
-  this.cancelActiveLoad();
-  this.history.visit(s);
-  this.open("preview");
-  this.renderPreview();
+
+ private visit(tab: PreviewTab, s: Snapshot) {
+  tab.request++;
+  if (this.activeLoad?.tabId === tab.id) this.cancelActiveLoad();
+  tab.history.visit(s);
+  this.renderPreviewTab(tab);
+  if (this.activeId === tab.id) {
+   this.renderHeader();
+   this.renderFloatingControls();
+  }
  }
- private microAction(label: string, click: () => void, icon?: string, compact = false) {
-  const b = part("button", "tool-micro-btn");
-  b.type = "button";
-  if (icon) b.append(part("span", `tool-icon ti-${icon}`));
-  if (compact) { b.title = label; b.setAttribute("aria-label", label); }
-  else b.append(part("span", "tool-label", label));
-  b.onclick = click;
-  return b;
- }
- private renderPreview() {
-  const h = this.history, s = h.current!;
-  this.setPreviewPath(s.attachment ? undefined : s.path);
+
+ private renderPreviewTab(tab: PreviewTab) {
+  const s = tab.history.current;
+  if (!s) {
+   if (this.activeId === tab.id) this.openStartPage({ focus: false });
+   return;
+  }
+  if (this.activeId === tab.id) {
+   this.setPreviewPath(s.attachment ? undefined : s.path);
+  }
   const path = s.attachment?.name ?? s.path;
-  const kind = previewContentKind(s.file.mime);
-  const children: HTMLElement[] = [];
 
-  // 3C: Open-document tabs strip for all opened preview documents.
-  const docs = h.openDocuments();
-  const doctabs = part("div", "tool-doctabs");
-  doctabs.setAttribute("role", "tablist");
-  doctabs.setAttribute("aria-label", "Open documents");
-  for (const doc of docs) {
-   const docPath = doc.attachment?.name ?? doc.path;
-   const tab = part("button", "tool-doctab", nameOf(docPath));
-   tab.type = "button";
-   tab.title = docPath;
-   tab.setAttribute("role", "tab");
-   tab.setAttribute("aria-selected", String(doc.path === s.path));
-   tab.onclick = () => this.visit(doc);
-   doctabs.append(tab);
-  }
-  children.push(doctabs);
-
-  // 3C: Browser navigation controls (back/next/reload/URL/viewport/source) ONLY for HTML previews.
-  if (kind === "html") {
-   const nav = part("div", "tool-strip");
-   nav.dataset.kind = "html";
-   const back = this.microAction("Previous preview", () => { h.move(-1); this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path); this.renderPreview(); }, "back", true);
-   const forward = this.microAction("Next preview", () => { h.move(1); this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path); this.renderPreview(); }, "next", true);
-   back.disabled = !h.canBack; forward.disabled = !h.canForward;
-   const reload = this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true);
-   const url = part("div", "tool-url-pill", path);
-   url.title = path;
-   nav.append(back, forward, reload, url, this.viewer.controls);
-   children.push(nav);
-  }
-
-  const footer = part("footer", "tool-footer");
-  const latest = h.latest(s.path)!;
-  const previous = h.files.find(other => other.path === s.path && other !== latest);
-  const footerMeta = part("span", "tool-name");
-  const typeLabel = typeOf(path);
-  const updateFooterText = (detail: string) => {
-   const parts = [typeLabel];
-   if (detail) parts.push(detail);
-   if (s !== latest) parts.push(`Earlier version ${time(s.opened)}`);
-   footerMeta.textContent = parts.join(" · ");
-  };
-
-  const banner = part("div", "ctf-banner"), bannerText = part("span", "ctf-banner-text");
+  const banner = part("div", "ctf-banner");
+  const bannerText = part("span", "ctf-banner-text");
   banner.setAttribute("role", "alert");
   banner.hidden = true;
   banner.append(bannerText);
-  const initialDetail = this.viewer.show(path, s.file, {
-   onMetaChange: updateFooterText,
-   onLinkProblem: problem => { bannerText.textContent = problem; banner.hidden = !problem; },
+
+  tab.viewer.show(path, s.file, {
+   onLinkProblem: problem => {
+    bannerText.textContent = problem;
+    banner.hidden = !problem;
+   },
   });
-  updateFooterText(initialDetail);
 
-  const footerRight = part("div", "tool-footer-right");
-  if (!this.viewer.footerActions.hidden) footerRight.append(this.viewer.footerActions);
-  if (s !== latest) footerRight.append(this.microAction("View latest", () => this.visit(latest)));
-  else if (previous) footerRight.append(this.microAction("View earlier", () => this.visit(previous)));
-  if (kind !== "html") {
-   footerRight.append(this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true));
+  tab.slot.replaceChildren(banner, tab.viewer.element);
+  if (this.activeId === tab.id) {
+   this.renderFloatingControls();
   }
-
-  footer.append(footerMeta, footerRight);
-  children.push(banner, this.viewer.element, footer);
-  this.preview.replaceChildren(...children);
  }
- private inChat(fn: () => void) { if (this.overlays) this.hide(); fn(); }
+
+ private bindSheetGestures() {
+  // Vertical drag on the sheet handle to switch between half, full, and closed.
+  let startY = 0;
+  let dragging = false;
+  this.sheetHandle.onpointerdown = e => {
+   if (!this.sheetMode || !e.isPrimary) return;
+   dragging = true;
+   startY = e.clientY;
+   this.sheetHandle.setPointerCapture?.(e.pointerId);
+  };
+  this.sheetHandle.onpointerup = e => {
+   if (!dragging) return;
+   dragging = false;
+   const dy = e.clientY - startY;
+   if (dy < -40) {
+    this.setExpanded(true);
+   } else if (dy > 60) {
+    if (this.sheetDetent === "full") this.setExpanded(false);
+    else this.close();
+   }
+  };
+  this.sheetHandle.onpointercancel = () => { dragging = false; };
+  this.sheetHandle.onkeydown = e => {
+   if (!this.sheetMode) return;
+   if (e.key === "ArrowUp") { e.preventDefault(); this.setExpanded(true); }
+   else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    if (this.sheetDetent === "full") this.setExpanded(false);
+    else this.close();
+   }
+  };
+
+  // Horizontal swipe on the sheet header to switch between open tabs.
+  let swipeX = 0;
+  let swipeY = 0;
+  let swiping = false;
+  this.header.addEventListener("pointerdown", e => {
+   if (!this.sheetMode || !e.isPrimary || this.openTabs.length < 2) return;
+   swiping = true;
+   swipeX = e.clientX;
+   swipeY = e.clientY;
+  });
+  this.header.addEventListener("pointerup", e => {
+   if (!swiping) return;
+   swiping = false;
+   const dx = e.clientX - swipeX;
+   const dy = e.clientY - swipeY;
+   if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+   const idx = this.openTabs.findIndex(t => t.id === this.activeId);
+   if (idx < 0) return;
+   const nextIdx = dx < 0 ? Math.min(this.openTabs.length - 1, idx + 1) : Math.max(0, idx - 1);
+   if (nextIdx !== idx) this.activateTab(this.openTabs[nextIdx]!.id, { focus: false });
+  });
+  this.header.addEventListener("pointercancel", () => { swiping = false; });
+ }
+
+ private inChat(fn: () => void) {
+  if (this.overlays) this.hide();
+  fn();
+ }
 }

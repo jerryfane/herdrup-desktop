@@ -105,8 +105,11 @@ type Client struct {
 	paneShowTool        bool // capabilities.pane_show_tool, until the herdr schema pin carries it
 	guestTools          bool // capabilities.guest_tools, until the herdr schema pin carries it
 	fsReadFile          bool // capabilities.fs_read_file, until the herdr schema pin carries it
+	fsReadRange         bool // capabilities.fs_read_range, until the herdr schema pin carries it
+	agentFiles          bool // capabilities.agent_files, until the herdr schema pin carries it
 	paneHibernation     bool // capabilities.pane_hibernation, until the herdr schema pin carries it
 	mcpGrants           bool // capabilities.mcp_grants, until the herdr schema pin carries it
+	siteProxy           bool // capabilities.site_proxy, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -347,6 +350,22 @@ func (c *Client) CachedFsReadFile() bool {
 	return c.probed && c.fsReadFile
 }
 
+// CachedFsReadRange reports whether the last successful Ping advertised
+// capabilities.fs_read_range (not yet in the pinned schema).
+func (c *Client) CachedFsReadRange() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.fsReadRange
+}
+
+// CachedAgentFiles reports whether the last successful Ping advertised
+// capabilities.agent_files (not yet in the pinned schema).
+func (c *Client) CachedAgentFiles() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.agentFiles
+}
+
 // SupportsGuestTools reports whether the server advertises
 // capabilities.guest_tools, probing with Ping once if not yet probed.
 func (c *Client) SupportsGuestTools(ctx context.Context) bool {
@@ -375,6 +394,36 @@ func (c *Client) SupportsFsReadFile(ctx context.Context) bool {
 		return false
 	}
 	return c.CachedFsReadFile()
+}
+
+// SupportsFsReadRange reports whether the server advertises
+// capabilities.fs_read_range, probing with Ping once if not yet probed.
+func (c *Client) SupportsFsReadRange(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.fsReadRange
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedFsReadRange()
+}
+
+// SupportsAgentFiles reports whether the server advertises
+// capabilities.agent_files, probing with Ping once if not yet probed.
+func (c *Client) SupportsAgentFiles(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.agentFiles
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedAgentFiles()
 }
 
 // SupportsTranscriptImages reports whether the server advertises
@@ -436,6 +485,29 @@ func (c *Client) SupportsMCPGrants(ctx context.Context) bool {
 		return false
 	}
 	return c.CachedMCPGrants()
+}
+
+// CachedSiteProxy reports whether the last successful Ping advertised
+// capabilities.site_proxy (not yet in the pinned schema).
+func (c *Client) CachedSiteProxy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.siteProxy
+}
+
+// SupportsSiteProxy reports whether the server advertises
+// capabilities.site_proxy, probing with Ping once if not yet probed.
+func (c *Client) SupportsSiteProxy(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.siteProxy
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedSiteProxy()
 }
 
 // gate refuses m when its capability is known to be missing.

@@ -33,7 +33,7 @@ func BoardSubscriptions() []herdrapi.Subscription {
 // BoardSubscriptionsWithBackgroundWork adds agent.background_work_changed to
 // BoardSubscriptions for servers advertising capabilities.agent_background_work.
 func BoardSubscriptionsWithBackgroundWork() []herdrapi.Subscription {
-	return BoardSubscriptionsFor(true, false, false)
+	return BoardSubscriptionsFor(true, false, false, false)
 }
 
 // PaneToolRequestedSubscription subscribes to pane.tool_requested events
@@ -47,9 +47,20 @@ func PaneToolRequestedSubscription() herdrapi.Subscription {
 	}
 }
 
+// AgentFilesChangedSubscription subscribes to agent.files_changed events
+// for servers advertising capabilities.agent_files.
+func AgentFilesChangedSubscription() herdrapi.Subscription {
+	return herdrapi.Subscription{
+		Value: herdrapi.UnknownVariant{
+			Tag: "agent.files_changed",
+			Raw: json.RawMessage(`{"type":"agent.files_changed"}`),
+		},
+	}
+}
+
 // BoardSubscriptionsFor returns BoardSubscriptions plus optional capability-gated
 // subscriptions.
-func BoardSubscriptionsFor(agentBgWork, paneShowTool, hibernation bool) []herdrapi.Subscription {
+func BoardSubscriptionsFor(agentBgWork, paneShowTool, hibernation, agentFiles bool) []herdrapi.Subscription {
 	subs := BoardSubscriptions()
 	if agentBgWork {
 		subs = append(subs, herdrapi.Subscription{
@@ -61,6 +72,9 @@ func BoardSubscriptionsFor(agentBgWork, paneShowTool, hibernation bool) []herdra
 	}
 	if paneShowTool {
 		subs = append(subs, PaneToolRequestedSubscription())
+	}
+	if agentFiles {
+		subs = append(subs, AgentFilesChangedSubscription())
 	}
 	if hibernation {
 		for _, kind := range []string{"pane.hibernated", "pane.woke", "pane.wake_failed"} {

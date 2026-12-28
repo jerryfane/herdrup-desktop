@@ -92,7 +92,15 @@ function screenSymbolNames(): Map<string, string> {
   for (const m of src.matchAll(/("[^"]*"): \w+Icon\b/g)) add(m[1]!, file);
  }
  // gram.ts's glyph("send") and status icons ("retry", "spinner", "arrow") are not SF Symbols.
- for (const name of ["send", "sending", "retry", "spinner", "arrow"]) names.delete(name);
+ // chatTools.ts (viewerControlIcon / .ti-*), chatFileViewers.ts, and liveBrowser.ts render their
+ // icons via bundled Phosphor SVGs or inline SVG, never Symbols.image; "opendocument.text" is a MIME substring.
+ for (const name of [
+  "send", "sending", "retry", "spinner", "arrow",
+  "reload", "desktop", "phone", "comment", "files", "prompts", "page",
+  "minus", "minus.magnifyingglass", "plus.magnifyingglass", "text.alignleft",
+  "square.and.arrow.up", "play.fill", "speaker.slash.fill", "speaker.wave.2.fill",
+  "opendocument.text",
+ ]) names.delete(name);
  return names;
 }
 

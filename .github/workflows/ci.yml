@@ -145,6 +145,10 @@ jobs:
       # Go is on PATH here: test/webguestInterop.test.ts builds cmd/fakeherdr
       # and runs the web guest against its Go relay.
       - run: bun test
+      - name: Real-browser live-site proxy test
+        run: node test/live-browser/run-ci.mjs
+      - name: Real-browser interactive page sandbox test
+        run: node test/attack-pages/run-ci.mjs
 
   build:
     name: Cross-build

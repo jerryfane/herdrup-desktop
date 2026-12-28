@@ -1,3 +1,110 @@
+import { openViewer, thumbnail } from "./chatFileViewers";
+import { buildChatFileCard, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
+import { isSecretFilePath, isSecretFilename } from "./chatFilePolicy";
+import {
+  setActiveChatFileToken,
+  setChatFileSource,
+  saveChatFile,
+  shareChatFile,
+  type ChatFileByteSource,
+} from "./chatFileReader";
+import { isMyGo } from "mygo-runtime";
+import { Desk } from "./mygo";
+
+export type CommentSender = (
+  message: string,
+  attachments: { name: string; blob: Blob }[],
+) => Promise<void> | void;
+
+let activeCommentSender: CommentSender | null = null;
+
+export function setActiveCommentSender(sender: CommentSender | null): void {
+  activeCommentSender = sender;
+}
+
+export function getActiveCommentSender(): CommentSender | null {
+  return activeCommentSender;
+}
+
+export async function captureNativeCommentCrop(rect: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): Promise<Blob | null> {
+  if (!isMyGo()) return null;
+  try {
+    const b64 = await Desk.siteCaptureCrop(rect.x, rect.y, rect.width, rect.height);
+    if (!b64) return null;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: "image/png" });
+  } catch {
+    return null;
+  }
+}
+
+export type ChatFileKind =
+  | "image"
+  | "pdf"
+  | "sheet"
+  | "document"
+  | "slides"
+  | "audio"
+  | "video"
+  | "page"
+  | "text"
+  | "archive"
+  | "other";
+
+export interface ChatFile {
+  id: string;
+  title: string;
+  path: string;
+  kind: ChatFileKind;
+  mime: string;
+  size?: number;
+  namedAt: number;
+  exists: boolean;
+  paneId: string;
+  hostId: string;
+  viewToken?: string;
+}
+
+export interface ViewerControl {
+  id: string;
+  label: string;
+  icon: string;
+  run(): void;
+  value?: string;
+  disabled?: boolean;
+}
+
+export interface ChatFileViewer {
+  element: HTMLElement;
+  controls(): ViewerControl[];
+  onControlsChanged(cb: () => void): void;
+  dispose(): void;
+}
+
+export { isSecretFilePath };
+
+export {
+  openViewer,
+  thumbnail,
+  buildChatFileCard,
+  renderChatFileCards,
+  cardSubtitle,
+  kindLabel,
+  setActiveChatFileToken,
+  setChatFileSource,
+  saveChatFile,
+  shareChatFile,
+  isSecretFilename,
+  type ChatFileByteSource,
+};
+
 const MAX_PATH_LEN = 4096;
 
 /** Curated extensions allowed for bare filenames without a directory separator.
@@ -12,7 +119,11 @@ const BARE_EXTENSIONS = new Set([
  "cc", "cpp", "cxx", "hh", "hpp", "cs", "zig", "nim",
  "ex", "exs", "erl", "hrl", "hs", "ml", "mli", "clj", "cljs", "lua", "dart",
  "sql", "graphql", "gql", "proto", "tf", "hcl", "nix", "cmake", "diff", "patch",
- "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "png", "jpg", "jpeg", "gif", "webp",
+ "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
+ "png", "jpg", "jpeg", "gif", "webp", "svg",
+ "pdf", "xlsx", "docx", "pptx",
+ "mp3", "wav", "ogg", "m4a", "aac", "flac", "mp4", "webm", "mov", "m4v",
+ "zip", "tar", "gz", "tgz", "7z", "bz2", "xz",
 ]);
 
 const PATH_ONLY_EXTENSIONS = new Set(["c", "h", "r", "log", "cfg", "conf", "mk", "awk", "sed", "vim", "el", "org"]);
@@ -31,18 +142,6 @@ const WEB_TLDS = new Set([
  "com", "org", "net", "io", "dev", "app", "ai", "co", "edu", "gov",
  "uk", "de", "fr", "me", "gg", "tv", "xyz", "cloud", "page", "site", "info", "biz",
 ]);
-
-const SECRET_EXTENSIONS = new Set([
- "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ovpn", "ppk", "htpasswd", "secret", "secrets",
-]);
-
-const SECRET_BASENAMES = new Set([
- "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
- "authorized_keys", "known_hosts", "shadow", "passwd", "sudoers", "htpasswd", "netrc",
-]);
-
-const SECRET_KEY_PREFIXES = ["id_rsa.", "id_ed25519.", "id_ecdsa.", "id_dsa."];
-const SECRET_DATA_RE = /^(?:auth|cookies|secrets?|credentials?|application_default_credentials|tokens?|private[-_]?key|master[-_]?key|service[-_]?account(?:[-_].+)?|api[-_]?keys?)\.(?:json|ya?ml|toml|xml|ini|conf|cfg|txt|env|properties)$/i;
 
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
@@ -81,18 +180,6 @@ function percentDecodeUtf8(input: string): string | null {
  catch { return null; }
 }
 
-function isSecretBasename(base: string): boolean {
- const lower = base.toLowerCase();
- if (SECRET_BASENAMES.has(lower)) return true;
- for (const prefix of SECRET_KEY_PREFIXES) {
-  if (lower.startsWith(prefix)) return true;
- }
- if (SECRET_DATA_RE.test(lower)) return true;
- const dot = lower.lastIndexOf(".");
- if (dot > 0 && SECRET_EXTENSIONS.has(lower.slice(dot + 1))) return true;
- return false;
-}
-
 function looksLikeDomainSegment(segment: string): boolean {
  const lower = segment.toLowerCase();
  if (lower.startsWith("www.")) return true;
@@ -103,7 +190,7 @@ function looksLikeDomainSegment(segment: string): boolean {
 
 function isValidFilename(base: string, hasDir: boolean): boolean {
  if (!base || base.startsWith(".")) return false;
- if (isSecretBasename(base)) return false;
+ if (isSecretFilename(base)) return false;
  if (hasDir ? PATH_EXTENSIONLESS.has(base) : BARE_EXTENSIONLESS.has(base)) return true;
  const dot = base.lastIndexOf(".");
  if (dot <= 0 || dot === base.length - 1) return false;
@@ -345,21 +432,30 @@ function shouldSkipElement(el: HTMLElement): boolean {
  return false;
 }
 
-function createFileButton(doc: Document, raw: string, path: string, open: (path: string) => void): HTMLButtonElement {
- const btn = doc.createElement("button");
- btn.type = "button";
- btn.className = "chat-file-link";
- btn.textContent = raw;
- btn.title = path;
- btn.setAttribute("data-file-path", path);
- if (btn.dataset) btn.dataset.filePath = path;
- btn.addEventListener("click", (e: Event) => {
+function createFileLink(doc: Document, raw: string, path: string, open: (path: string) => void): HTMLAnchorElement {
+ const link = doc.createElement("a");
+ link.className = "chat-file-link";
+ link.setAttribute("role", "button");
+ link.setAttribute("tabindex", "0");
+ link.textContent = raw;
+ link.title = path;
+ link.setAttribute("data-file-path", path);
+ if (link.dataset) link.dataset.filePath = path;
+ link.addEventListener("click", (e: Event) => {
   e.preventDefault();
   e.stopPropagation();
   open(path);
  });
- boundLinks.add(btn);
- return btn;
+ link.addEventListener("keydown", (e: Event) => {
+  const key = (e as KeyboardEvent).key;
+  if (key === "Enter" || key === " ") {
+   e.preventDefault();
+   e.stopPropagation();
+   open(path);
+  }
+ });
+ boundLinks.add(link);
+ return link;
 }
 
 function decorateAnchor(anchor: HTMLElement, open: (path: string) => void): void {
@@ -391,7 +487,7 @@ function replaceTextNode(doc: Document, textNode: Node, spans: readonly FileSpan
   if (span.start > cursor) {
    parent.insertBefore(doc.createTextNode(text.slice(cursor, span.start)), textNode);
   }
-  parent.insertBefore(createFileButton(doc, span.raw, span.path, open), textNode);
+  parent.insertBefore(createFileLink(doc, span.raw, span.path, open), textNode);
   cursor = span.end;
  }
  if (cursor < text.length) {
@@ -427,4 +523,121 @@ export function linkChatFiles(container: HTMLElement, open: (path: string) => vo
  };
 
  walk(container);
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+ pdf: "application/pdf",
+ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
+ csv: "text/csv", tsv: "text/tab-separated-values",
+ xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+ docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+ pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+ mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
+ mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", m4v: "video/mp4",
+ html: "text/html", htm: "text/html",
+ md: "text/markdown", markdown: "text/markdown", mdx: "text/markdown",
+ json: "application/json", xml: "application/xml", yaml: "text/yaml", yml: "text/yaml", toml: "application/toml",
+ zip: "application/zip", tar: "application/x-tar", gz: "application/gzip", tgz: "application/gzip",
+ bz2: "application/x-bzip2", xz: "application/x-xz", "7z": "application/x-7z-compressed",
+};
+
+export function guessChatFileMime(path: string): string {
+ const base = path.slice(path.lastIndexOf("/") + 1);
+ const dot = base.lastIndexOf(".");
+ const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+ if (ext && MIME_BY_EXT[ext]) return MIME_BY_EXT[ext]!;
+ if (BARE_EXTENSIONS.has(ext) || PATH_ONLY_EXTENSIONS.has(ext) || PATH_EXTENSIONLESS.has(base)) {
+  return "text/plain";
+ }
+ return "application/octet-stream";
+}
+
+export function classifyChatFileKind(path: string, mime?: string): ChatFileKind {
+ const m = (mime ?? "").split(";")[0]!.trim().toLowerCase();
+ const base = path.slice(path.lastIndexOf("/") + 1);
+ const dot = base.lastIndexOf(".");
+ const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+
+ if (m === "application/pdf" || ext === "pdf") return "pdf";
+ if (m.startsWith("image/") || ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "gif" || ext === "webp" || ext === "svg") return "image";
+ if (m === "text/csv" || m === "text/tab-separated-values" || m.includes("spreadsheetml") || ext === "csv" || ext === "tsv" || ext === "xlsx") return "sheet";
+ if (m.includes("wordprocessingml") || ext === "docx") return "document";
+ if (m.includes("presentationml") || ext === "pptx") return "slides";
+ if (m.startsWith("audio/") || ext === "mp3" || ext === "wav" || ext === "ogg" || ext === "m4a" || ext === "aac" || ext === "flac") return "audio";
+ if (m.startsWith("video/") || ext === "mp4" || ext === "webm" || ext === "mov" || ext === "m4v") return "video";
+ if (m === "text/html" || ext === "html" || ext === "htm") return "page";
+ if (m === "application/zip" || m.includes("compressed") || m === "application/gzip" || m === "application/x-tar" || ext === "zip" || ext === "tar" || ext === "gz" || ext === "tgz" || ext === "7z" || ext === "bz2" || ext === "xz") return "archive";
+ if (m.startsWith("text/") || m === "application/json" || m === "application/xml" || BARE_EXTENSIONS.has(ext) || PATH_ONLY_EXTENSIONS.has(ext) || PATH_EXTENSIONLESS.has(base)) return "text";
+ return "other";
+}
+
+function stableFileId(paneId: string, path: string): string {
+ let hash = 2166136261;
+ const input = `${paneId}\0${path}`;
+ for (let i = 0; i < input.length; i++) {
+  hash ^= input.charCodeAt(i);
+  hash = Math.imul(hash, 16777619);
+ }
+ return `cf-${(hash >>> 0).toString(36)}`;
+}
+
+/** Format a human-readable title from a file path (shared by reply cards, tabs, and start page). */
+import { formatChatFileTitle } from "./chatToolsModel";
+export { formatChatFileTitle };
+
+/** Build a ChatFile descriptor from a normalized path and optional metadata. */
+export function chatFileFromPath(
+ path: string,
+ meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; size?: number; exists?: boolean; mime?: string; title?: string } = {},
+): ChatFile {
+ const mime = meta.mime || guessChatFileMime(path);
+ const paneId = meta.paneId ?? "";
+ return {
+  id: stableFileId(paneId, path),
+  title: meta.title || formatChatFileTitle(path),
+  path,
+  kind: classifyChatFileKind(path, mime),
+  mime,
+  size: meta.size,
+  namedAt: meta.namedAt ?? Date.now(),
+  exists: meta.exists ?? true,
+  paneId,
+  hostId: meta.hostId ?? "",
+  ...(meta.viewToken ? { viewToken: meta.viewToken } : {}),
+ };
+}
+
+/** Collect deduplicated ChatFile entries for all `.chat-file-link` elements inside a reply. */
+export function collectReplyChatFiles(
+ container: HTMLElement,
+ meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined } = {},
+): ChatFile[] {
+ const seen = new Set<string>();
+ const files: ChatFile[] = [];
+ for (const el of container.querySelectorAll<HTMLElement>(".chat-file-link[data-file-path]")) {
+  const path = el.dataset.filePath || el.getAttribute("data-file-path") || "";
+  if (!path || seen.has(path) || isSecretFilePath(path)) continue;
+  seen.add(path);
+  const resolved = meta.resolveFile?.(path);
+  if (resolved) {
+   if (isSecretFilePath(resolved.path)) continue;
+   files.push(resolved.viewToken || !meta.viewToken ? resolved : { ...resolved, viewToken: meta.viewToken });
+  } else {
+   files.push(chatFileFromPath(path, meta));
+  }
+ }
+ return files;
+}
+
+/** Append one deduplicated neutral file card per unique file named in a rendered reply. */
+export function attachReplyFileCards(
+ container: HTMLElement,
+ meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined },
+ onOpen: (file: ChatFile) => void,
+): HTMLElement | null {
+ container.querySelector(":scope > .cf-card-list")?.remove();
+ const files = collectReplyChatFiles(container, meta);
+ const strip = renderChatFileCards(files, onOpen);
+ if (strip) container.append(strip);
+ return strip;
 }

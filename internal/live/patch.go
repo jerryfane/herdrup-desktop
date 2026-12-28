@@ -58,6 +58,28 @@ func DecodeToolRequested(e herdrapi.SubscriptionStreamEvent) *PaneToolRequested 
 	return &p
 }
 
+// AgentFilesChanged is one decoded agent.files_changed event from herdr.
+type AgentFilesChanged struct {
+	PaneID   string `json:"pane_id"`
+	Revision uint64 `json:"revision"`
+}
+
+// DecodeAgentFilesChanged decodes one agent.files_changed event line.
+func DecodeAgentFilesChanged(e herdrapi.SubscriptionStreamEvent) *AgentFilesChanged {
+	if strings.ReplaceAll(e.Event, ".", "_") != "agent_files_changed" {
+		return nil
+	}
+	var p AgentFilesChanged
+	if json.Unmarshal(e.Data, &p) != nil {
+		return nil
+	}
+	p.PaneID = strings.TrimSpace(p.PaneID)
+	if p.PaneID == "" {
+		return nil
+	}
+	return &p
+}
+
 // Change is a status change or a finished turn for one pane.
 type Change struct {
 	// Turn is true for pane.turn_completed, false for

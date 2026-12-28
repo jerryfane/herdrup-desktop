@@ -72,14 +72,23 @@ import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.s
 import { errorText, herdrErrorCode } from "./errors";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
+import { reconcileCommentAttachments } from "./commentModeModel";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
 import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
-import { ChatTools } from "./chatTools";
-import { ChatToolsMemory } from "./chatToolsMemory";
+import { ChatTools, hadKeyboardInput } from "./chatTools";
+import { defaultToolMemory as toolMemory } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
-import { linkChatFiles } from "./chatFiles";
+import {
+ attachReplyFileCards,
+ chatFileFromPath,
+ classifyChatFileKind,
+ linkChatFiles,
+ setActiveChatFileToken,
+ type ChatFile,
+ type ChatFileKind,
+} from "./chatFiles";
 import { deskOffers, promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { spinner } from "./spinner";
@@ -152,7 +161,6 @@ let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
 const modeChoices = new Map<string, PageChoice>();
 const toolRouter = new ChatToolRouter();
-const toolMemory = new ChatToolsMemory();
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
@@ -194,15 +202,28 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
   });
   if (outcome.kind === "open_now" && current) current.applyToolRequest(outcome.request);
  });
+ events.agentFilesChanged.on(event => {
+  if (!current || current.disposed || !current.view) return;
+  if (current.view.paneID !== event.paneID) return;
+  if (event.machineID && current.target.machineID !== event.machineID) return;
+  current.refreshAgentFiles();
+ });
  // The macOS menu bar's View > Refresh: ⌘R that WKWebView kept from the page (tray.go menuBar).
  events.refreshChosen.on(() => { refreshInteraction(); });
  void Desk.accountState().then(s => { if (s && typeof s.signedIn === "boolean") seedAccountChatState(s.signedIn); }, () => undefined);
  events.accountChanged.on(s => { observeAccountChatState(s.signedIn); });
  events.accountDeleted.on(r => { if (r.deleted) observeAccountChatState(false); });
  events.stateChanged.on(state => {
-  // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
- // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
- if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); toolMemory.clear(); }
+  // Chats and terminal screens remembered in RAM end with the connection ("idle").
+  // Panel tool memory persists across restarts and plain disconnects; it is forgotten on
+  // machine removal, guest share end/leave, or account sign-out/deletion.
+ if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); }
+ if (state.guest?.availability === "lost" && state.guest.access) {
+  const lostID = state.guest.ownerScope !== undefined
+   ? `owner:${state.guest.access.endpoint.hostID}`
+   : `guest:${grantKey(state.guest.access)}`;
+  toolMemory.removeMachine(lostID);
+ }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
   if (!current || !view?.guest || !connectionOfView(current.target.machineID, access)) return;
@@ -2858,6 +2879,9 @@ class Detail {
      if (k) toolMemory.rememberOpen(k, tools.activeTab, {
       terminalID: toolTerminals.selectedTerminalID,
       previewPath: tools.currentPreviewPath,
+      activeTabId: tools.activeTabId,
+      openTabs: tools.rememberedTabs,
+      expanded: tools.isExpanded,
      });
     }
     if (open && this.sidebar) void this.setSidebar(false);
@@ -2867,10 +2891,90 @@ class Detail {
     this.syncToolsOverlay();
     this.renderStatus();
     this.relayout();
-    if (!open && focus && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
+    if (!open && focus && hadKeyboardInput() && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
    },
    closedByUser: () => { const k = this.agentToolKey(); if (k) toolMemory.forget(k); },
    previewChanged: path => { const k = this.agentToolKey(); if (k) toolMemory.rememberPreview(k, path); },
+   tabsChanged: (openTabs, activeTabId) => { const k = this.agentToolKey(); if (k) toolMemory.rememberTabs(k, openTabs, activeTabId); },
+   widthChanged: width => { const k = this.agentToolKey(); if (k) toolMemory.rememberWidth(k, width); },
+   expandedChanged: expanded => { const k = this.agentToolKey(); if (k) toolMemory.rememberExpanded(k, expanded); },
+   scrollChanged: (tabId, scrollTop) => { const k = this.agentToolKey(); if (k) toolMemory.rememberScroll(k, tabId, scrollTop); },
+   initialWidth: saved?.width,
+   hostId: this.target.machineID,
+   paneId: this.view?.paneID ?? this.target.paneID,
+   agentName: this.view?.name || this.target.paneID,
+   siteSupported: () => Desk.siteSupported(this.token).catch(() => false),
+   listSites: async () => {
+    try {
+     const res = await Desk.siteList(this.token);
+     return (res?.sites ?? []) as unknown as import("./siteApiTypes").SiteInfo[];
+    } catch {
+     return [];
+    }
+   },
+   sendComment: async (message, attachments) => {
+    if (this.input.disabled || this.topicOpen || this.sendBlocked() || this.inputFailed) {
+     this.composerNote("The composer is unavailable.");
+     throw new Error("The composer is unavailable.");
+    }
+    // Everything attached in the composer goes out with the next message: not with a comment.
+    if (this.attachments.length) throw new Error("Send or remove the attached files first.");
+    const attachedNames = new Map<string, string>();
+    if (attachments.length > 0 && deskOffers("paneAttachBytes")) {
+     const scope = this.composerScope();
+     for (const att of attachments) {
+      try {
+       const dataBase64 = await blobToBase64(att.blob);
+       const stagedName = await Desk.paneAttachBytes(
+        this.token,
+        scope,
+        att.name,
+        att.blob.type || "image/png",
+        dataBase64,
+       );
+       if (stagedName) attachedNames.set(att.name, stagedName);
+      } catch {
+       // Attachment failed (guest without upload right, size limit, or error):
+       // keep going so the comment text is still sent without a false attachment claim.
+      }
+     }
+    }
+    const { message: finalMessage } = reconcileCommentAttachments(message, attachedNames);
+    // The comment goes out through the one send path, which reads the field. What the user had
+    // typed there comes back after it, followed by anything typed while it was going out.
+    const typed = this.input.value, draftKey = this.draftKey;
+    const show = (text: string) => { this.input.value = text; this.input.dispatchEvent(new Event("input")); };
+    show(finalMessage);
+    const sent = await this.sendPrompt();
+    if (!this.disposed && this.draftKey === draftKey) {
+     const since = this.input.value === finalMessage ? "" : this.input.value;
+     show([typed, since].filter(Boolean).join("\n"));
+    }
+    if (sent) return;
+    // Nothing went out: the comment stays with its page, so its pictures leave the composer.
+    const names = new Set(attachedNames.values());
+    for (const file of this.attachments.filter(a => names.has(a.name))) void Desk.paneRemoveAttachment(this.token, this.composerScope(), file.path).catch(() => {});
+    throw new Error("The comment was not sent.");
+   },
+   listFiles: async () => {
+    const res = await Desk.chatAgentFiles(this.token, "", 50);
+    if (!res.supported) return null;
+    const paneId = this.view?.paneID ?? this.target.paneID;
+    const hostId = this.target.machineID;
+    return (res.files ?? []).map((item): ChatFile => ({
+     id: item.id,
+     title: item.title,
+     path: item.path,
+     kind: (item.kind as ChatFileKind) || classifyChatFileKind(item.path, item.mime),
+     mime: item.mime,
+     size: item.size,
+     namedAt: item.namedUnixMs,
+     exists: item.exists,
+     paneId,
+     hostId,
+     viewToken: this.token,
+    }));
+   },
    read: path => Desk.chatFile(this.token, path),
    jump: id => void this.jumpToPromptFromHistory(id),
    latest: () => { this.promptSeek.cancel(); this.closeFind(); this.glideChatToLatest(); },
@@ -2887,7 +2991,14 @@ class Detail {
    },
    terminalView: toolTerminals,
   }, this.view!, root);
-  if (saved) tools.prime(saved.tab, saved.previewPath);
+  if (saved) {
+   tools.prime(saved.tab, saved.previewPath, {
+    openTabs: saved.openTabs,
+    activeTabId: saved.activeTabId,
+    expanded: saved.expanded,
+    scrollPositions: saved.scrollPositions,
+   });
+  }
   this.modeResize?.observe(tools.element);
   tools.update(this.entries, this.paging);
   return tools;
@@ -2906,6 +3017,9 @@ class Detail {
  agentToolKey(): string | null {
   if (this.disposed || this.plainTerminal || !this.view) return null;
   return agentToolKey({ machineID: this.target.machineID, session: this.target.session, paneID: this.view.paneID });
+ }
+ refreshAgentFiles() {
+  this.tools?.refreshAgentFiles();
  }
  isChatOnScreen(): boolean {
   return !this.disposed && !this.plainTerminal && !!this.view && !!root && !root.hidden && this.mode === "chat" && !this.topicOpen;
@@ -2943,6 +3057,10 @@ class Detail {
   try {
    const tools = this.chatTools();
    if (this.toolsWouldOverlay(tools)) return;
+   if (plan.openTabs?.length || plan.activeTabId === "start") {
+    tools.restoreState(plan);
+    return;
+   }
    if (plan.tab === "preview") {
     if (!plan.previewPath) return;
     if (tools.hasPreviewPath(plan.previewPath)) tools.openTool("preview", { focus: false });
@@ -4735,7 +4853,18 @@ class Detail {
     if (capturedFocus) askRestores.push({ askID: row.entry.id, node, captured: capturedFocus, skipControlRestore });
    }
    if (this.toolsToggle && (row.kind === "work" || (row.kind === "entry" && (row.entry.kind === "user" || row.entry.kind === "reply")))) {
-    linkChatFiles(node, path => { if (!this.disposed) void this.chatTools().read(path); });
+    const paneId = this.view?.paneID ?? this.target.paneID;
+    const hostId = this.target.machineID;
+    const openFile = (file: ChatFile) => {
+     if (this.disposed) return;
+     setActiveChatFileToken(this.token);
+     this.chatTools().openChatFile(file);
+    };
+    const resolveFile = (path: string) => this.tools?.findChatFile(path);
+    linkChatFiles(node, path => openFile(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token })));
+    if (row.kind === "entry" && row.entry.kind === "reply") {
+     attachReplyFileCards(node, { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile }, openFile);
+    }
    }
    node.dataset.id = row.id; node.dataset.signature = signature;
    // Whether the row keeps the reader's place (noteChatPlace), told by its kind and never its key
@@ -4936,10 +5065,11 @@ class Detail {
    let ink = 0;
    for (const line of range.getClientRects()) ink = Math.max(ink, line.right - bounds.left - left);
    return { bubble, content, proposal: Math.max(0, bounds.width - padding),
-    fitted: Math.min(bounds.width, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio) };
+    fitted: Math.min(bounds.width, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio),
+    padding };
   });
-  for (const { bubble, content, proposal, fitted } of measured) {
-   content.style.width = `${proposal}px`; bubble.style.width = `${fitted}px`;
+  for (const { bubble, content, proposal, fitted, padding } of measured) {
+   content.style.width = `${Math.min(proposal, Math.max(0, fitted - padding))}px`; bubble.style.width = `${fitted}px`;
   }
  }
  renderPlan(items: PlanItem[], container: HTMLElement = this.transcript, session = this.chat?.session_id): HTMLElement {
@@ -6402,14 +6532,19 @@ class Detail {
   *      puts nothing back (the text went out).
   *  The composer itself refuses no text: each Desk decides what a pane takes (a plain terminal's
   *  line break: one bracketed paste where the machine can write one, desktop and browser alike). */
- async sendPrompt() {
+ /** Whether a send would do nothing now. */
+ private sendBlocked(): boolean {
+  return this.disposed || this.reconnecting || !!this.guestPaused || this.sending || this.dictation.busy;
+ }
+ /** Sends what the composer holds. True once it went out. */
+ async sendPrompt(): Promise<boolean> {
   const text = this.input.value;
   // Under an open topic the same send goes to the topic (topicCall); a closed topic takes none.
   const topic = this.sendsToTopic();
-  if (this.disposed || this.reconnecting || this.guestPaused || this.sending || this.dictation.busy || topic?.closed() || (!text.trim() && !this.attachments.length)) return;
+  if (this.sendBlocked() || topic?.closed() || (!text.trim() && !this.attachments.length)) return false;
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
-  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return; }
+  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return false; }
   const hasAttachments = this.attachments.length > 0;
   // The send settles where it was sent from (#532): its draft and its topic as at the click, not
   // whichever the composer shows when the reply comes back.
@@ -6427,7 +6562,7 @@ class Detail {
   const send = hasAttachments ? null : this.draft.reserve(text);
   if (send && send.outcome !== "reserved") {
    if (send.outcome === "refused") refuse("Couldn't save the draft; not sent.");
-   return;
+   return false;
   }
   this.queuedSend = send;
   // The send wakes a sleeping agent. asleep is what the page showed before: a send that doesn't go
@@ -6530,7 +6665,7 @@ class Detail {
       throw new Error(queued.reason);
      }
      if (!this.disposed) setOutgoing(null);
-     return;
+     return false;
     }
     outcome = queued.value;
    }
@@ -6538,7 +6673,7 @@ class Detail {
     this.sendFollow = null;
     setOutgoing(null);
     if (outcome.outcome === "refused" && !this.disposed) refuse("Couldn't save the draft; not sent.");
-    return;
+    return false;
    }
    dispatched = true;
    const ownerSend = this.view?.guest === false;
@@ -6591,7 +6726,7 @@ class Detail {
     // The text went out: the failure is this page's (the receipt, the drawing), not the send's.
     console.error("after a send", e);
     if (!this.disposed) this.noteTo(topic, errorText(e));
-    return;
+    return true;
    }
    this.sendFollow = null;
    // A failed send keeps today's error: the text back (rule 3, above) and the reason (spec §1.5).
@@ -6616,6 +6751,7 @@ class Detail {
    this.sending = false; this.dictation.button.disabled = !!this.guestPaused; this.send.disabled = blocked || this.dictation.busy; this.attach.disabled = blocked || this.picking; this.prompts.button.disabled = blocked || this.dictation.busy;
    if (!this.disposed) this.renderAttachments();
   }
+  return dispatched;
  }
  /** Reconciles a background submission verification outcome from Go (`PromptSendSettled`)
   *  without hiding real unsubmitted/unverified failures or reverting a prompt already matched
@@ -6846,4 +6982,14 @@ class Detail {
    }
   }
  }
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+ const bytes = new Uint8Array(await blob.arrayBuffer());
+ let binary = "";
+ const chunk = 0x8000;
+ for (let i = 0; i < bytes.length; i += chunk) {
+  binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+ }
+ return btoa(binary);
 }
