@@ -991,6 +991,23 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 	if string(refreshed) != "OUT_02\r\nOUT_03\r\nOUT_04\x1b[0m\r\n" {
 		t.Fatalf("wrong refreshed history: %q", refreshed)
 	}
+	// The host has scrolled beyond the recent window. None of its later
+	// output can be shown as scrollback before the current screen.
+	mu.Lock()
+	screenRev++
+	visibleText = "OUT_0001\nOUT_0002\nOUT_0003"
+	recentText = "OUT_1081\nOUT_1082\nOUT_1083\nOUT_1084\nOUT_1085"
+	recentTrunc = true
+	mu.Unlock()
+	evs = waitForFrames(4)
+	next = evs[3].Frame.HistoryCursor
+	if next == nil {
+		t.Fatal("expected a history offer")
+	}
+	missing, err := d.TerminalHistory(context.Background(), "tok-hist1", *next)
+	if err != nil || missing.Page != nil || missing.Unavailable == "" {
+		t.Fatalf("unrelated rows before older host viewport: %+v, %v", missing, err)
+	}
 	if paneScrollHits.Load() != 0 {
 		t.Fatalf("pane.scroll was called %d times, must never move shared host viewport", paneScrollHits.Load())
 	}

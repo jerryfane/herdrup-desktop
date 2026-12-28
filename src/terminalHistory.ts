@@ -2,6 +2,14 @@ import { Terminal, type IMarker } from "@xterm/xterm";
 
 export const HISTORY_ROWS = 20_000;
 
+// A polled snapshot can omit any number of blank rows at the bottom. Move
+// every history row into scrollback before painting the screen from row one.
+// Streamed resets already contain their own cursor positioning.
+export function writeResetHistory(term: Terminal, history: Uint8Array, snapshot: boolean) {
+  term.write(history);
+  if (snapshot) term.write("\r\n".repeat(term.rows - 1) + "\x1b[H");
+}
+
 // xterm 6.0.0 has no public prepend API. Keep the version pinned and this buffer
 // boundary isolated: replaying the live terminal would lose its partial parser
 // state, saved cursor and application modes. CircularList.splice emits the insert

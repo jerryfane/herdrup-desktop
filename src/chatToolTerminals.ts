@@ -8,7 +8,7 @@ import { applyHostGridViewport, resetHostGridViewport, scrollHostGridCursorIntoV
 import { isDocumentHidden } from "./chatPoll";
 import { deskOffers } from "./shellModel";
 import { errorText } from "./errors";
-import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
+import { HISTORY_ROWS, prependTerminalHistory, writeResetHistory } from "./terminalHistory";
 import { terminalFontFamily } from "./terminalFont";
 import { textSize } from "./textSize";
 import { scopeToolTerminals } from "./chatToolTerminalsScope";
@@ -610,7 +610,7 @@ export class ChatToolTerminals {
      resetHostGridViewport(runtime.canvas, runtime.term, textSize("terminal"));
      if (f.cols && f.rows) runtime.term.resize(f.cols, f.rows);
     }
-    if (f.history_b64) runtime.term.write(bytes(f.history_b64));
+    if (f.history_b64) writeResetHistory(runtime.term, bytes(f.history_b64), runtime.hostGrid);
     const data = bytes(f.data_b64);
     if (data.length) runtime.term.write(data);
    } else if (f.frame === "data") {
@@ -791,8 +791,8 @@ export class ChatToolTerminals {
   if (!term || !cursor || runtime.historyLoading || runtime.state !== "ready" || runtime.disposed || this.disposed) return;
   if (term.buffer.active.type !== "normal" || term.buffer.active.viewportY >= term.rows) return;
   const request = ++runtime.historyRequest;
-  const streamID = runtime.streamID;
-  const current = () => !this.disposed && !runtime.disposed && request === runtime.historyRequest && term === runtime.term && streamID === runtime.streamID && cursor === runtime.historyCursor;
+  const streamID = runtime.streamID, seq = runtime.sequence.seq;
+  const current = () => !this.disposed && !runtime.disposed && request === runtime.historyRequest && term === runtime.term && streamID === runtime.streamID && cursor === runtime.historyCursor && (!runtime.hostGrid || seq === runtime.sequence.seq);
   runtime.historyLoading = true;
   try {
    const result = await Desk.terminalHistory(runtime.viewToken, cursor);
