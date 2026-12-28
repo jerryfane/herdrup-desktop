@@ -495,7 +495,7 @@ async function runViewerMatrix(engineName, driver, harness, slotId, site, tab, l
     await waitForCondition(async () => {
       const st = await harness.getState();
       const evs = st.navEvents[tab.tabId] || [];
-      return evs.length > prevCount && evs[evs.length - 1] === expectedPath;
+      return evs.slice(prevCount).includes(expectedPath);
     }, 4500, `[${engineName}/${label}] ${desc}: proxy nav ${expectedPath}`);
   }
 
@@ -850,10 +850,7 @@ async function runViewerMatrix(engineName, driver, harness, slotId, site, tab, l
       await waitForAddr(path, `${path} stays`, { backDisabled: false });
       const c = await navCount();
       await driver.evaluateMain(`window.__clickReload(${JSON.stringify(slotId)})`);
-      await waitForProxyNav(c, path.replace(/#.*/, ""), `reload ${path}`).catch((err) => {
-        // The JSON frame reports after its page.
-        if (path !== "/with-json-iframe") throw err;
-      });
+      await waitForProxyNav(c, path.replace(/#.*/, ""), `reload ${path}`);
       await waitForAddr(path, `${path} after reload`, { backDisabled: false });
       if (path === "/with-json-iframe") {
         await waitForFrameInfo(path, "JSON frame page after reload");
