@@ -607,7 +607,7 @@ func (c *Client) settleBridge(ctx context.Context) error {
 func (c *Client) openStream(ctx context.Context, line []byte) (*Stream, error) {
 	if !c.bridgeSettled.Load() {
 		if err := c.settleBridge(ctx); err != nil {
-			return nil, err
+			return nil, Unsent(ctx, err)
 		}
 	}
 	if c.remoteBridge.Load() {
