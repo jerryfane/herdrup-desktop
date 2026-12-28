@@ -751,3 +751,247 @@ func TestFormatPaneReadRedrawClearsBeforeLineAndStripsTrailingCR(t *testing.T) {
 		t.Fatalf("unexpected redraw sequence: %q", got)
 	}
 }
+
+func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T) {
+	origFast, origCalm, origNudge := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
+	panePollFastInterval = 25 * time.Millisecond
+	panePollCalmSteps = []time.Duration{40 * time.Millisecond, 60 * time.Millisecond}
+	panePollNudgeDelay = 5 * time.Millisecond
+	t.Cleanup(func() {
+		panePollFastInterval = origFast
+		panePollCalmSteps = origCalm
+		panePollNudgeDelay = origNudge
+	})
+
+	var (
+		mu             sync.Mutex
+		screenRev      uint64 = 1
+		visibleText           = "LINE_04\nLINE_05\nLINE_06"
+		recentText            = "LINE_01\nLINE_02\nLINE_03\nLINE_04\nLINE_05\nLINE_06"
+		recentTrunc           = true
+		maxScrollback  uint64 = 3
+		recentReads    atomic.Int32
+		paneScrollHits atomic.Int32
+		eventsMu       sync.Mutex
+		termEvents     []TerminalEvent
+		eventNotify    = make(chan struct{}, 32)
+	)
+	origEmit := emitTerminalEvent
+	emitTerminalEvent = func(ev TerminalEvent) {
+		eventsMu.Lock()
+		termEvents = append(termEvents, ev)
+		eventsMu.Unlock()
+		select {
+		case eventNotify <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { emitTerminalEvent = origEmit })
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{
+					"type": "agent_list",
+					"agents": []map[string]any{{
+						"pane_id": "w1:p1", "name": "atlas", "agent": "omp", "status": "idle", "cwd": "/tmp/demo",
+					}},
+				}, nil
+			case "pane.list":
+				mu.Lock()
+				ms := maxScrollback
+				mu.Unlock()
+				return map[string]any{
+					"type": "pane_list",
+					"panes": []map[string]any{{
+						"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1",
+						"scroll": map[string]any{
+							"offset_from_bottom":     0,
+							"max_offset_from_bottom": ms,
+							"viewport_rows":          3,
+						},
+					}},
+				}, nil
+			case "pane.scroll":
+				paneScrollHits.Add(1)
+				return nil, &fakeherdr.APIError{Code: "forbidden", Message: "must not move host viewport"}
+			case "pane.read":
+				var p struct {
+					Source string  `json:"source"`
+					Lines  *uint32 `json:"lines"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				rev := screenRev
+				vis, rec, trunc := visibleText, recentText, recentTrunc
+				mu.Unlock()
+				if p.Source == "recent" {
+					recentReads.Add(1)
+					return map[string]any{
+						"type": "pane_read",
+						"read": map[string]any{
+							"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1",
+							"source": "recent", "format": "ansi", "revision": rev, "text": rec, "truncated": trunc,
+						},
+					}, nil
+				}
+				return map[string]any{
+					"type": "pane_read",
+					"read": map[string]any{
+						"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1",
+						"source": "visible", "format": "ansi", "revision": rev, "text": vis, "truncated": false,
+					},
+				}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	waitForFrames := func(want int) []TerminalEvent {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			eventsMu.Lock()
+			n := len(termEvents)
+			out := append([]TerminalEvent(nil), termEvents...)
+			eventsMu.Unlock()
+			if n >= want {
+				return out
+			}
+			select {
+			case <-eventNotify:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %d terminal events, got %d", want, n)
+			}
+		}
+	}
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "tok-hist1"); err != nil {
+		t.Fatalf("OpenAgentView: %v", err)
+	}
+	if err := d.StartTerminal("tok-hist1", "stream-hist1"); err != nil {
+		t.Fatalf("StartTerminal: %v", err)
+	}
+
+	// 1. Initial reset carries scrollback strictly above visible rows, plus truncated cap cursor.
+	evs := waitForFrames(1)
+	f0 := evs[0].Frame
+	if f0 == nil || f0.HistoryB64 == nil {
+		t.Fatalf("initial reset missing history_b64: %+v", f0)
+	}
+	histBytes, _ := base64.StdEncoding.DecodeString(*f0.HistoryB64)
+	if got := string(histBytes); !strings.Contains(got, "LINE_01\r\nLINE_02\r\nLINE_03") || strings.Contains(got, "LINE_04") {
+		t.Fatalf("initial history = %q, want LINE_01..03 without live LINE_04", got)
+	}
+	if f0.HistoryCursor == nil || *f0.HistoryCursor == "" {
+		t.Fatalf("history cursor = %v, want non-empty truncated cursor", f0.HistoryCursor)
+	}
+	if recentReads.Load() != 1 {
+		t.Fatalf("recent reads on open = %d, want 1", recentReads.Load())
+	}
+
+	// 2. Ordinary poll redraws do NOT perform repeated bulk recent reads.
+	mu.Lock()
+	screenRev++
+	visibleText = "LINE_05\nLINE_06\nLINE_07"
+	mu.Unlock()
+	waitForFrames(2)
+	if recentReads.Load() != 1 {
+		t.Fatalf("ordinary poll triggered bulk recent read: count=%d, want 1", recentReads.Load())
+	}
+
+	// 3. Requesting past the 1,000-line server cap reports the limitation cleanly.
+	limitPage, err := d.TerminalHistory(context.Background(), "tok-hist1", *f0.HistoryCursor)
+	if err != nil || limitPage.Page != nil || !strings.Contains(limitPage.Unavailable, "1,000") {
+		t.Fatalf("limit TerminalHistory = %+v, %v; want unavailable 1,000-line message", limitPage, err)
+	}
+	d.StopTerminal("tok-hist1", "stream-hist1")
+
+	// 4. Opening with 0 scrollback (e.g. fresh shell or alternate screen) does zero recent reads;
+	//    when scrollback later appears, poll advertises an on-demand cursor without bulk fetching.
+	eventsMu.Lock()
+	termEvents = nil
+	eventsMu.Unlock()
+	recentReads.Store(0)
+	mu.Lock()
+	maxScrollback = 0
+	screenRev++
+	visibleText = "ALT_1\nALT_2\nALT_3"
+	mu.Unlock()
+
+	if err := d.StartTerminal("tok-hist1", "stream-hist2"); err != nil {
+		t.Fatalf("StartTerminal #2: %v", err)
+	}
+	defer d.StopTerminal("tok-hist1", "stream-hist2")
+	evs = waitForFrames(1)
+	if evs[0].Frame.HistoryB64 != nil || evs[0].Frame.HistoryCursor != nil {
+		t.Fatalf("zero-scrollback reset unexpectedly carried history: %+v", evs[0].Frame)
+	}
+	if recentReads.Load() != 0 {
+		t.Fatalf("zero-scrollback open called recent read %d times, want 0", recentReads.Load())
+	}
+
+	mu.Lock()
+	maxScrollback = 3
+	screenRev++
+	visibleText = "OUT_04\nOUT_05\nOUT_06"
+	recentText = "OUT_01\nOUT_02\nOUT_03\nOUT_04\nOUT_05\nOUT_06"
+	recentTrunc = false
+	mu.Unlock()
+	evs = waitForFrames(2)
+	if evs[1].Frame == nil || evs[1].Frame.HistoryCursor == nil || *evs[1].Frame.HistoryCursor == "" {
+		t.Fatalf("data frame after scrollback appeared = %+v, want non-empty on-demand history cursor", evs[1].Frame)
+	}
+	if recentReads.Load() != 0 {
+		t.Fatalf("ordinary poll called recent read %d times, want 0", recentReads.Load())
+	}
+
+	page, err := d.TerminalHistory(context.Background(), "tok-hist1", *evs[1].Frame.HistoryCursor)
+	if err != nil || page.Unavailable != "" || page.Page == nil {
+		t.Fatalf("on-demand TerminalHistory failed: %+v, %v", page, err)
+	}
+	onDemandBytes, _ := base64.StdEncoding.DecodeString(page.Page.HistoryB64)
+	if got := string(onDemandBytes); !strings.Contains(got, "OUT_01\r\nOUT_02\r\nOUT_03") || strings.Contains(got, "OUT_04") {
+		t.Fatalf("on-demand history = %q, want OUT_01..03 without live OUT_04", got)
+	}
+	if page.Page.Cursor != nil {
+		t.Fatalf("non-truncated on-demand page should have nil cursor, got %q", *page.Page.Cursor)
+	}
+	if recentReads.Load() != 1 {
+		t.Fatalf("on-demand recent reads = %d, want 1", recentReads.Load())
+	}
+	// New output at the same host scrollback limit still replaces the snapshot.
+	mu.Lock()
+	screenRev++
+	visibleText = "OUT_05\nOUT_06\nOUT_07"
+	recentText = "OUT_02\nOUT_03\nOUT_04\nOUT_05\nOUT_06\nOUT_07"
+	mu.Unlock()
+	evs = waitForFrames(3)
+	next := evs[2].Frame.HistoryCursor
+	if next == nil || recentReads.Load() != 1 {
+		t.Fatalf("expected a fresh offer without background downloads, got %+v", evs[2].Frame)
+	}
+	fresh, err := d.TerminalHistory(context.Background(), "tok-hist1", *next)
+	if err != nil || fresh.Page == nil {
+		t.Fatalf("refresh: %+v, %v", fresh, err)
+	}
+	refreshed, _ := base64.StdEncoding.DecodeString(fresh.Page.HistoryB64)
+	if string(refreshed) != "OUT_02\r\nOUT_03\r\nOUT_04\x1b[0m\r\n" {
+		t.Fatalf("wrong refreshed history: %q", refreshed)
+	}
+	if paneScrollHits.Load() != 0 {
+		t.Fatalf("pane.scroll was called %d times, must never move shared host viewport", paneScrollHits.Load())
+	}
+}

@@ -8,7 +8,7 @@ import { applyHostGridViewport, resetHostGridViewport, scrollHostGridCursorIntoV
 import { isDocumentHidden } from "./chatPoll";
 import { deskOffers } from "./shellModel";
 import { errorText } from "./errors";
-import { HISTORY_ROWS } from "./terminalHistory";
+import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
 import { terminalFontFamily } from "./terminalFont";
 import { textSize } from "./textSize";
 import { scopeToolTerminals } from "./chatToolTerminalsScope";
@@ -63,6 +63,9 @@ interface ShellRuntime {
  sequence: TerminalSequence;
  streamGrid: { cols: number; rows: number } | null;
  hostGrid: boolean;
+ historyCursor: string | null;
+ historyLoading: boolean;
+ historyRequest: number;
  visSeq: number;
  lastVis: boolean | null;
  lastSentSize: { streamID: string; cols: number; rows: number } | null;
@@ -596,6 +599,9 @@ export class ChatToolTerminals {
   if (f.frame === "ping") return;
   try {
    if (f.frame === "reset") {
+    runtime.historyRequest++;
+    runtime.historyLoading = false;
+    runtime.historyCursor = f.history_cursor ?? null;
     runtime.term.reset();
     runtime.hostGrid = !!event.hostGrid;
     if (f.cols && f.rows) runtime.streamGrid = { cols: f.cols, rows: f.rows };
@@ -608,6 +614,7 @@ export class ChatToolTerminals {
     const data = bytes(f.data_b64);
     if (data.length) runtime.term.write(data);
    } else if (f.frame === "data") {
+    if (runtime.hostGrid) runtime.historyCursor = f.history_cursor ?? null;
     const data = bytes(f.data_b64);
     if (data.length) runtime.term.write(data);
    } else if (f.frame === "resize" && f.cols && f.rows) {
@@ -676,6 +683,9 @@ export class ChatToolTerminals {
     sequence: new TerminalSequence(),
     streamGrid: null,
     hostGrid: false,
+    historyCursor: null,
+    historyLoading: false,
+    historyRequest: 0,
     visSeq: 0,
     lastVis: null,
     lastSentSize: null,
@@ -735,6 +745,13 @@ export class ChatToolTerminals {
   term.onWriteParsed?.(() => {
    if (runtime.hostGrid) scrollHostGridCursorIntoView(runtime.canvas, term, { snapshot: true });
   });
+  const maybeLoadOlder = () => { void this.loadOlderShellHistory(runtime); };
+  runtime.canvas.addEventListener("wheel", event => { if (event.deltaY < 0) maybeLoadOlder(); }, { passive: true });
+  runtime.canvas.addEventListener("touchmove", maybeLoadOlder, { passive: true });
+  term.attachCustomKeyEventHandler?.(e => {
+   if (e.type === "keydown" && e.shiftKey && (e.key === "PageUp" || e.key === "Home")) maybeLoadOlder();
+   return true;
+  });
   runtime.term = term;
   runtime.fit = fit;
   if (typeof ResizeObserver !== "undefined") {
@@ -767,6 +784,38 @@ export class ChatToolTerminals {
     this.setShellStatus(runtime, `Terminal input failed: ${errorText(error)}`, true);
    }
   });
+ }
+
+ private async loadOlderShellHistory(runtime: ShellRuntime): Promise<void> {
+  const term = runtime.term, cursor = runtime.historyCursor;
+  if (!term || !cursor || runtime.historyLoading || runtime.state !== "ready" || runtime.disposed || this.disposed) return;
+  if (term.buffer.active.type !== "normal" || term.buffer.active.viewportY >= term.rows) return;
+  const request = ++runtime.historyRequest;
+  const streamID = runtime.streamID;
+  const current = () => !this.disposed && !runtime.disposed && request === runtime.historyRequest && term === runtime.term && streamID === runtime.streamID && cursor === runtime.historyCursor;
+  runtime.historyLoading = true;
+  try {
+   const result = await Desk.terminalHistory(runtime.viewToken, cursor);
+   if (!current()) return;
+   if (result.unavailable) {
+    runtime.historyCursor = null;
+    this.setShellStatus(runtime, `Earlier output: ${result.unavailable}`, false);
+    return;
+   }
+   const page = result.page;
+   if (!page) return;
+   const hadScrollback = term.buffer.active.baseY > 0;
+   const inserted = await prependTerminalHistory(term, bytes(page.history_b64), current, runtime.hostGrid);
+   if (inserted === null) return;
+   runtime.historyCursor = inserted === 0 && page.history_b64 ? null : page.cursor ?? null;
+   if (inserted > 0 && !hadScrollback) {
+    term.scrollLines?.(-Math.min(inserted, Math.max(3, Math.floor(term.rows / 3))));
+   }
+  } catch (error) {
+   if (current()) this.setShellStatus(runtime, `Earlier output: ${errorText(error)}`, true);
+  } finally {
+   if (request === runtime.historyRequest) runtime.historyLoading = false;
+  }
  }
 
  private keepShellGrid(runtime: ShellRuntime, forceScroll = false) {
@@ -812,6 +861,9 @@ export class ChatToolTerminals {
   runtime.streamID = streamID;
   runtime.state = "opening";
   runtime.hostGrid = false;
+  runtime.historyRequest++;
+  runtime.historyLoading = false;
+  runtime.historyCursor = null;
   resetHostGridViewport(runtime.canvas, runtime.term, textSize("terminal"));
   runtime.focusOnReady = opts.focusOnReady;
   runtime.lastSentSize = null;

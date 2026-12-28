@@ -747,8 +747,11 @@ class Detail {
  historyArmed = false;
  historyRetryAt = 0;
  historyTimer: number | undefined;
+ pendingHistoryScroll: "top" | "up" | null = null;
  historyButton = button("Load earlier output", () => {
-  this.historyArmed = true; this.historyRetryAt = 0; void this.olderTerminal();
+  this.historyArmed = true; this.historyRetryAt = 0;
+  if (this.terminal && this.terminal.buffer.active.baseY === 0 && !this.pendingHistoryScroll) this.pendingHistoryScroll = "up";
+  void this.olderTerminal();
  });
  terminalID = "";
  chat: TranscriptPage | null = null;
@@ -1565,12 +1568,16 @@ class Detail {
   const group = (...keys: HTMLElement[]) => { const row = el("div", "terminal-key-group"); row.append(...keys); return row; };
   const space = cap("space", " "); space.className = "terminal-space-key";
   // The same jump as the overlay button: both bump jumpToTailToken (HerdrApp.swift:6417).
+  const top = button("", () => this.jumpTerminalToTop());
+  top.setAttribute("aria-label", "Jump to top"); top.append(composerGlyph("key-top", 14));
+  top.onpointerdown = event => event.preventDefault();
   const latest = button("", () => this.jumpTerminalToTail());
   latest.setAttribute("aria-label", "Jump to latest output"); latest.append(composerGlyph("key-latest", 14));
+  latest.onpointerdown = event => event.preventDefault();
   this.ctrlButton.onpointerdown = event => event.preventDefault(); this.setCtrl(false);
   scroll.append(cap("esc", "\x1b"), space,
    group(cap("Left", "\x1b[D", "key-left"), cap("Up", "\x1b[A", "key-up"), cap("Down", "\x1b[B", "key-down"), cap("Right", "\x1b[C", "key-right")),
-   group(cap("end", "\x1b[F"), cap("Jump to top", "\x1b[1;5H", "key-top"), latest),
+   group(cap("end", "\x1b[F"), top, latest),
    group(cap("tab", "\t"), cap("S-Tab", "\x1b[Z")),
    group(this.ctrlButton, cap("^P", "\x10"), cap("^C", "\x03")));
   const enter = cap("Enter", "\r", "key-enter"); enter.className = "terminal-enter-key";
@@ -2673,6 +2680,31 @@ class Detail {
   const buffer = this.terminal?.buffer.active;
   setPillVisible(this.terminalJump, !!buffer && buffer.viewportY < buffer.baseY);
  }
+ /** Symmetric with jumpTerminalToTail: sends Ctrl+Home to an alternate-screen or mouse-mode app
+  *  (or when no local scrollback/history exists, preserving app-key semantics on ordinary herdr
+  *  where alternate screen isn't signaled in-band), and scrolls local scrollback to the top when
+  *  normal-buffer history is present. */
+ jumpTerminalToTop() {
+  const term = this.terminal;
+  if (!term) return;
+  this.setCtrl(false);
+  const appScrolls = term.buffer.active.type === "alternate" || term.modes.mouseTrackingMode !== "none";
+  const hasLocalHistory = term.buffer.active.type === "normal" && (term.buffer.active.baseY > 0 || !!this.historyCursor);
+  if (this.terminalTyping && !this.sending && (appScrolls || !hasLocalHistory)) {
+   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+   this.queueTerminalInput("\x1b[1;5H");
+  }
+  if (term.buffer.active.type === "normal") {
+   term.scrollToTop();
+   if (this.historyCursor) {
+    this.historyArmed = true;
+    this.historyRetryAt = 0;
+    this.pendingHistoryScroll = "top";
+    void this.olderTerminal();
+   }
+  }
+  this.updateTerminalJump();
+ }
  /** LiveTerminalView.jumpToTail (LiveTerminalView.swift:1870-1916), not animated: a mouse-mode
   *  or alternate-screen agent keeps its own viewport, so the owner sends it Ctrl+End; a guest
   *  is view-only and sends nothing. The local scrollback returns to the tail either way, which
@@ -2680,6 +2712,7 @@ class Detail {
  jumpTerminalToTail() {
   const term = this.terminal;
   if (!term) return;
+  this.pendingHistoryScroll = null;
   if (this.terminalTyping && (term.buffer.active.type === "alternate" || term.modes.mouseTrackingMode !== "none")) this.queueTerminalInput("\x1b[1;5F");
   term.scrollToBottom();
   this.updateTerminalJump();
@@ -3359,6 +3392,7 @@ class Detail {
   clearTimeout(this.historyTimer);
   this.historyRequest++;
   this.historyCursor = null;
+  this.pendingHistoryScroll = null;
   this.historyLoading = false;
   this.historyArmed = false;
   this.historyRetryAt = 0;
@@ -3555,7 +3589,11 @@ class Detail {
    this.webgl = null;
   }
   this.prediction = new TerminalPrediction(term, this.target.machineID);
-  const armHistory = () => { this.historyArmed = true; this.updateHistoryPaging(true); };
+  const armHistory = () => {
+   this.historyArmed = true;
+   if (term.buffer.active.baseY === 0 && !this.pendingHistoryScroll) this.pendingHistoryScroll = "up";
+   this.updateHistoryPaging(true);
+  };
   canvas.addEventListener("wheel", event => { if (event.deltaY < 0) armHistory(); }, { passive: true });
   canvas.addEventListener("touchmove", armHistory, { passive: true });
   canvas.addEventListener("pointerdown", event => {
@@ -3690,7 +3728,7 @@ class Detail {
   try {
    if (f.frame === "reset") {
     this.lastScreen?.remove(); this.lastScreen = null; this.terminalShown = true;
-    this.historyRequest++; this.historyLoading = false; this.historyArmed = false; this.historyRetryAt = 0;
+    this.historyRequest++; this.historyLoading = false; this.historyArmed = false; this.historyRetryAt = 0; this.pendingHistoryScroll = null;
     clearTimeout(this.historyTimer);
     this.prediction?.reset();
     this.terminal.reset();
@@ -3708,6 +3746,10 @@ class Detail {
    } else if (f.frame === "data") {
     const prediction = this.prediction, data = bytes(f.data_b64);
     if (data.length) prediction?.outputReceived();
+    if (this.hostGrid) {
+     this.historyCursor = f.history_cursor ?? null;
+     this.historyArmed = false;
+    }
     this.terminal.write(data, () => { if (data.length) prediction?.outputParsed(); });
     triggersWriteParsed = true;
    }
@@ -3762,9 +3804,18 @@ class Detail {
    const page = result.page;
    if (!page) throw new Error("The history response contained no page.");
    this.prediction?.reset();
-   const inserted = await prependTerminalHistory(term, bytes(page.history_b64), current);
+   const hadScrollback = term.buffer.active.baseY > 0;
+   const inserted = await prependTerminalHistory(term, bytes(page.history_b64), current, this.hostGrid);
    if (inserted === null) return;
+   const pending = this.pendingHistoryScroll;
+   this.pendingHistoryScroll = null;
+   if (this.hostGrid) this.historyArmed = false;
    this.historyCursor = inserted === 0 && page.history_b64 ? null : page.cursor ?? null;
+   if (inserted > 0) {
+    if (pending === "top") term.scrollToTop();
+    else if (!hadScrollback && pending === "up") term.scrollLines(-Math.min(inserted, Math.max(3, Math.floor(term.rows / 3))));
+    this.updateTerminalJump();
+   }
   } catch(error) {
    if (current()) { this.setStatus(`Earlier output: ${errorText(error)}`); this.historyRetryAt = Date.now() + 2000; }
   } finally {
