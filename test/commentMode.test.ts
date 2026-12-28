@@ -499,6 +499,43 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
     }
   });
 
+  test("Escape dismisses the active comment without closing its panel or discarding queued notes", async () => {
+    const saved = globalThis.document;
+    const doc = new FakeDocument();
+    globalThis.document = doc as unknown as Document;
+    try {
+      const panel = document.createElement("div");
+      const container = document.createElement("div");
+      panel.append(container);
+      panel.addEventListener("keydown", () => { panel.hidden = true; });
+      const overlay = new CommentOverlay({ kind: "page", container, onSend: () => {} });
+      const escape = () => Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+      overlay.setActive(true);
+      await overlay.pickAt({ x: 8, y: 8, w: 60, h: 40 }, "Title");
+      const input = container.querySelector<HTMLTextAreaElement>(".lb-comment-input")!;
+      input.value = "Keep the heading";
+      const add = (container as unknown as FakeElement).all().find(n => n.textContent === "Add")!;
+      add.click();
+      await Bun.sleep(0);
+      await overlay.pickAt({ x: 30, y: 40, w: 60, h: 40 }, "Photo");
+      const draft = container.querySelector<HTMLTextAreaElement>(".lb-comment-input")!;
+      draft.value = "Change the image";
+      draft.dispatchEvent(escape());
+      expect(panel.hidden).toBe(false);
+      expect(container.querySelector<HTMLElement>(".lb-comment-popover")!.hidden).toBe(true);
+      expect(overlay.getDrafts().map(note => note.comment)).toEqual(["Keep the heading"]);
+      expect(overlay.isActive()).toBe(true);
+      container.dispatchEvent(escape());
+      expect(overlay.isActive()).toBe(false);
+      expect(panel.hidden).toBe(false);
+      container.dispatchEvent(escape());
+      expect(panel.hidden).toBe(true);
+      overlay.dispose();
+    } finally {
+      globalThis.document = saved;
+    }
+  });
+
   test("PDF drags stop at the starting page even when released in a gap", () => {
     const saved = globalThis.document;
     const doc = new FakeDocument();

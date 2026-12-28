@@ -1401,18 +1401,17 @@ async function readBoundedRanges(
   const parts: Uint8Array[] = [];
   let offset = 0;
   let ver = version;
-  while (offset < maxBytes) {
-    const want = Math.min(RANGE_CHUNK_BYTES, maxBytes - offset);
+  while (offset < expectedSize) {
+    const want = Math.min(RANGE_CHUNK_BYTES, expectedSize - offset);
     const chunk = await source.readRange(file, offset, want, ver);
+    if (chunk.size !== expectedSize || (ver && chunk.version && chunk.version !== ver)) throw new Error("file_changed");
     if (chunk.version) ver = chunk.version;
-    if (chunk.size > maxBytes) return null;
-    if (chunk.bytes.length > 0) {
-      parts.push(chunk.bytes);
-      offset += chunk.bytes.length;
-    }
-    if (chunk.eof || chunk.bytes.length === 0) break;
+    if (!chunk.bytes.length || chunk.bytes.length > want) throw new Error("Incomplete file preview.");
+    parts.push(chunk.bytes);
+    offset += chunk.bytes.length;
+    if (chunk.eof && offset < expectedSize) throw new Error("Incomplete file preview.");
   }
-  if (offset === 0 || offset > maxBytes) return null;
+  if (parts.length === 1) return parts[0]!;
   const merged = new Uint8Array(offset);
   let pos = 0;
   for (const p of parts) {

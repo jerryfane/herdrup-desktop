@@ -400,6 +400,32 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     viewer.dispose();
   });
 
+  test("an interrupted Office preview can recover at the same file version", async () => {
+    const file = chatFileFromPath("/shop/interrupted.docx");
+    const bytes = makeStoredZip({ "word/document.xml": '<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>Recovered</w:t></w:r></w:p></w:body></w:document>' });
+    const stat = { size: bytes.length, version: "v1", mime: file.mime };
+    let attempt = 0;
+    setChatFileSource({
+      async stat(request) {
+        if (request.path !== file.path) throw new Error("not found");
+        attempt++;
+        return stat;
+      },
+      async readRange(_file, offset) {
+        if (attempt === 1) return { ...stat, bytes: bytes.subarray(offset, 10), eof: false };
+        if (attempt === 2) return { ...stat, bytes: bytes.subarray(0, 10), eof: true };
+        return { ...stat, bytes, eof: true };
+      },
+    });
+    try {
+      await expect(loadThumbPreview(file)).rejects.toThrow(/incomplete/i);
+      await expect(loadThumbPreview(file)).rejects.toThrow(/incomplete/i);
+      expect(await loadThumbPreview(file)).toMatchObject({ kind: "doc", heading: "Recovered" });
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
   test("bounded tile previews read header/rows for CSV, page/slide 1 for Office, cache by version, and skip huge Office files", async () => {
     clearThumbPreviewCache();
     const enc = new TextEncoder();
@@ -971,6 +997,37 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       pdfjs.GlobalWorkerOptions.workerSrc = prevWorkerSrc;
     }
   }
+
+  test("PDF thumbnails retry an offline read but not invalid PDF bytes", async () => {
+    const { renderPdfThumbnail } = await import("../src/chatFilePdf");
+    const file = chatFileFromPath("/shop/truncated.pdf");
+    const canvas = document.createElement("canvas");
+    const bytes = new TextEncoder().encode("%PDF-1.7\nbroken");
+    const meta = { size: bytes.length, version: "v1", mime: file.mime };
+    let offline = true;
+    let reads = 0;
+    setChatFileSource({
+      async stat(request) {
+        if (request.path !== file.path) throw new Error("not found");
+        return meta;
+      },
+      async readRange() {
+        reads++;
+        if (offline) throw new Error("offline");
+        return { ...meta, bytes, eof: true };
+      },
+    });
+    try {
+      await expect(renderPdfThumbnail(file, canvas)).rejects.toThrow("offline");
+      offline = false;
+      await withRealPdfJs(async () => {
+        expect(await renderPdfThumbnail(file, canvas)).toBe(false);
+      });
+      expect(reads).toBe(2);
+    } finally {
+      setChatFileSource(null);
+    }
+  });
 
   test("aborting a pending PDF open settles promptly with AbortError without unhandled worker errors", async () => {
     const pdfMod = await import("../src/chatFilePdf");

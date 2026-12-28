@@ -397,6 +397,10 @@ test("Keep panel open follows each wide chat, respects a close for this visit an
  pageMod.showInteraction(true);
  await settle();
  expect(toolsEl()!.hidden).toBe(true);
+ const suspended = pageMod.suspendInteractionForReconnect()!;
+ await pageMod.selectInteraction(suspended.target, undefined, suspended.plainTerminal, undefined, { rebuild: true });
+ await settle();
+ expect(toolsEl()?.hidden ?? true).toBe(true);
 
  await visit("second");
  expect(toolsEl()!.hidden).toBe(false);

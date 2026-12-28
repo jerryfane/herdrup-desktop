@@ -161,14 +161,17 @@ export class CommentOverlay {
   };
 
   private readonly handleKeyDown = (ev: KeyboardEvent) => {
-    if (ev.key === "Escape" && this.gate.isActive()) {
-      if (!this.previewModalEl.hidden) {
-        this.previewModalEl.hidden = true;
-      } else if (!this.popoverEl.hidden) {
-        this.hidePopover();
-      } else {
-        this.setActive(false);
-      }
+    if (ev.key !== "Escape" || ev.defaultPrevented || ev.isComposing || !this.gate.isActive()) return;
+    if (ev.currentTarget !== this.desc.container && !this.overlayEl.getClientRects().length) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!this.previewModalEl.hidden) {
+      this.previewModalEl.hidden = true;
+    } else if (!this.popoverEl.hidden) {
+      this.hidePopover();
+      this.overlayEl.focus({ preventScroll: true });
+    } else {
+      this.setActive(false);
     }
   };
 
@@ -176,6 +179,7 @@ export class CommentOverlay {
     this.desc = desc;
 
     this.overlayEl.hidden = true;
+    this.overlayEl.tabIndex = -1;
     this.overlayEl.setAttribute("role", "region");
     this.overlayEl.setAttribute("aria-label", "Comment mode overlay");
 
@@ -217,6 +221,8 @@ export class CommentOverlay {
       window.addEventListener("keydown", this.handleKeyDown);
       window.addEventListener("resize", this.handleWindowResize);
     }
+    // Consume Escape from the editor before it bubbles to the enclosing tools panel.
+    this.desc.container.addEventListener("keydown", this.handleKeyDown);
     this.desc.container.addEventListener("scroll", this.handleContainerScroll, true);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver((entries) => {
@@ -753,6 +759,7 @@ export class CommentOverlay {
       window.removeEventListener("keydown", this.handleKeyDown);
       window.removeEventListener("resize", this.handleWindowResize);
     }
+    this.desc.container.removeEventListener("keydown", this.handleKeyDown);
     this.desc.container.removeEventListener("scroll", this.handleContainerScroll, true);
     if (this.trackedIframe) {
       this.trackedIframe.removeEventListener("load", this.handleIframeLoad);
