@@ -1087,11 +1087,7 @@ function adoptBoard(b: BoardUpdate | null) {
   }
   boardShown(b.session);
   board = b;
-  if (!idleToggled) {
-    // It must not close over the agent on the screen when a second one starts.
-    const showsOpenAgent = open.idle && b.board.sections.some(s => s.key === "idle" && s.rows.some(r => r.id === selectedAgent?.paneID));
-    open.idle = oneIdleAgent(b.board) || showsOpenAgent;
-  }
+  if (!idleToggled) open.idle = oneIdleAgent(b.board);
   expireSwitchToast();
   interactionBoard(b);
   const scope = { machineID: b.machineID, session: nextSession };
@@ -1462,6 +1458,12 @@ async function init(rendered: () => void) {
   void refreshShared();
   initInteraction($("detail"), symbol, target => {
     if (target === null && pendingAgent?.reconnect) pendingAgent = null;
+    // Opening an agent from the shown Idle row counts as choosing it open, so it stays open
+    // when that agent later works and rests again alongside another (#1521).
+    if (target && open.idle && board && target.machineID === board.machineID && target.session === (board.session === "default" ? "" : board.session)
+      && board.board.sections.some(s => s.key === "idle" && s.rows.some(r => r.id === target.paneID))) {
+      setOpen("idle", true);
+    }
     selectedAgent = target; refreshRowSelection();
     // The guest home's row shows the open agent selected, as the roster's does; the phone
     // layout returns to the list when the agent's page closes.

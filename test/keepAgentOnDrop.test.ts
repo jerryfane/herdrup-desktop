@@ -71,6 +71,12 @@ test("a plain terminal is restored when its list did not change", () => {
   runShellScenario("drop-plain-terminal");
 });
 
-test.each(["idle-one-opened", "idle-one-left", "idle-one-closed"])("a single idle agent's row: %s", scenario => {
+test.each([
+  "idle-one-opened",
+  "idle-one-left",
+  "idle-one-closed",
+  "idle-one-works-and-rests",
+  "idle-one-notification-works-and-rests",
+])("a single idle agent's row: %s", scenario => {
   runShellScenario(scenario);
 });
