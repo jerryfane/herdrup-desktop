@@ -976,7 +976,7 @@ export function openSiteTab(
       });
     }
     if (publicOrigin) {
-      list.push({ id: "outside", icon: "expand", ...outsideAction() });
+      list.push({ id: "outside", icon: "arrow.up.right", ...outsideAction() });
     }
     list.push({
       id: "comment",

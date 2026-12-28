@@ -129,6 +129,7 @@ function viewerControlIcon(ctrl: ViewerControl): string | null {
   case "plus.magnifyingglass": return "expand-panel";
   case "magnifyingglass": return "zoom";
   case "arrow.down.circle": return "save";
+  case "arrow.up.right": return "expand";
   case "square.and.arrow.up": return "share";
   case "text.alignleft": return "notes";
   case "chevron.left.forwardslash.chevron.right": return "source";
