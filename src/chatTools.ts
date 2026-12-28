@@ -31,6 +31,7 @@ import {
  type Snapshot,
 } from "./chatToolsModel";
 import { Desk, events, type AgentView } from "./mygo";
+import { subscribeSiteList } from "./siteWatch";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
 import { isAndroidApp } from "./platform";
@@ -310,17 +311,6 @@ export class ChatTools {
    this.setSheetMode(true, "half");
   }
 
-  try {
-   this.unsubSiteListChanged = events.siteListChanged.on(ev => {
-    if (this.disposed) return;
-    if (ev.token && this.viewToken && ev.token !== this.viewToken) return;
-    if (ev.paneId && this.paneId && ev.paneId !== this.paneId) return;
-    if (this.siteProxySupported) void this.refreshRunningSites();
-   });
-  } catch {
-   // Outside MyGo runtime (e.g. unit tests without mocked events).
-  }
-
   this.renderStartPage();
   this.renderHeader();
   this.removeDivider = mountToolsDivider(root, this.element, {
@@ -467,6 +457,7 @@ export class ChatTools {
   this.element.inert = true;
   this.element.hidden = true;
   this.syncScrim();
+  this.syncSiteWatch();
   this.actions.closedByUser?.();
   this.actions.changed();
  }
@@ -479,6 +470,7 @@ export class ChatTools {
   this.element.inert = true;
   this.element.hidden = true;
   this.syncScrim();
+  this.syncSiteWatch();
   this.actions.changed({ focus: false });
  }
 
@@ -490,6 +482,7 @@ export class ChatTools {
   this.syncScrim();
   this.refreshServerFilesIfNeeded();
   this.refreshSiteSupportIfNeeded();
+  this.syncSiteWatch();
   this.renderStartPage();
   this.syncVisiblePane();
   this.renderHeader();
@@ -1002,6 +995,7 @@ export class ChatTools {
   this.element.inert = false;
   this.element.hidden = false;
   this.syncScrim();
+  this.syncSiteWatch();
   this.syncVisiblePane();
   this.renderHeader();
   this.renderFloatingControls();
@@ -1212,9 +1206,26 @@ export class ChatTools {
   }
  }
 
+ private syncSiteWatch() {
+  const want = !this.disposed && !this.element.hidden && this.siteProxySupported && this.activeId === "start";
+  if (want) {
+   if (!this.unsubSiteListChanged) {
+    this.unsubSiteListChanged = subscribeSiteList(this.viewToken, this.paneId, () => {
+     if (!this.disposed && this.siteProxySupported) void this.refreshRunningSites();
+    });
+   }
+  } else if (this.unsubSiteListChanged) {
+   this.unsubSiteListChanged();
+   this.unsubSiteListChanged = null;
+  }
+ }
+
  private refreshSiteSupportIfNeeded() {
   if (this.siteProxyChecked) {
-   if (this.siteProxySupported) void this.refreshRunningSites();
+   if (this.siteProxySupported) {
+    this.syncSiteWatch();
+    void this.refreshRunningSites();
+   }
    return;
   }
   if (this.siteProxyChecking) return;
@@ -1224,6 +1235,7 @@ export class ChatTools {
    .then(supported => {
     this.siteProxySupported = Boolean(supported);
     this.siteProxyChecked = true;
+    this.syncSiteWatch();
     if (this.siteProxySupported) {
      void this.refreshRunningSites();
     } else {
@@ -1463,6 +1475,7 @@ export class ChatTools {
   this.element.inert = false;
   this.element.hidden = false;
   this.syncScrim();
+  this.syncSiteWatch();
   this.syncVisiblePane();
   this.renderHeader();
   this.floatBar.hidden = true;
