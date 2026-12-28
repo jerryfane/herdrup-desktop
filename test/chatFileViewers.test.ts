@@ -394,9 +394,11 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     });
 
     let csvRangeCalls = 0;
+    let invalidReads = 0;
     let csvVersion = "v1";
     const source: ChatFileByteSource = {
       async stat(file) {
+        if (file.path === "/shop/locked.xlsx") return { size: csvBytes.length, mime: file.mime, version: "v1" };
         if (file.path === "/shop/orders.csv") return { size: 20 * 1024 * 1024, mime: "text/csv", version: csvVersion };
         if (file.path === "/shop/summary.docx") return { size: docxBytes.length, mime: file.mime, version: "v1" };
         if (file.path === "/shop/deck.pptx") return { size: pptxBytes.length, mime: file.mime, version: "v1" };
@@ -404,6 +406,10 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
         throw new Error("not found");
       },
       async readRange(file, offset, length) {
+        if (file.path === "/shop/locked.xlsx") {
+          invalidReads++;
+          return { bytes: csvBytes, size: csvBytes.length, eof: true, version: "v1" };
+        }
         if (file.path === "/shop/orders.csv") {
           if (offline) throw new Error("offline");
           csvRangeCalls++;
@@ -418,8 +424,13 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     };
     setChatFileSource(source);
 
+    const locked = chatFileFromPath("/shop/locked.xlsx");
+    expect(await loadThumbPreview(locked)).toBeNull();
+    expect(await loadThumbPreview(locked)).toBeNull();
+    expect(invalidReads).toBe(1);
+
     const csvFile = chatFileFromPath("/shop/orders.csv");
-    expect(await loadThumbPreview(csvFile)).toBeNull();
+    await expect(loadThumbPreview(csvFile)).rejects.toThrow("offline");
     offline = false;
     const csvPreview = await loadThumbPreview(csvFile);
     expect(csvPreview).toEqual({

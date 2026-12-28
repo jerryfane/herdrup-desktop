@@ -1,4 +1,4 @@
-import { openViewer, thumbnail } from "./chatFileViewers";
+import { openViewer, thumbnail, thumbnailFailed } from "./chatFileViewers";
 import { buildChatFileCard, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
 import { isSecretFilePath, isSecretFilename } from "./chatFilePolicy";
 import {
@@ -94,6 +94,7 @@ export { isSecretFilePath };
 export {
   openViewer,
   thumbnail,
+  thumbnailFailed,
   buildChatFileCard,
   renderChatFileCards,
   cardSubtitle,
