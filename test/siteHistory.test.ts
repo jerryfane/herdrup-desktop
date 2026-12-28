@@ -1,7 +1,34 @@
 import { describe, expect, test } from "bun:test";
-import { SiteHistory } from "../src/siteHistory";
+import { MAX_HISTORY_ENTRIES, SiteHistory } from "../src/siteHistory";
 
 describe("SiteHistory table tests", () => {
+  test("a page that invents load numbers cannot stop later loads from being recorded", () => {
+    const h = new SiteHistory();
+    h.open("/");
+    h.onDocLoad("/", 1);
+    h.onHelperAlive(9_000_000);
+    h.onSpaEvent("push", "/fake", 9_000_001);
+    h.onNestedLoad(9_000_002);
+    h.reload();
+    expect(h.onDocLoad("/login", 2)).toBe(true);
+    expect(h.currentPath()).toBe("/login");
+    expect(h.isHelperAlive()).toBe(false);
+  });
+
+  test("endless pushState keeps the newest entries and Back still works", () => {
+    const h = new SiteHistory();
+    h.open("/");
+    h.onDocLoad("/", 1);
+    h.onHelperAlive(1);
+    for (let i = 0; i < MAX_HISTORY_ENTRIES * 3; i++) h.onSpaEvent("push", `/p${i}`, 1);
+    expect(h.entries.length).toBe(MAX_HISTORY_ENTRIES);
+    expect(h.currentPath()).toBe(`/p${MAX_HISTORY_ENTRIES * 3 - 1}`);
+    expect(h.back()).toEqual({ action: "helper_back", path: `/p${MAX_HISTORY_ENTRIES * 3 - 2}`, loadId: 1 });
+    h.navigateTyped("/typed");
+    expect(h.entries.length).toBe(MAX_HISTORY_ENTRIES);
+    expect(h.pending).toEqual({ index: h.index, requestedPath: "/typed" });
+  });
+
   test("Finding 1: document loads come only from proxy, independent of helper/load order", () => {
     // WebKit order: proxy doc report first, helper alive second, then helper-less data.json
     const h = new SiteHistory();

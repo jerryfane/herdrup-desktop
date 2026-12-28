@@ -13,6 +13,13 @@
 //   entry belongs to the exact same currently-loaded document (matching loadId) with
 //   the helper alive; otherwise Back loads through the proxy.
 
+/** Entries kept for one tab; a page may call pushState without end, the oldest go first. */
+export const MAX_HISTORY_ENTRIES = 200;
+/** Helper messages come from the page and may lie. Only the proxy advances the load numbers; a helper
+ *  message may be this far ahead of it (it can overtake the proxy's own report), not more. */
+const MAX_HELPER_LEAD = 16;
+const MAX_EARLY_SPA_EVENTS = 50;
+
 export type HistoryEntryKind = "doc" | "spa";
 
 export interface HistoryEntry {
@@ -79,6 +86,22 @@ export class SiteHistory {
     );
   }
 
+  /** Whether a load number sent by the page can be a real, still current load. */
+  private plausibleHelperLoad(loadId: number): boolean {
+    return (
+      Number.isInteger(loadId) &&
+      loadId > 0 &&
+      loadId <= Math.max(this.maxSeenLoadId, this.minValidLoadId) + MAX_HELPER_LEAD
+    );
+  }
+
+  /** Drops what lies ahead of the current entry and adds one, within MAX_HISTORY_ENTRIES. */
+  private pushEntry(entry: HistoryEntry): void {
+    this.entries = this.entries.slice(Math.max(0, this.index + 2 - MAX_HISTORY_ENTRIES), this.index + 1);
+    this.entries.push(entry);
+    this.index = this.entries.length - 1;
+  }
+
   private startProxyLoad(targetIndex: number, path: string): NavigationAction {
     const clean = normalizeSitePath(path);
     this.entries[targetIndex] = { path: clean, kind: "doc", loadId: null };
@@ -123,9 +146,8 @@ export class SiteHistory {
     if (this.index >= 0 && this.entries[this.index]!.path === clean) {
       return this.startProxyLoad(this.index, clean);
     }
-    this.entries = this.entries.slice(0, this.index + 1);
-    this.entries.push({ path: clean, kind: "doc", loadId: null });
-    return this.startProxyLoad(this.entries.length - 1, clean);
+    this.pushEntry({ path: clean, kind: "doc", loadId: null });
+    return this.startProxyLoad(this.index, clean);
   }
 
   reload(): NavigationAction {
@@ -170,6 +192,8 @@ export class SiteHistory {
       this.minValidLoadId = minLoadId;
     }
   }
+
+  /** Loads the current entry through the proxy when the helper did not answer. */
   fallbackToProxy(): NavigationAction {
     if (this.index < 0 || this.index >= this.entries.length) {
       return { action: "none" };
@@ -212,9 +236,7 @@ export class SiteHistory {
       if (truncated.length > 0) {
         this.truncatedByLoad.set(loadId, truncated);
       }
-      this.entries = this.entries.slice(0, this.index + 1);
-      this.entries.push({ path: clean, kind: "doc", loadId });
-      this.index = this.entries.length - 1;
+      this.pushEntry({ path: clean, kind: "doc", loadId });
     }
 
     this.activeLoadId = loadId;
@@ -231,13 +253,10 @@ export class SiteHistory {
 
   /** Marks the top-frame helper as alive for loadId. Never adds or modifies history entries. */
   onHelperAlive(loadId: number): void {
-    if (!Number.isInteger(loadId) || loadId <= 0) return;
+    if (!this.plausibleHelperLoad(loadId)) return;
     if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return;
     if (this.activeLoadId !== null && loadId < this.activeLoadId) return;
     this.confirmedTopLoads.add(loadId);
-    if (loadId > this.maxSeenLoadId) {
-      this.maxSeenLoadId = loadId;
-    }
     if (this.helperLoadId === null || loadId >= this.helperLoadId) {
       this.helperLoadId = loadId;
     }
@@ -245,7 +264,7 @@ export class SiteHistory {
 
   /** Records an in-document SPA transition reported by the top-frame helper. */
   onSpaEvent(kind: SpaEventKind, rawPath: string, loadId: number): boolean {
-    if (!Number.isInteger(loadId) || loadId <= 0) return false;
+    if (!this.plausibleHelperLoad(loadId)) return false;
     if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return false;
     this.confirmedTopLoads.add(loadId);
 
@@ -253,12 +272,11 @@ export class SiteHistory {
     if (this.activeLoadId === null || loadId > this.activeLoadId) {
       // Helper SPA event arrived before the proxy's onDocLoad for the same loadId:
       // buffer it so the final state is independent of event order.
-      if (loadId > this.maxSeenLoadId) this.maxSeenLoadId = loadId;
       if (this.helperLoadId === null || loadId >= this.helperLoadId) {
         this.helperLoadId = loadId;
       }
       const list = this.earlySpaEvents.get(loadId) ?? [];
-      list.push({ kind, path: clean });
+      if (list.length < MAX_EARLY_SPA_EVENTS) list.push({ kind, path: clean });
       this.earlySpaEvents.set(loadId, list);
       return false;
     }
@@ -274,7 +292,7 @@ export class SiteHistory {
 
   /** Ignores or removes a loadId reported as belonging to a nested iframe. */
   onNestedLoad(loadId: number): boolean {
-    if (!Number.isInteger(loadId) || loadId <= 0) return false;
+    if (!this.plausibleHelperLoad(loadId)) return false;
     if (this.confirmedTopLoads.has(loadId)) return false;
     this.ignoredLoads.add(loadId);
     this.earlySpaEvents.delete(loadId);
@@ -323,9 +341,7 @@ export class SiteHistory {
       if (this.index >= 0 && this.entries[this.index]!.path === clean) {
         return false;
       }
-      this.entries = this.entries.slice(0, this.index + 1);
-      this.entries.push({ path: clean, kind: "spa", loadId });
-      this.index = this.entries.length - 1;
+      this.pushEntry({ path: clean, kind: "spa", loadId });
       return true;
     }
 
@@ -362,9 +378,7 @@ export class SiteHistory {
         return true;
       }
     }
-    this.entries = this.entries.slice(0, this.index + 1);
-    this.entries.push({ path: clean, kind: "spa", loadId });
-    this.index = this.entries.length - 1;
+    this.pushEntry({ path: clean, kind: "spa", loadId });
     return true;
   }
 }
