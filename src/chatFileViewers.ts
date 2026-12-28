@@ -131,12 +131,26 @@ function makeFileActions(
   };
 }
 
+// Desktop bridge errors carry only their text. Saving and sharing would repeat the same denied read.
+const fileAccessMessages = new Map([
+  ["System files outside the workspace cannot be previewed.", "This file is in a protected system folder outside the agent’s workspace. HerdrUp can’t open, save or share it."],
+  ["Hidden files and dotfiles cannot be previewed.", "HerdrUp can’t open, save or share hidden files."],
+  ["Sensitive or secret files cannot be previewed.", "HerdrUp can’t open, save or share sensitive files."],
+  ["Symbolic link escapes the agent working directory.", "This link points outside the agent’s workspace. HerdrUp can’t open, save or share it."],
+  ["Symbolic links cannot be previewed.", "HerdrUp can’t open, save or share symbolic links."],
+]);
+
 function renderViewerError(
   container: HTMLElement,
   fallbackMessage: string,
   err: unknown,
   actions: { onRetry?: () => void; onSave: () => void; onShare: () => void },
 ): void {
+  const blocked = fileAccessMessages.get(errorText(err));
+  if (blocked) {
+    renderMessageState(container, "", blocked);
+    return;
+  }
   renderMessageState(
     container,
     "",
@@ -1543,7 +1557,7 @@ export function thumbnailFailed(box: Element | null): boolean {
 }
 
 function markReadFailure(box: HTMLElement, error: unknown) {
-  if (!(error instanceof FileSizeLimitError)) failedPreviews.add(box);
+  if (!(error instanceof FileSizeLimitError) && !fileAccessMessages.has(errorText(error))) failedPreviews.add(box);
 }
 
 function previewOfficeFile(box: HTMLElement, file: ChatFile) {
