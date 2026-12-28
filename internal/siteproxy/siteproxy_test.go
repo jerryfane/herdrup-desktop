@@ -1163,3 +1163,124 @@ func TestDocumentNoStoreVsSubresourceCacheHeaders(t *testing.T) {
 		t.Fatalf("subresource fetch must not trigger OnNavigate")
 	}
 }
+
+func TestHTTP205AndProxyErrorDocumentReporting(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reset":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusResetContent)
+		case "/elsewhere":
+			w.Header().Set("Location", "https://example.org/away")
+			w.WriteHeader(http.StatusFound)
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!doctype html><head></head><body>ok</body>")
+		}
+	}))
+	u, _ := url.Parse(upstream.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	herdr := siteproxytest.NewFakeHerdr()
+	site := herdr.RegisterSite("w1:p1", uint16(port), "app", "process_tree")
+
+	type navEv struct {
+		path   string
+		loadID uint64
+	}
+	var navMu sync.Mutex
+	var navs []navEv
+	proxy, err := siteproxy.NewTabProxy(herdr, siteproxy.TabOptions{
+		PaneID:       "w1:p1",
+		SiteID:       site.ID,
+		AppOrigin:    "mygo://localhost",
+		InjectPicker: true,
+		OnNavigate: func(_ string, p string, loadID uint64) {
+			navMu.Lock()
+			navs = append(navs, navEv{path: p, loadID: loadID})
+			navMu.Unlock()
+		},
+	})
+	if err != nil {
+		upstream.Close()
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	h := proxy.Handle()
+
+	raw := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	doDoc := func(method, path string, body io.Reader, contentLength int64) (*http.Response, string) {
+		req, err := http.NewRequest(method, h.Origin+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contentLength > 0 {
+			req.ContentLength = contentLength
+		}
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-Dest", "iframe")
+		resp, err := raw.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(b)
+	}
+
+	// 1. HTTP 205 Reset Content must NOT report a navigation or inject helper.
+	resp205, body205 := doDoc(http.MethodGet, "/reset", nil, 0)
+	if resp205.StatusCode != http.StatusResetContent {
+		t.Fatalf("GET /reset status = %d, want 205", resp205.StatusCode)
+	}
+	if strings.Contains(body205, "__herdrupHelperInstalled") {
+		t.Fatalf("205 response must not inject helper script: %q", body205)
+	}
+	navMu.Lock()
+	if len(navs) != 0 {
+		t.Fatalf("205 response must not call OnNavigate, got %+v", navs)
+	}
+	navMu.Unlock()
+
+	// 2. External redirect notice (proxy-generated error page) reports a load number.
+	respExt, _ := doDoc(http.MethodGet, "/elsewhere", nil, 0)
+	if respExt.StatusCode != http.StatusConflict {
+		t.Fatalf("GET /elsewhere status = %d, want 409", respExt.StatusCode)
+	}
+	if respExt.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("external redirect Cache-Control = %q, want no-store", respExt.Header.Get("Cache-Control"))
+	}
+
+	// 3. Oversized POST (proxy-generated 413 error page) reports a load number.
+	respLarge, _ := doDoc(http.MethodPost, "/upload", bytes.NewReader(make([]byte, (10<<20)+1)), (10<<20)+1)
+	if respLarge.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST /upload status = %d, want 413", respLarge.StatusCode)
+	}
+	if respLarge.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("413 Cache-Control = %q, want no-store", respLarge.Header.Get("Cache-Control"))
+	}
+
+	// 4. Backend error (upstream down) reports a load number.
+	upstream.Close()
+	respDown, _ := doDoc(http.MethodGet, "/down", nil, 0)
+	if respDown.StatusCode != http.StatusBadGateway {
+		t.Fatalf("GET /down status = %d, want 502", respDown.StatusCode)
+	}
+	if respDown.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("502 Cache-Control = %q, want no-store", respDown.Header.Get("Cache-Control"))
+	}
+
+	navMu.Lock()
+	got := append([]navEv(nil), navs...)
+	navMu.Unlock()
+	wantPaths := []string{"/elsewhere", "/upload", "/down"}
+	if len(got) != len(wantPaths) {
+		t.Fatalf("OnNavigate events = %+v, want paths %v", got, wantPaths)
+	}
+	for i, wPath := range wantPaths {
+		if got[i].path != wPath || got[i].loadID != uint64(i+1) {
+			t.Fatalf("nav[%d] = %+v, want {path:%q loadID:%d}", i, got[i], wPath, i+1)
+		}
+	}
+}

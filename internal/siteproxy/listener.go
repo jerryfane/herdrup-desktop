@@ -552,6 +552,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if r.ContentLength > maxProxyRequestBody {
+			reportDoc()
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -561,10 +562,14 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		rawBody, err := io.ReadAll(limited)
 		_ = rc.SetReadDeadline(time.Time{})
 		if err != nil {
+			if reqCtx.Err() == nil {
+				reportDoc()
+			}
 			http.Error(w, "failed reading request body", http.StatusRequestTimeout)
 			return
 		}
 		if len(rawBody) > maxProxyRequestBody {
+			reportDoc()
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -572,6 +577,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			n := int64(len(rawBody))
 			if p.inFlightBody.Add(n) > maxAggregateBodyBytes {
 				p.inFlightBody.Add(-n)
+				reportDoc()
 				http.Error(w, "too many in-flight request bodies", http.StatusServiceUnavailable)
 				return
 			}
@@ -654,6 +660,10 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 
+	// Report committing document navigations (including helper-less JSON, plain
+	// text, image, 404, 500 pages) so the host's history stays accurate without
+	// relying on the helper script. Skip 204/205/3xx/downloads/attachments.
+	isCommittingDoc := !isAttachmentDisposition(contentDisposition) && isCommittingDocStatus(status)
 	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
 	canDecodeEnc := enc == "" || enc == "identity" || enc == "gzip" || enc == "deflate"
 	canInject := p.injectPick &&
@@ -662,18 +672,9 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Method != http.MethodHead &&
 		canDecodeEnc &&
 		isHTMLContentType(contentType) &&
-		status != http.StatusNoContent &&
-		status != http.StatusNotModified &&
-		status >= 200
+		isCommittingDoc
 
-	// Report committing document navigations (including helper-less JSON, plain
-	// text, image, 404, 500 pages) so the host's history stays accurate without
-	// relying on the helper script. Skip 204/3xx/downloads/attachments.
 	var loadID uint64
-	isCommittingDoc := !isAttachmentDisposition(contentDisposition) &&
-		status != http.StatusNoContent &&
-		status != http.StatusNotModified &&
-		((status >= 200 && status < 300) || status >= 400)
 	if isCommittingDoc {
 		loadID = reportDoc()
 	}
@@ -1451,6 +1452,13 @@ func validateAppOrigin(raw string) (string, error) {
 		return "", errors.New("siteproxy: app_origin must be scheme://host[:port]")
 	}
 	return scheme + "://" + u.Host, nil
+}
+
+func isCommittingDocStatus(status int) bool {
+	if status == http.StatusNoContent || status == http.StatusResetContent || status == http.StatusNotModified {
+		return false
+	}
+	return (status >= 200 && status < 300) || status >= 400
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
