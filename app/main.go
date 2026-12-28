@@ -57,8 +57,10 @@ func main() {
 		}
 	}
 	mygo.Bind(desk)
-	if err := protocol.Handle(chatMediaScheme, desk.mediaHandler()); err != nil {
-		log.Printf("chat media protocol: %v", err)
+	if useCustomMediaScheme(runtime.GOOS) {
+		if err := protocol.Handle(chatMediaScheme, desk.mediaHandler()); err != nil {
+			log.Printf("chat media protocol: %v", err)
+		}
 	}
 	if err := protocol.Handle(interactivePageScheme, desk.pageHandler()); err != nil {
 		log.Printf("interactive page protocol: %v", err)

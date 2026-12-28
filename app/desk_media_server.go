@@ -136,21 +136,39 @@ func (d *Desk) chatMediaPartialDir() string {
 	return filepath.Join(d.gramCacheBase(), "chat-media-partial")
 }
 
-func mediaURLForToken(token string) string {
-	if runtime.GOOS == "windows" {
-		return "http://" + chatMediaScheme + ".localhost/" + token
-	}
-	return chatMediaScheme + "://localhost/" + token
+func useCustomMediaScheme(goos string) bool {
+	return goos != "linux"
 }
 
-func mediaTokenFromURL(rawURL string) string {
-	for _, prefix := range []string{
-		chatMediaScheme + "://localhost/",
-		"http://" + chatMediaScheme + ".localhost/",
-	} {
-		if tok, ok := strings.CutPrefix(rawURL, prefix); ok && tok != "" && !strings.Contains(tok, "/") {
-			return tok
+func mediaURLPrefix(goos, loopbackAddr, loopbackSecret string) string {
+	switch goos {
+	case "linux":
+		if loopbackAddr == "" || loopbackSecret == "" {
+			return ""
 		}
+		return "http://" + loopbackAddr + "/" + loopbackSecret + "/"
+	case "windows":
+		return "http://" + chatMediaScheme + ".localhost/"
+	default:
+		return chatMediaScheme + "://localhost/"
+	}
+}
+
+func buildMediaURL(goos, loopbackAddr, loopbackSecret, token string) string {
+	prefix := mediaURLPrefix(goos, loopbackAddr, loopbackSecret)
+	if prefix == "" || token == "" {
+		return ""
+	}
+	return prefix + token
+}
+
+func parseMediaToken(goos, loopbackAddr, loopbackSecret, rawURL string) string {
+	prefix := mediaURLPrefix(goos, loopbackAddr, loopbackSecret)
+	if prefix == "" {
+		return ""
+	}
+	if tok, ok := strings.CutPrefix(rawURL, prefix); ok && tok != "" && !strings.Contains(tok, "/") {
+		return tok
 	}
 	return ""
 }
@@ -195,20 +213,10 @@ func (d *Desk) closeMediaServer() {
 }
 
 func (d *Desk) mediaTokenFromURL(rawURL string) string {
-	if tok := mediaTokenFromURL(rawURL); tok != "" {
-		return tok
-	}
 	d.media.mu.Lock()
 	addr, secret := d.media.loopbackAddr, d.media.loopbackSecret
 	d.media.mu.Unlock()
-	if addr == "" || secret == "" {
-		return ""
-	}
-	prefix := "http://" + addr + "/" + secret + "/"
-	if tok, ok := strings.CutPrefix(rawURL, prefix); ok && tok != "" && !strings.Contains(tok, "/") {
-		return tok
-	}
-	return ""
+	return parseMediaToken(runtime.GOOS, addr, secret, rawURL)
 }
 
 func (d *Desk) registerMediaFile(filePath, name, mime string, size int64) (string, error) {
@@ -227,17 +235,16 @@ func (d *Desk) registerMediaFile(filePath, name, mime string, size int64) (strin
 		pinned: true,
 	}
 	d.media.mu.Lock()
-	var url string
-	if runtime.GOOS == "linux" {
-		addr, secret, err := d.ensureMediaLoopbackLocked()
+	var addr, secret string
+	if !useCustomMediaScheme(runtime.GOOS) {
+		var err error
+		addr, secret, err = d.ensureMediaLoopbackLocked()
 		if err != nil {
 			d.media.mu.Unlock()
 			return "", err
 		}
-		url = "http://" + addr + "/" + secret + "/" + token
-	} else {
-		url = mediaURLForToken(token)
 	}
+	url := buildMediaURL(runtime.GOOS, addr, secret, token)
 	if d.media.entries == nil {
 		d.media.entries = make(map[string]mediaEntry)
 	}
@@ -291,7 +298,7 @@ func (d *Desk) clearMediaRegistry() {
 	d.media.mu.Unlock()
 }
 
-func (d *Desk) mediaLoopbackHandler(secret string) http.Handler {
+func (d *Desk) newMediaHandler(secret string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -302,12 +309,16 @@ func (d *Desk) mediaLoopbackHandler(secret string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		gotSecret, token, ok := strings.Cut(rest, "/")
-		if !ok || token == "" || strings.Contains(token, "/") {
-			http.NotFound(w, r)
-			return
+		token := rest
+		if secret != "" {
+			gotSecret, tok, hasSlash := strings.Cut(rest, "/")
+			if !hasSlash || subtle.ConstantTimeCompare([]byte(gotSecret), []byte(secret)) != 1 {
+				http.NotFound(w, r)
+				return
+			}
+			token = tok
 		}
-		if subtle.ConstantTimeCompare([]byte(gotSecret), []byte(secret)) != 1 {
+		if token == "" || strings.Contains(token, "/") {
 			http.NotFound(w, r)
 			return
 		}
@@ -315,19 +326,12 @@ func (d *Desk) mediaLoopbackHandler(secret string) http.Handler {
 	})
 }
 
+func (d *Desk) mediaLoopbackHandler(secret string) http.Handler {
+	return d.newMediaHandler(secret)
+}
+
 func (d *Desk) mediaHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		token := strings.TrimPrefix(r.URL.Path, "/")
-		if token == "" || strings.Contains(token, "/") {
-			http.NotFound(w, r)
-			return
-		}
-		d.serveMediaToken(w, r, token)
-	})
+	return d.newMediaHandler("")
 }
 
 func (d *Desk) serveMediaToken(w http.ResponseWriter, r *http.Request, token string) {

@@ -465,3 +465,53 @@ func TestLinuxMediaLoopbackRequiresSecretSupportsRangeAndReleases(t *testing.T) 
 		t.Fatalf("GET after release status = %d, want 404", afterRelease.StatusCode)
 	}
 }
+
+func TestLinuxMediaDoesNotAcceptCustomScheme(t *testing.T) {
+	if useCustomMediaScheme("linux") {
+		t.Fatal("useCustomMediaScheme(linux) = true, want false")
+	}
+	if !useCustomMediaScheme("darwin") || !useCustomMediaScheme("windows") {
+		t.Fatal("expected custom media scheme on darwin and windows")
+	}
+	cases := []struct {
+		goos, addr, secret, tok, wantURL string
+	}{
+		{"linux", "127.0.0.1:41234", "sec123", "tok456", "http://127.0.0.1:41234/sec123/tok456"},
+		{"darwin", "", "", "tok456", "herdrup-media://localhost/tok456"},
+		{"windows", "", "", "tok456", "http://herdrup-media.localhost/tok456"},
+	}
+	for _, tc := range cases {
+		gotURL := buildMediaURL(tc.goos, tc.addr, tc.secret, tc.tok)
+		if gotURL != tc.wantURL {
+			t.Fatalf("buildMediaURL(%q) = %q, want %q", tc.goos, gotURL, tc.wantURL)
+		}
+		if gotTok := parseMediaToken(tc.goos, tc.addr, tc.secret, gotURL); gotTok != tc.tok {
+			t.Fatalf("parseMediaToken(%q, %q) = %q, want %q", tc.goos, gotURL, gotTok, tc.tok)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		d := &Desk{dir: t.TempDir()}
+		for _, custom := range []string{
+			"herdrup-media://localhost/abcdef0123456789",
+			"http://herdrup-media.localhost/abcdef0123456789",
+		} {
+			if got := d.mediaTokenFromURL(custom); got != "" {
+				t.Fatalf("mediaTokenFromURL(%q) on linux = %q, want empty", custom, got)
+			}
+		}
+	}
+	// Shared handler check rejects non-GET/HEAD and nested paths for both handlers.
+	d := &Desk{dir: t.TempDir()}
+	for _, h := range []http.Handler{d.mediaHandler(), d.mediaLoopbackHandler("sec")} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/sec/tok", nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("POST status = %d, want 405", rec.Code)
+		}
+		rec404 := httptest.NewRecorder()
+		h.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/sec/tok/extra", nil))
+		if rec404.Code != http.StatusNotFound {
+			t.Fatalf("nested path status = %d, want 404", rec404.Code)
+		}
+	}
+}
