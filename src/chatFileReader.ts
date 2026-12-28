@@ -1,7 +1,7 @@
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
-import { isSecretFilename } from "./chatFilePolicy";
+import { isSecretFilePath } from "./chatFilePolicy";
 
 export const RANGE_CHUNK_BYTES = 512 * 1024; // 512 KiB per range call (<= 1 MiB server cap)
 
@@ -506,21 +506,9 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function isSecretPath(path: string): boolean {
-  let s = path.trim();
-  if (!s) return false;
-  const hash = s.indexOf("#");
-  if (hash >= 0) s = s.slice(0, hash);
-  const q = s.indexOf("?");
-  if (q >= 0) s = s.slice(0, q);
-  s = s.replace(/\\/g, "/").replace(/\/+$/, "");
-  const base = s.slice(s.lastIndexOf("/") + 1);
-  return !!base && isSecretFilename(base);
-}
-
 /** Save any ChatFile to disk (uses already-loaded bytes/blob or fetches via range reads). */
 export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
-  if (isSecretPath(file.path)) throw new Error("Secret files cannot be saved.");
+  if (isSecretFilePath(file.path)) throw new Error("Secret files cannot be saved.");
   let blob: Blob;
   if (data instanceof Blob) {
     blob = data;
@@ -535,7 +523,7 @@ export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob): Pr
 
 /** Share any ChatFile via Web Share API when supported, falling back to Save. */
 export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
-  if (isSecretPath(file.path)) throw new Error("Secret files cannot be shared.");
+  if (isSecretFilePath(file.path)) throw new Error("Secret files cannot be shared.");
   const filename = safeDownloadName(file.title || file.path);
   let blob: Blob;
   if (data instanceof Blob) {

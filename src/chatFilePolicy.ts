@@ -31,3 +31,23 @@ export function isSecretFilename(base: string): boolean {
   }
   return false;
 }
+
+/** Single shared secret-path check (strips query/hash, normalizes slashes, and checks
+ *  both raw and percent-decoded basenames so names like `secrets%2Ejson` are refused everywhere). */
+export function isSecretFilePath(path: string): boolean {
+  let s = path.trim();
+  if (!s) return false;
+  const hash = s.indexOf("#");
+  if (hash >= 0) s = s.slice(0, hash);
+  const q = s.indexOf("?");
+  if (q >= 0) s = s.slice(0, q);
+  s = s.replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = s.slice(s.lastIndexOf("/") + 1);
+  if (!base) return false;
+  if (isSecretFilename(base)) return true;
+  try {
+    const decoded = decodeURIComponent(base);
+    if (decoded !== base && isSecretFilename(decoded)) return true;
+  } catch { /* ignore invalid escape */ }
+  return false;
+}

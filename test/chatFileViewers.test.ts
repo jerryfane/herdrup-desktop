@@ -1044,4 +1044,27 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       setChatFileSource(null);
     }
   });
+
+  test("Finding 10: percent-encoded secret filenames like secrets%2Ejson are refused everywhere (policy, cards, save, share, memory)", async () => {
+    const { isSecretFilePath } = await import("../src/chatFilePolicy");
+    const { saveChatFile, shareChatFile } = await import("../src/chatFileReader");
+    const { ChatToolsMemory } = await import("../src/chatToolsMemory");
+
+    expect(isSecretFilePath("/work/secrets%2Ejson")).toBe(true);
+    expect(isSecretFilePath("/work/secrets%2Ejson?raw=1#top")).toBe(true);
+    expect(isSecretFilePath("/work/normal.json")).toBe(false);
+
+    const encodedSecret = chatFileFromPath("/work/secrets%2Ejson", { paneId: "p1", hostId: "h1" });
+    expect(renderChatFileCards([encodedSecret], () => {})).toBeNull();
+    await expect(saveChatFile(encodedSecret, new Uint8Array([1]))).rejects.toThrow("Secret files cannot be saved.");
+    await expect(shareChatFile(encodedSecret, new Uint8Array([1]))).rejects.toThrow("Secret files cannot be shared.");
+
+    const mem = new ChatToolsMemory(8, { storage: null });
+    mem.rememberOpen("m1\0\0p1", "preview", {
+      previewPath: "/work/secrets%2Ejson",
+      openTabs: [{ kind: "file", file: encodedSecret }, { kind: "preview", path: "/work/secrets%2Ejson" }],
+    });
+    expect(mem.get("m1\0\0p1")?.previewPath).toBeUndefined();
+    expect(mem.get("m1\0\0p1")?.openTabs).toEqual([]);
+  });
 });
