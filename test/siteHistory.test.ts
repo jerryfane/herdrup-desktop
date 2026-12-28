@@ -430,6 +430,66 @@ describe("SiteHistory table tests", () => {
     expect(h.back()).toEqual({ action: "proxy", path: "/old" });
   });
 
+  test("#1524 variant C: outer frame load between child responses does not seal top navigation", () => {
+    for (const childrenFirst of [false, true]) {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 28);
+      h.onHelperAlive(28, "/old");
+
+      // Navigate to /parent (29), then pagehide, first child (30), outer iframe load, second child (31).
+      expect(h.onDocLoad("/parent", 29)).toBe(false);
+      h.onLeaving(28);
+      h.onDocLoad("/child-1", 30);
+      h.onFrameLoad();
+      h.onDocLoad("/child-2", 31);
+
+      const reconcile = childrenFirst
+        ? [
+            () => h.onNestedLoad(30),
+            () => h.onNestedLoad(31),
+            () => h.onHelperAlive(29, "/parent"),
+          ]
+        : [
+            () => h.onHelperAlive(29, "/parent"),
+            () => h.onNestedLoad(30),
+            () => h.onNestedLoad(31),
+          ];
+      for (const step of reconcile) step();
+      expect(h.onSpaEvent("push", "/parent/ready", 29)).toBe(true);
+
+      expect(h.entries.map((e) => e.path)).toEqual(["/old", "/parent", "/parent/ready"]);
+      expect(h.currentPath()).toBe("/parent/ready");
+      expect(h.activeLoadId).toBe(29);
+      expect(h.isHelperAlive()).toBe(true);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/parent/ready" });
+    }
+  });
+
+  test("#1524 variant D: outer frame load after first child on typed navigation does not retire parent helper", () => {
+    const h = new SiteHistory();
+    h.open("/old");
+    h.onDocLoad("/old", 28);
+    h.onHelperAlive(28, "/old");
+
+    h.navigateTyped("/parent");
+    expect(h.onDocLoad("/parent", 29)).toBe(true);
+    h.onDocLoad("/child-1", 30);
+    h.onFrameLoad();
+    h.onDocLoad("/child-2", 31);
+
+    expect(h.onHelperAlive(29, "/parent")).toBe(true);
+    h.onNestedLoad(30);
+    h.onNestedLoad(31);
+    expect(h.onSpaEvent("push", "/parent/ready", 29)).toBe(true);
+
+    expect(h.entries.map((e) => e.path)).toEqual(["/old", "/parent", "/parent/ready"]);
+    expect(h.currentPath()).toBe("/parent/ready");
+    expect(h.activeLoadId).toBe(29);
+    expect(h.isHelperAlive()).toBe(true);
+    expect(h.reload()).toEqual({ action: "proxy", path: "/parent/ready" });
+  });
+
   test("#1525: confirmed parent initial pushState behind fast JSON child is preserved", () => {
     for (const spaFirst of [false, true]) {
       const h = new SiteHistory();
