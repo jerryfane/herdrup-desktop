@@ -196,17 +196,19 @@ func validateNativeBrowserURL(raw string) (*url.URL, error) {
 //   - Main-frame navigations: only http(s) without credentials.
 //   - Subframe navigations: http, https, about, blob, data; block app/file schemes.
 func nativeBrowserNavigationPolicy(rawURL string, isMainFrame, isNewWindow bool) (allow bool, loadInSame bool) {
-	if isNewWindow {
-		if _, err := validateNativeBrowserURL(rawURL); err == nil {
-			return false, true
+	// WebKit has parsed the URL. Only the scheme and authority decide policy;
+	// a literal percent in the path is valid in a browser but not in url.Parse.
+	authority := strings.TrimSpace(rawURL)
+	if _, rest, ok := strings.Cut(authority, "://"); ok {
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			authority = authority[:len(authority)-len(rest)+i]
 		}
-		return false, false
 	}
-	if isMainFrame {
-		_, err := validateNativeBrowserURL(rawURL)
-		return err == nil, false
+	if isMainFrame || isNewWindow {
+		_, err := validateNativeBrowserURL(authority)
+		return err == nil && !isNewWindow, err == nil && isNewWindow
 	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	u, err := url.Parse(authority)
 	if err != nil {
 		return false, false
 	}

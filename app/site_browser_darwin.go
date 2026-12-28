@@ -193,13 +193,24 @@ func (t *darwinNativeBrowserTab) isClosed() bool {
 	return t.closed
 }
 
-func (t *darwinNativeBrowserTab) emitState(errMsg string) {
+func (t *darwinNativeBrowserTab) emitState(nsErr objc.ID) {
 	if t.isClosed() || t.onState == nil {
 		return
 	}
 	var currentURL string
 	if u := nbSend(t.web, "URL"); u != 0 {
 		currentURL = nbGoString(nbSend(u, "absoluteString"))
+	}
+	errMsg := nbNavErrorString(nsErr)
+	if nsErr != 0 {
+		if errMsg == "" {
+			return
+		}
+		info := nbSend(nsErr, "userInfo")
+		failed := nbGoString(nbSend(info, "objectForKey:", uintptr(nbNSString("NSErrorFailingURLStringKey"))))
+		if _, err := validateNativeBrowserURL(failed); err == nil {
+			currentURL = failed
+		}
 	}
 	title := nbGoString(nbSend(t.web, "title"))
 	st := NativeBrowserState{
@@ -524,7 +535,7 @@ func nbRegisterDelegateClass() (objc.ID, error) {
 			Cmd: nbSel("webView:didStartProvisionalNavigation:"),
 			Fn: func(self objc.ID, _ objc.SEL, _web, _nav objc.ID) {
 				if tab := nbLookupDelegate(self); tab != nil {
-					tab.emitState("")
+					tab.emitState(0)
 				}
 			},
 		},
@@ -532,7 +543,7 @@ func nbRegisterDelegateClass() (objc.ID, error) {
 			Cmd: nbSel("webView:didCommitNavigation:"),
 			Fn: func(self objc.ID, _ objc.SEL, _web, _nav objc.ID) {
 				if tab := nbLookupDelegate(self); tab != nil {
-					tab.emitState("")
+					tab.emitState(0)
 				}
 			},
 		},
@@ -540,7 +551,7 @@ func nbRegisterDelegateClass() (objc.ID, error) {
 			Cmd: nbSel("webView:didFinishNavigation:"),
 			Fn: func(self objc.ID, _ objc.SEL, _web, _nav objc.ID) {
 				if tab := nbLookupDelegate(self); tab != nil {
-					tab.emitState("")
+					tab.emitState(0)
 				}
 			},
 		},
@@ -548,7 +559,7 @@ func nbRegisterDelegateClass() (objc.ID, error) {
 			Cmd: nbSel("webView:didFailProvisionalNavigation:withError:"),
 			Fn: func(self objc.ID, _ objc.SEL, _web, _nav, nsErr objc.ID) {
 				if tab := nbLookupDelegate(self); tab != nil {
-					tab.emitState(nbNavErrorString(nsErr))
+					tab.emitState(nsErr)
 				}
 			},
 		},
@@ -556,7 +567,7 @@ func nbRegisterDelegateClass() (objc.ID, error) {
 			Cmd: nbSel("webView:didFailNavigation:withError:"),
 			Fn: func(self objc.ID, _ objc.SEL, _web, _nav, nsErr objc.ID) {
 				if tab := nbLookupDelegate(self); tab != nil {
-					tab.emitState(nbNavErrorString(nsErr))
+					tab.emitState(nsErr)
 				}
 			},
 		},
@@ -564,7 +575,7 @@ func nbRegisterDelegateClass() (objc.ID, error) {
 			Cmd: nbSel("observeValueForKeyPath:ofObject:change:context:"),
 			Fn: func(self objc.ID, _ objc.SEL, _keyPath, _obj, _change objc.ID, _ctx uintptr) {
 				if tab := nbLookupDelegate(self); tab != nil {
-					tab.emitState("")
+					tab.emitState(0)
 				}
 			},
 		},

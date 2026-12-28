@@ -118,6 +118,7 @@ func TestNativeBrowserNavigationPolicy(t *testing.T) {
 		"https://youtube.com",
 		"https://www.youtube.com/watch?v=dQw4w9WgXcQ",
 		"http://example.test/path?a=1#frag",
+		"https://example.test/50%-off?a=1",
 	} {
 		allow, loadInSame := nativeBrowserNavigationPolicy(allowed, true, false)
 		if !allow || loadInSame {

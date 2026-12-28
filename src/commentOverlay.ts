@@ -32,6 +32,7 @@ export interface CommentSurfaceDescriptor {
   getIframe?: () => HTMLIFrameElement | null;
   /** Inset browsers freeze the visible page while a region is selected. */
   getPageSnapshot?: () => HTMLImageElement | null;
+  getPagePath?: () => string;
   getExpectedOrigin?: () => string;
   /** Resolve the actual file surface under the pointer, not the toolbar's current page. */
   filePath?: string;
@@ -416,7 +417,7 @@ export class CommentOverlay {
       });
       this.activeTarget = {
         kind: "page",
-        url_path: "/",
+        url_path: this.desc.getPagePath?.() ?? "/",
         viewport: [Math.round(containerW), Math.round(containerH)],
         rect: [
           Math.round(localRect.x),
@@ -493,7 +494,7 @@ export class CommentOverlay {
 
     const snapshot = this.desc.getPageSnapshot?.();
     if (snapshot) {
-      // Crop exactly the frame the user saw, even if a video is still playing.
+      // Crop the frozen WebKit snapshot, not the live view behind it.
       return cropMediaElement({
         element: snapshot,
         normalizedRect: {
@@ -566,6 +567,11 @@ export class CommentOverlay {
         if (capture) await capture;
         if (this.disposed || this.popoverEl.hidden || input.parentElement !== this.popoverEl) return;
       } while (capture !== this.activeCapturePromise);
+      if (this.desc.getPageSnapshot?.() && !this.activeBlob) {
+        input.setCustomValidity("Couldn't capture this area. Select another area and try again.");
+        input.reportValidity();
+        return;
+      }
       if (!commitCurrentDraft() && (!preview || this.drafts.length === 0)) {
         input.focus();
         return;

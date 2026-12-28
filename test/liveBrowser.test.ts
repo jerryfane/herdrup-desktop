@@ -982,6 +982,7 @@ describe("liveBrowser native macOS inset browser", () => {
     const openedPublicTabs: string[] = [];
     const openedExternalWindows: string[] = [];
     const closedNative: string[] = [];
+    const navigations: string[] = [];
     const openedLocalTabs: string[] = [];
     let backs = 0;
     let forwards = 0;
@@ -1034,7 +1035,7 @@ describe("liveBrowser native macOS inset browser", () => {
         openedNative.push({ url, rect });
         return { tabId: "nb_1", url };
       },
-      async navigateNativeTab() {},
+      async navigateNativeTab(_id, url) { navigations.push(url); },
       async setNativeTabRect(_tabId, rect) {
         rects.push(rect);
       },
@@ -1079,6 +1080,7 @@ describe("liveBrowser native macOS inset browser", () => {
     const root = viewer.element as unknown as FakeElement;
     expect(root.querySelector("iframe")).toBeNull();
     expect((root as unknown as { classList: { contains(c: string): boolean } }).classList.contains("lb-native-inset")).toBe(true);
+    expect(root.querySelector(".lb-loading")!.hidden).toBe(false);
 
     // Cross-origin redirect + SPA navigation updates real URL, host title, and Back/Forward controls.
     emitState!({
@@ -1091,6 +1093,7 @@ describe("liveBrowser native macOS inset browser", () => {
     });
     const addr = root.querySelector(".lb-addr-input") as FakeElement;
     expect(addr.value).toBe("https://www.example.test/watch?v=42");
+    expect(root.querySelector(".lb-loading")!.hidden).toBe(true);
     expect(siteChanges[siteChanges.length - 1]).toBe("www.example.test");
 
     const ctrls = viewer.controls();
@@ -1110,6 +1113,12 @@ describe("liveBrowser native macOS inset browser", () => {
     expect(forwards).toBe(1);
     expect(reloads).toBe(1);
     expect(openedExternalWindows).toEqual(["https://www.example.test/watch?v=42"]);
+
+    emitState!({ tabId: "nb_1", url: "https://other.test/docs/start", loading: false,
+      canGoBack: true, canGoForward: false, error: "Offline" });
+    reloadCtrl.run();
+    await flushMicrotasks();
+    expect(navigations).toEqual(["https://other.test/docs/start"]);
 
     // Switching back to a local site closes the native tab and opens the local loopback proxy iframe.
     const select = root.querySelector(".lb-site-select") as FakeElement;
