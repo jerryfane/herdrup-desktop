@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
+	"github.com/jerryfane/herdrup-desktop/internal/pairing"
 )
 
 func testFirstSteps(t *testing.T, url string) (*firstSteps, *usagePing, *pingClock) {
@@ -348,6 +349,45 @@ func TestFirstStepsOfflineThenLaterAndRetryCap(t *testing.T) {
 	}
 }
 
+func TestFirstStepsRepeatedBoardsDoNotSpendOrResetRetryBudget(t *testing.T) {
+	stub, srv := newPingStub(t)
+	stub.status = http.StatusServiceUnavailable
+	f, usage, clock := testFirstSteps(t, srv.URL+"/v1/first-step")
+	f.start()
+	f.queue(stepAgentSeen, "", "")
+	f.flush()
+	for range 40 {
+		if f.queue(stepAgentSeen, "", "") {
+			f.flush()
+		}
+		if n := stub.count(); n != 1 {
+			t.Fatalf("repeated board snapshots caused %d attempts, want one", n)
+		}
+	}
+	for range firstStepMaxAttempts - 1 {
+		f.flush()
+	}
+	reopened := newFirstSteps(f.dir, usage, f.app, f.version)
+	reopened.url, reopened.now = f.url, clock.now
+	reopened.start()
+	if reopened.queue(stepAgentSeen, "", "") {
+		reopened.flush()
+	}
+	if n := stub.count(); n != firstStepMaxAttempts {
+		t.Fatalf("restart reset the retry budget: %d attempts", n)
+	}
+}
+
+func TestFirstStepsCannotSaveOverDirectory(t *testing.T) {
+	f, _, _ := testFirstSteps(t, "http://localhost")
+	if err := os.Mkdir(f.path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.saveLocked(firstStepsState{Existing: true}); err == nil {
+		t.Fatal("reported success without persisting the existing-install decision")
+	}
+}
+
 func TestFirstStepsDemoModeSendsNothing(t *testing.T) {
 	stub, srv := newPingStub(t)
 	d := newDesk(t.TempDir())
@@ -441,7 +481,9 @@ func TestFirstStepFailureReasonMapping(t *testing.T) {
 		{"timeout", context.DeadlineExceeded, reasonNoAnswer},
 		{"net op error", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, reasonNoAnswer},
 		{"dns error", &net.DNSError{Name: "box.example", Err: "no such host"}, reasonNoAnswer},
-		{"pairing unreachable", errors.New("Couldn't reach that computer. Check the network connection, then run herdr pair again."), reasonNoAnswer},
+		{"pairing unreachable", pairing.ErrUnreachable, reasonNoAnswer},
+		{"pairing declined", pairing.ErrRefused, reasonLoginRefused},
+		{"pairing unverified", pairing.ErrUnverified, reasonHostKey},
 		{"other", errors.New("something unexpected"), reasonOther},
 		{"nil", nil, reasonOther},
 	}

@@ -180,7 +180,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     title: webGuest ? "Share anonymous usage count" : "Share anonymous usage", fallback: true,
     subtitle: () => webGuest
       ? "Once a day: a random ID, the app version and the platform. Nothing about your agents or machines."
-      : "One signal a day, and once each for the first steps like connecting. No names, no content.",
+      : "Daily usage, first steps like connecting, and crash reports. No names or content.",
     load: () => Desk.getShareUsageCount(), save: on => Desk.setShareUsageCount(on),
   });
   usageCount.root.id = "settings-usage-count";

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
+	"github.com/jerryfane/herdrup-desktop/internal/pairing"
 )
 
 // firstStepRelay counts one-time onboarding steps for new installs during
@@ -105,6 +106,7 @@ type firstStepsState struct {
 	Closed    bool               `json:"closed,omitempty"`
 	Connected bool               `json:"connected,omitempty"`
 	Sent      []string           `json:"sent,omitempty"`
+	Exhausted []string           `json:"exhausted,omitempty"`
 	Pending   []firstStepPending `json:"pending,omitempty"`
 }
 
@@ -133,10 +135,9 @@ type firstSteps struct {
 	client  *http.Client
 	now     func() time.Time
 
-	mu          sync.Mutex
-	initialized bool
-	uncertain   bool
-	cancel      context.CancelFunc
+	mu        sync.Mutex
+	uncertain bool
+	cancel    context.CancelFunc
 }
 
 func newFirstSteps(dir string, usage *usagePing, app, version string) *firstSteps {
@@ -178,10 +179,10 @@ func firstStepFailureReason(err error) string {
 		return reasonOther
 	}
 	var changed *bridge.HostKeyChangedError
-	if errors.As(err, &changed) {
+	if errors.As(err, &changed) || errors.Is(err, pairing.ErrUnverified) {
 		return reasonHostKey
 	}
-	if bridge.AuthFailed(err) {
+	if errors.Is(err, pairing.ErrRefused) || bridge.AuthFailed(err) {
 		return reasonLoginRefused
 	}
 	if errors.Is(err, bridge.ErrHerdrNotInstalled) {
@@ -191,13 +192,7 @@ func firstStepFailureReason(err error) string {
 		return reasonHerdrTooOld
 	}
 	var netErr net.Error
-	var opErr *net.OpError
-	var dnsErr *net.DNSError
-	if errors.Is(err, context.DeadlineExceeded) ||
-		errors.As(err, &netErr) ||
-		errors.As(err, &opErr) ||
-		errors.As(err, &dnsErr) ||
-		strings.Contains(err.Error(), "Couldn't reach that computer") {
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) || errors.Is(err, pairing.ErrUnreachable) {
 		return reasonNoAnswer
 	}
 	return reasonOther
@@ -273,7 +268,7 @@ func (f *firstSteps) saveLocked(state firstStepsState) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, f.path); err != nil {
+	if err = os.Rename(tmp, f.path); err != nil {
 		_ = os.Remove(tmp)
 	}
 	return err
@@ -288,11 +283,10 @@ func (f *firstSteps) ensureInitLocked() (firstStepsState, bool) {
 	}
 	state, exists, err := f.loadLocked()
 	if err != nil {
-		f.initialized, f.uncertain = true, true
+		f.uncertain = true
 		return firstStepsState{Existing: true}, false
 	}
 	if exists {
-		f.initialized = true
 		if !state.Existing && state.StartedAt <= 0 {
 			f.uncertain = true
 			return firstStepsState{Existing: true}, false
@@ -301,7 +295,7 @@ func (f *firstSteps) ensureInitLocked() (firstStepsState, bool) {
 	}
 	prior, err := f.hasPriorAppData()
 	if err != nil {
-		f.initialized, f.uncertain = true, true
+		f.uncertain = true
 		return firstStepsState{Existing: true}, false
 	}
 	if prior {
@@ -311,10 +305,9 @@ func (f *firstSteps) ensureInitLocked() (firstStepsState, bool) {
 		state = firstStepsState{StartedAt: nowUnix, MaxSeen: nowUnix}
 	}
 	if err := f.saveLocked(state); err != nil {
-		f.initialized, f.uncertain = true, true
+		f.uncertain = true
 		return firstStepsState{Existing: true}, false
 	}
-	f.initialized = true
 	return state, true
 }
 
@@ -374,14 +367,20 @@ func (f *firstSteps) queue(step, herdr, reason string) bool {
 	if !f.configured() || !validFirstStep(step, herdr, reason) {
 		return false
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	enabled, err := f.usage.enabled()
 	if err != nil || !enabled {
 		return false
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	state, ok := f.ensureInitLocked()
 	if !ok {
+		return false
+	}
+	// A repeated board update is not a new occasion to retry other steps.
+	// Opening the app is: retry any steps left pending at the previous exit.
+	duplicate := slices.Contains(state.Sent, step) || slices.Contains(state.Exhausted, step) || hasPendingStep(state.Pending, step)
+	if step != stepOpened && (duplicate || (step == stepConnectFailed && state.Connected)) {
 		return false
 	}
 	open, changed := f.windowOpenLocked(&state, f.now())
@@ -395,15 +394,7 @@ func (f *firstSteps) queue(step, herdr, reason string) bool {
 		state.Connected = true
 		changed = true
 	}
-	if step == stepConnectFailed {
-		if state.Connected || slices.Contains(state.Sent, stepConnected) || hasPendingStep(state.Pending, stepConnected) {
-			if changed {
-				_ = f.saveLocked(state)
-			}
-			return len(state.Pending) > 0
-		}
-	}
-	if !slices.Contains(state.Sent, step) && !hasPendingStep(state.Pending, step) {
+	if !duplicate {
 		state.Pending = append(state.Pending, firstStepPending{Step: step, Herdr: herdr, Reason: reason})
 		changed = true
 	}
@@ -615,6 +606,7 @@ func (f *firstSteps) noteAttemptFailed(step string) {
 			p.Attempts++
 			changed = true
 			if p.Attempts >= firstStepMaxAttempts {
+				state.Exhausted = append(state.Exhausted, step)
 				continue
 			}
 		}
