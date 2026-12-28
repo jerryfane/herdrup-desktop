@@ -750,7 +750,7 @@ func newDesk(dir string) *Desk {
 	d := &Desk{
 		dir: dir, state: ConnState{Phase: "idle"},
 		openFolders: &openFolders{path: filepath.Join(dir, "open-folders.json")},
-		guestStore:  guest.NewStore(filepath.Join(dir, "shared-connections.json")),
+		guestStore:  guest.StoreForDir(dir),
 		guestClock:  guest.SystemClock,
 		pins:        bridge.NewFilePinStore(filepath.Join(dir, "host-keys.json")),
 		alert:       alertGroups,
@@ -1742,7 +1742,7 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label string) (listed bool, err error) {
 	cfg := bridge.Config{
 		Host: m.Host, Port: m.Port, User: m.User, Session: m.Session,
-		Pins: d.pinsFor(m), HostKeyAlgorithms: hostKeyAlgorithms(m),
+		Pins: d.pinsFor(m), HostKeyAlgorithms: bridge.HostKeyAlgorithms(m.Paired, m.HostKeyType),
 	}
 	if m.KeyPath != "" {
 		if cfg.KeyPEM, err = os.ReadFile(m.KeyPath); err != nil {

@@ -1342,7 +1342,7 @@ func (d *Desk) dialOwnerForUnregister(ctx context.Context, m Machine) (*engine.C
 	}
 	c, err := dialWithPinFallback(ctx, bridge.Config{
 		Host: m.Host, Port: m.Port, User: m.User, Session: m.Session,
-		KeyPEM: keyPEM, Pins: d.pinsFor(m), HostKeyAlgorithms: hostKeyAlgorithms(m),
+		KeyPEM: keyPEM, Pins: d.pinsFor(m), HostKeyAlgorithms: bridge.HostKeyAlgorithms(m.Paired, m.HostKeyType),
 	})
 	if err != nil {
 		return nil, nil, err

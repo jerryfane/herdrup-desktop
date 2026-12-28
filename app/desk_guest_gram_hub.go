@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -217,7 +216,7 @@ func (h *guestGramHub) sync() {
 	if err != nil {
 		return
 	}
-	identity, err := guest.ExistingIdentity(filepath.Join(d.dir, "guest-identity"))
+	identity, err := guest.ExistingIdentity(guest.IdentityPath(d.dir))
 	if err != nil && len(list) > 0 {
 		return
 	}

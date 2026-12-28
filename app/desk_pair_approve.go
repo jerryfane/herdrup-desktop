@@ -313,7 +313,7 @@ func (e *pinsUnreadError) Unwrap() error { return e.err }
 // when that session's key isn't the pinned one (a host pinned by its
 // ed25519 key or certificate that offers an ECDSA one since, which SSH's
 // defaults prefer), one session per plain and certificate type in
-// pairHostKeyTypes looks for it, and the first whose key or certificate
+// pairHostKeyOrder looks for it, and the first whose key or certificate
 // is the pinned one is used. A session failing otherwise than on its
 // host key ends the search with its error; none found, the host key
 // changed. A machine without a pin is errNoPin; nothing is ever pinned.
@@ -337,7 +337,8 @@ func (d *Desk) pairBridge(ctx context.Context, m Machine) (*bridge.Client, func(
 		return nil, nil, errNoPin
 	case errors.As(err, &changed):
 		for _, plain := range pairHostKeyOrder {
-			for _, algo := range [...]string{plain, pairHostKeyTypes[plain]} {
+			cert, _ := bridge.PairCertificate(plain)
+			for _, algo := range [...]string{plain, cert} {
 				tc, tdone, terr := d.dialMachine(ctx, m, pins, []string{algo}, false)
 				switch {
 				case terr == nil:
@@ -376,10 +377,8 @@ func (d *Desk) pinnedKey(key ssh.PublicKey, addr string, m Machine) error {
 	return errNotPinned
 }
 
-// pairHostKeyOrder gives a deterministic search order over pairHostKeyTypes
-// (desk_pairing.go), which maps each supported plain type to its certificate.
-// Keeping one map prevents wire eligibility (verifiedHostKey), pairing
-// (desk_pairing.go), and pin fallback (pairBridge) from diverging.
+// pairHostKeyOrder gives a deterministic search order over the types
+// supported by bridge.PairCertificate.
 var pairHostKeyOrder = []string{
 	ssh.KeyAlgoED25519,
 	ssh.KeyAlgoECDSA256,
@@ -388,7 +387,7 @@ var pairHostKeyOrder = []string{
 }
 
 func pairHostKeySupported(algo string) bool {
-	_, ok := pairHostKeyTypes[algo]
+	_, ok := bridge.PairCertificate(algo)
 	return ok
 }
 
@@ -1102,7 +1101,7 @@ func probePlainHostKey(ctx context.Context, addr string, plain ssh.PublicKey) er
 // verifiedHostKey is the host key c's first handshake verified, as an
 // OpenSSH line with no comment, once it matches m's pin (pinsFor) under
 // the address it dialled. The list carries plain keys the new device
-// checks only (pairHostKeyTypes): for a host certificate it is the key
+// checks only (bridge.PairCertificate): for a host certificate it is the key
 // the certificate certifies, after verifying addr actually offers that
 // exact plain key (the new device never negotiates certificates);
 // errHostKeyType for any unsupported key type and errCertNoPlainKey for a

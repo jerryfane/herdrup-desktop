@@ -158,7 +158,7 @@ func TestThisComputerJoinsTheAccountsDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := d.AccountDevices(ctx)
-	if err != nil || len(got.Devices) != 2 || !got.Devices[0].Current || got.Devices[0].Name != "jerrys-laptop" || got.Devices[0].Platform != accountPlatform(runtime.GOOS) || got.Enrolment != "" {
+	if err != nil || len(got.Devices) != 2 || !got.Devices[0].Current || got.Devices[0].Name != "jerrys-laptop" || got.Devices[0].Platform != account.Platform(runtime.GOOS) || got.Enrolment != "" {
 		t.Fatalf("devices: %+v, %v", got, err)
 	}
 	identity, _ := d.guestIdentity()

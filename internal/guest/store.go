@@ -19,6 +19,9 @@ type Store struct {
 
 func NewStore(path string) *Store { return &Store{path: path} }
 
+// StoreForDir opens the desktop guest grants in a user data directory.
+func StoreForDir(dir string) *Store { return NewStore(filepath.Join(dir, "shared-connections.json")) }
+
 func (a Access) validate() error {
 	host, err := decode64(a.Endpoint.HostID)
 	if err != nil || len(host) != 16 || len(a.Endpoint.HostPublicKey) != 32 || a.GuestID == "" || !validGuestName(a.GuestName) || !validLabel(a.MachineLabel) || !validLabel(a.OwnerName) {

@@ -177,6 +177,17 @@ type Store interface {
 	Delete() error
 }
 
+// Platform is the account service's name for GOOS.
+func Platform(goos string) string {
+	switch goos {
+	case "darwin":
+		return "macos"
+	case "windows", "android":
+		return goos
+	}
+	return "linux"
+}
+
 // Client is one app's account session.
 type Client struct {
 	service     string
@@ -250,9 +261,7 @@ func New(service, platform string, store Store, client *http.Client, opts ...Opt
 		lockTimeout: defaultRefreshLockTimeout,
 	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(c)
-		}
+		opt(c)
 	}
 	return c
 }
@@ -564,22 +573,20 @@ func (c *Client) InvalidateAccessToken(token string) {
 // refresh, and persisting the new token so another process's rotation is
 // adopted rather than presenting a spent token.
 func (c *Client) refresh(f *refresh, token string) {
-	defer close(f.done)
+	defer func() {
+		c.mu.Lock()
+		if c.flight == f {
+			c.flight = nil
+		}
+		c.mu.Unlock()
+		close(f.done)
+	}()
 
 	if c.lockPath != "" {
-		timeout := c.lockTimeout
-		if timeout <= 0 {
-			timeout = defaultRefreshLockTimeout
-		}
-		lockCtx, lockCancel := context.WithTimeout(context.Background(), timeout)
+		lockCtx, lockCancel := context.WithTimeout(context.Background(), c.lockTimeout)
 		unlock, err := acquireFileLock(lockCtx, c.lockPath)
 		lockCancel()
 		if err != nil {
-			c.mu.Lock()
-			if c.flight == f {
-				c.flight = nil
-			}
-			c.mu.Unlock()
 			f.err = err
 			return
 		}
@@ -590,42 +597,23 @@ func (c *Client) refresh(f *refresh, token string) {
 	// rotation or sign-out performed by another process is observed first.
 	raw, storeReadErr := c.store.Get()
 	if storeReadErr != nil {
-		c.mu.Lock()
-		if c.flight == f {
-			c.flight = nil
-		}
-		c.mu.Unlock()
 		f.err = storeErr(storeReadErr)
-		return
-	}
-	if raw == nil {
-		c.writes.Lock()
-		c.mu.Lock()
-		if c.flight == f {
-			c.flight = nil
-		}
-		if c.epoch == f.epoch && c.saved != nil {
-			c.saved, c.access, c.lastPersisted = nil, "", ""
-			c.epoch++
-		}
-		c.mu.Unlock()
-		c.writes.Unlock()
-		f.err = ErrSignedOut
 		return
 	}
 	disk, ok := parseStored(raw)
 	if !ok {
 		c.writes.Lock()
 		c.mu.Lock()
-		if c.flight == f {
-			c.flight = nil
-		}
-		if c.epoch == f.epoch && c.saved != nil {
+		current := c.epoch == f.epoch && c.saved != nil
+		if current {
 			c.saved, c.access, c.lastPersisted = nil, "", ""
 			c.epoch++
 		}
 		c.mu.Unlock()
-		_ = c.store.Delete()
+		// A later sign-in may have saved a valid session since Get.
+		if current && raw != nil {
+			_ = c.store.Delete()
+		}
 		c.writes.Unlock()
 		f.err = ErrSignedOut
 		return
@@ -633,9 +621,6 @@ func (c *Client) refresh(f *refresh, token string) {
 
 	c.mu.Lock()
 	if c.epoch != f.epoch || c.saved == nil {
-		if c.flight == f {
-			c.flight = nil
-		}
 		c.mu.Unlock()
 		f.err = ErrSignedOut
 		return
@@ -656,9 +641,6 @@ func (c *Client) refresh(f *refresh, token string) {
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	c.mu.Lock()
-	if c.flight == f {
-		c.flight = nil
-	}
 	var api *APIError
 	switch {
 	case c.epoch != f.epoch || c.saved == nil:

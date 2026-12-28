@@ -468,7 +468,7 @@ func (d *Desk) PairRequestConnect(ctx context.Context, id string) (PairRequestVi
 // tryPairedMachine connects to m as a session would (its key, its pin,
 // Paired's host key algorithms) and closes again.
 func (d *Desk) tryPairedMachine(ctx context.Context, m Machine, approver string) (reach, problem string) {
-	cfg := bridge.Config{Host: m.Host, Port: m.Port, User: m.User, Session: m.Session, Pins: d.pinsFor(m), ConnectTimeout: pairConnectTimeout, HostKeyAlgorithms: hostKeyAlgorithms(m)}
+	cfg := bridge.Config{Host: m.Host, Port: m.Port, User: m.User, Session: m.Session, Pins: d.pinsFor(m), ConnectTimeout: pairConnectTimeout, HostKeyAlgorithms: bridge.HostKeyAlgorithms(m.Paired, m.HostKeyType)}
 	var err error
 	if cfg.KeyPEM, err = os.ReadFile(m.KeyPath); err != nil {
 		return PairRefused, "This device couldn't read its key for it."
@@ -628,9 +628,9 @@ func (d *Desk) savePairDelivery(p *pairRequest, got account.PairDelivery) error 
 		if cert, ok := hostKey.(*ssh.Certificate); ok {
 			hostKey = cert.Key
 		}
-		// pair-v1 pins ed25519 and ECDSA host keys only (pairHostKeyTypes),
+		// pair-v1 pins ed25519 and ECDSA host keys only (bridge.PairCertificate),
 		// whatever an approver, an older one too, sent.
-		if _, ok := pairHostKeyTypes[hostKey.Type()]; !ok {
+		if !pairHostKeySupported(hostKey.Type()) {
 			r.Result, r.Reason = PairNotAdded, "its host key is a "+hostKey.Type()+" key, and this device takes only ed25519 or ECDSA host keys from another device"
 			set(r)
 			continue

@@ -8,8 +8,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -42,39 +40,8 @@ var AccountChanged = mygo.NewEvent[AccountState]("account:changed")
 // publishAccount sends one state to the page; tests replace it.
 var publishAccount = func(s AccountState) { AccountChanged.Broadcast(s) }
 
-// accountPlatform is the service's platform name for GOOS.
-func accountPlatform(goos string) string {
-	switch goos {
-	case "darwin":
-		return "macos"
-	case "windows":
-		return "windows"
-	case "android":
-		return "android"
-	}
-	return "linux"
-}
-
-// accountServiceURL is the account service. HERDRUP_ACCOUNT_URL replaces
-// it (a local service in tests and probes); smoke and reference runs, which
-// must not reach the network, get an unroutable one.
-func accountServiceURL() string {
-	if url := os.Getenv("HERDRUP_ACCOUNT_URL"); url != "" {
-		return url
-	}
-	if smokeEnabled() || refEnabled() {
-		return "http://127.0.0.1:1"
-	}
-	return account.DefaultService
-}
-
 func newAccountClient(goos, dataDir string) (*account.Client, *account.SecretsStore) {
-	store := account.NewSecretsStore(mygosecrets.Adapter{Mod: mygo.Secrets}, mygo.ErrSecretNotFound)
-	var opts []account.Option
-	if dataDir != "" {
-		opts = append(opts, account.WithRefreshLock(filepath.Join(dataDir, account.RefreshLockFile)))
-	}
-	return account.New(accountServiceURL(), accountPlatform(goos), store, nil, opts...), store
+	return mygosecrets.Account(mygo.Secrets, goos, dataDir, smokeEnabled() || refEnabled())
 }
 
 func (d *Desk) accountState(problem string) AccountState {

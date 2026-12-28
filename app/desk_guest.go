@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -84,15 +83,7 @@ func (d *Desk) TakeGuestInvitation() string {
 }
 
 func (d *Desk) guestIdentity() (guest.Identity, error) {
-	shares, err := d.guestStore.List()
-	if err != nil {
-		return guest.Identity{}, err
-	}
-	path := filepath.Join(d.dir, "guest-identity")
-	if len(shares) > 0 {
-		return guest.ExistingIdentity(path)
-	}
-	return guest.LoadIdentity(path)
+	return d.guestStore.DeviceIdentity(d.dir)
 }
 
 // InspectGuestInvitation reads an invitation for review. A short link's sealed
@@ -313,7 +304,7 @@ func (d *Desk) ConnectGuest(id string) error {
 			return errShareGone
 		}
 	}
-	identity, err := guest.ExistingIdentity(filepath.Join(d.dir, "guest-identity"))
+	identity, err := guest.ExistingIdentity(guest.IdentityPath(d.dir))
 	if err != nil {
 		return err
 	}
@@ -379,7 +370,7 @@ func (d *Desk) ForgetGuestConnection(id string) error {
 	} else if removedAccess != nil {
 		access := *removedAccess
 		d.unregisterOfflineGuestShare(id, label, func(ctx context.Context) (*engine.Client, func(), error) {
-			identity, err := guest.ExistingIdentity(filepath.Join(d.dir, "guest-identity"))
+			identity, err := guest.ExistingIdentity(guest.IdentityPath(d.dir))
 			if err != nil {
 				return nil, nil, err
 			}

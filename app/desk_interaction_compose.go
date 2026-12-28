@@ -244,16 +244,6 @@ func (d *Desk) PaneRetryAttachment(token, scope, path string) error {
 	return nil
 }
 
-// promptWait is native submitPrompt's wait (HerdrApp.swift: waitUntil
-// anyAgentStatus, timeoutMs 6000). Without it herdr answers every prompt
-// written_to_pty, unverified, and the composer warned on every send.
-var promptWait = func() herdrapi.AgentPromptWaitOptions {
-	timeout := uint64(6000)
-	return herdrapi.AgentPromptWaitOptions{TimeoutMs: &timeout, Until: []herdrapi.AgentStatus{
-		herdrapi.AgentStatusWorking, herdrapi.AgentStatusIdle, herdrapi.AgentStatusBlocked,
-		herdrapi.AgentStatusDone, herdrapi.AgentStatusUnknown}}
-}()
-
 // unwritten refuses a draft before anything reached the terminal, so the
 // composer keeps it. A draft with a line break, written raw to a plain
 // terminal, would run the text before the break.
@@ -498,7 +488,7 @@ func (d *Desk) submitPanePrompt(ctx context.Context, v *interaction, text string
 		}
 		params := herdrapi.AgentPromptParams{Target: target, Text: text}
 		if !ownerAsyncVerify {
-			params.Wait = &promptWait
+			params.Wait = &engine.PromptWait
 		}
 		result, err := v.client.AgentPrompt(ctx, params)
 		writeErr = err

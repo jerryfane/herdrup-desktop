@@ -95,8 +95,8 @@ func TestAccountPlatform(t *testing.T) {
 		{"freebsd", "linux"},
 	}
 	for _, tc := range cases {
-		if got := accountPlatform(tc.goos); got != tc.want {
-			t.Errorf("accountPlatform(%q) = %q, want %q", tc.goos, got, tc.want)
+		if got := account.Platform(tc.goos); got != tc.want {
+			t.Errorf("account.Platform(%q) = %q, want %q", tc.goos, got, tc.want)
 		}
 	}
 }

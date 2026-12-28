@@ -425,6 +425,52 @@ func TestUnreachableServiceIsAnErrorNotNoSignIn(t *testing.T) {
 	}
 }
 
+type interruptedReadStore struct {
+	*memStore
+	started, resume chan struct{}
+}
+
+func (s *interruptedReadStore) Get() ([]byte, error) {
+	close(s.started)
+	<-s.resume
+	return []byte("damaged prior session"), nil
+}
+
+// An old refresh can finish reading a damaged entry after a new sign-in
+// has replaced it. The next launch must still find the new sign-in.
+func TestOldRefreshCannotDeleteANewerSignIn(t *testing.T) {
+	f, c, store, now := signedIn(t)
+	slow := &interruptedReadStore{store, make(chan struct{}), make(chan struct{})}
+	c.store = slow
+	*now = now.Add(2 * time.Hour)
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.AccessToken(ctx)
+		done <- err
+	}()
+	<-slow.started
+	link, err := c.StartSignIn(Google)
+	if err != nil {
+		close(slow.resume)
+		t.Fatal(err)
+	}
+	code, _ := CodeFromLink(f.start(t, link))
+	want, err := c.FinishSignIn(ctx, code)
+	close(slow.resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrSignedOut) {
+		t.Fatalf("superseded refresh: %v", err)
+	}
+	restarted := New(c.service, "linux", store, c.http)
+	got, err := restarted.Current()
+	if err != nil || got == nil || got.AccountID != want.AccountID {
+		t.Fatal("the newer sign-in did not survive a restart")
+	}
+}
+
 // slowDeleteStore is a store whose Delete waits for release.
 type slowDeleteStore struct {
 	*memStore
