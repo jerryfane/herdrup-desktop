@@ -450,6 +450,31 @@ describe("SiteHistory table tests", () => {
     }
   });
 
+  test("Back restores the script-free parent when its child reports late", () => {
+    for (const byPath of [true, false]) {
+      for (const timing of ["before next", "before load", "after load", "after helper"]) {
+        const h = new SiteHistory();
+        h.open("/old");
+        h.onDocLoad("/old", 1);
+        h.onHelperAlive(1);
+        h.onLeaving(1);
+        h.onDocLoad("/plain", 2);
+        h.onDocLoad("/plain-child.html", 3);
+        h.onFrameLoad();
+        const classify = () => byPath ? h.onNestedPath("/plain-child.html") : h.onNestedLoad(3);
+        if (timing === "before next") classify();
+        h.onDocLoad("/next", 4);
+        if (timing === "before load") classify();
+        h.onFrameLoad();
+        if (timing === "after load") classify();
+        h.onHelperAlive(4, "/next");
+        if (timing === "after helper") classify();
+        expect(h.entries.map(e => e.path)).toEqual(["/old", "/plain", "/next"]);
+        expect(h.back()).toEqual({ action: "proxy", path: "/plain" });
+      }
+    }
+  });
+
   test("Reload keeps the delayed parent after a helperless visit and a fast child", () => {
     for (const childFirst of [true, false]) {
       const h = new SiteHistory();

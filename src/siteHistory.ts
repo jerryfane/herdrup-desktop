@@ -63,6 +63,9 @@ export class SiteHistory {
 
   /** Reported loads that nothing has confirmed yet, by load number. */
   private candidates = new Map<number, string>();
+  // An outer load settles one visit, not which response belonged to it.
+  // Keep the other responses until late iframe reports resolve that visit.
+  private finishedResponses = new Map<number, { visit: HistoryEntry; path: string }>();
   /** The full path the live helper reported at its start; only it knows the part after '#'. */
   private helperPath = "";
   private maxSeenLoadId = 0;
@@ -130,6 +133,7 @@ export class SiteHistory {
     this.minValidLoadId = this.maxSeenLoadId + 1;
     this.truncatedByLoad.clear();
     this.candidates.clear();
+    this.finishedResponses.clear();
     this.pruneBookkeeping();
     return { action: "proxy", path: clean };
   }
@@ -335,12 +339,21 @@ export class SiteHistory {
   // An outer load among several candidates is evidence of a visit, not
   // proof of which frame responded. Keep it inside the reversible slot
   // until a later helper confirms the next visit or an earlier one wins.
-  private keepFinishedCandidateBefore(loadId: number): void {
+  private keepFinishedCandidateBefore(loadId: number, settled = false): void {
     const id = this.finishedLoadId;
     if (id === null || id >= loadId) return;
     const path = this.candidates.get(id);
     if (path === undefined || this.entries[this.index]?.path === path) return;
-    this.pushEntry({ path, kind: "doc", loadId: id });
+    const visit: HistoryEntry = { path, kind: "doc", loadId: id };
+    this.pushEntry(visit);
+    if (!settled) return;
+    for (const [key, response] of this.candidates) {
+      if (key <= id) this.finishedResponses.set(key, { visit, path: response });
+    }
+    while (this.finishedResponses.size > MAX_IN_FLIGHT_LOADS) {
+      this.finishedResponses.delete(this.finishedResponses.keys().next().value!);
+    }
+    this.activeLoadId = id;
   }
 
   private revertProvisionalSlot(): void {
@@ -373,16 +386,12 @@ export class SiteHistory {
     const previous = this.finishedLoadId;
     if (this.provisionalSlot && previous !== null && this.activeLoadId > previous) {
       const current = this.activeLoadId;
-      const path = this.candidates.get(previous);
-      if (path !== undefined) {
-        const candidate = this.currentPath();
-        this.revertProvisionalSlot();
-        this.commitDocLoad(path, previous);
-        this.priorFinishedLoadId = previous;
-        this.finishedLoadId = null;
-        this.awaitingReplacement = true;
-        this.applyProvisionalSlot(current, candidate);
-      }
+      const candidate = this.currentPath();
+      this.revertProvisionalSlot();
+      this.keepFinishedCandidateBefore(current, true);
+      this.priorFinishedLoadId = previous;
+      this.finishedLoadId = null;
+      this.applyProvisionalSlot(current, candidate);
     }
     if (this.priorFinishedLoadId !== null && this.activeLoadId > this.priorFinishedLoadId) {
       this.minValidLoadId = Math.max(this.minValidLoadId, this.priorFinishedLoadId + 1);
@@ -452,7 +461,7 @@ export class SiteHistory {
     const waiting = this.candidates.get(loadId);
     if (this.awaitingReplacement) {
       this.revertProvisionalSlot();
-      this.keepFinishedCandidateBefore(loadId);
+      this.keepFinishedCandidateBefore(loadId, true);
       this.finishedLoadId = null;
       this.awaitingReplacement = false;
     }
@@ -519,6 +528,9 @@ export class SiteHistory {
     const clean = stripHash(normalizeSitePath(rawPath));
     for (const [loadId, path] of this.candidates) {
       if (path === clean) return this.onNestedLoad(loadId);
+    }
+    for (const [loadId, response] of this.finishedResponses) {
+      if (response.path === clean) return this.onNestedLoad(loadId);
     }
     for (let i = this.index; i >= 0; i--) {
       const entry = this.entries[i]!;
@@ -599,18 +611,39 @@ export class SiteHistory {
     this.ignoredLoads.add(loadId);
     this.earlySpaEvents.delete(loadId);
     this.candidates.delete(loadId);
-    if (this.provisionalSlot && this.activeLoadId === loadId) {
-      this.revertProvisionalSlot();
-      if (this.awaitingReplacement && this.candidates.size > 0) {
-        const newest = Math.max(...this.candidates.keys());
-        this.applyProvisionalSlot(newest, this.candidates.get(newest)!);
-      }
-      if (this.ignoredLoads.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
-      return true;
-    }
-    const removed = this.removeCommittedLoad(loadId);
+    const visit = this.finishedResponses.get(loadId)?.visit;
+    this.finishedResponses.delete(loadId);
     if (this.ignoredLoads.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
-    return removed;
+    if (this.finishedLoadId === loadId) {
+      this.finishedLoadId = null;
+      for (const id of this.candidates.keys()) {
+        if (id < loadId && id > (this.finishedLoadId ?? 0)) this.finishedLoadId = id;
+      }
+    }
+
+    // Correct the base first. Otherwise a later helper can roll back to the
+    // removed child even though it disappeared from the visible list.
+    const rebuild = this.provisionalSlot !== null &&
+      (this.entries.some(e => e.loadId === loadId) ||
+       this.provisionalSlot.entries.some(e => e.loadId === loadId));
+    if (rebuild) this.revertProvisionalSlot();
+    let replacement = 0;
+    if (visit?.loadId === loadId) {
+      for (const [id, response] of this.finishedResponses) {
+        if (response.visit === visit && id > replacement) replacement = id;
+      }
+      if (replacement) {
+        visit.loadId = replacement;
+        visit.path = this.finishedResponses.get(replacement)!.path;
+        if (this.activeLoadId === loadId) this.activeLoadId = replacement;
+      }
+    }
+    const changed = replacement !== 0 || this.removeCommittedLoad(loadId);
+    if (rebuild && this.candidates.size > 0) {
+      const newest = Math.max(...this.candidates.keys());
+      this.applyProvisionalSlot(newest, this.candidates.get(newest)!);
+    }
+    return rebuild || changed;
   }
 
   private applySpaEvent(kind: SpaEventKind, clean: string, loadId: number): boolean {
