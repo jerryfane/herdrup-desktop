@@ -235,6 +235,25 @@
   mask: url("./bubbleTail.svg") no-repeat;
 }
 .chat-user-content { display: block; max-width: 100%; }
+.chat-comment-bubble { display: flex; flex-direction: column; gap: 6px; width: fit-content; min-width: min(220px, 100%); white-space: normal; }
+.chat-comment-header { display: flex; align-items: baseline; gap: 5px; min-width: 0; color: var(--color-text-faint); font: 500 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-comment-summary { flex: none; color: var(--color-text-dim); }
+.chat-comment-sep { flex: none; }
+.chat-comment-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-comment-text { white-space: pre-wrap; text-wrap: pretty; overflow-wrap: anywhere; color: var(--color-text); }
+.chat-comment-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--color-text); }
+.chat-comment-item { padding-left: 2px; }
+.chat-comment-item-text { display: block; white-space: pre-wrap; text-wrap: pretty; overflow-wrap: anywhere; }
+.chat-comment-item-target { display: block; margin-top: 2px; color: var(--color-text-faint); font: 400 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-comment-note { margin: 0; color: var(--color-text-dim); font: 400 calc(12.5px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-comment-details { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--color-hairline); font: 400 calc(12px * var(--chat-text-scale, 1))/1.4 var(--font-app); color: var(--color-text-dim); }
+.chat-comment-details-toggle { cursor: pointer; user-select: none; color: var(--color-text-faint); font-weight: 500; }
+.chat-comment-details-toggle:hover { color: var(--color-text-dim); }
+.chat-comment-details-body { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; }
+.chat-comment-details-heading { font-weight: 600; color: var(--color-text-dim); }
+.chat-comment-details-list { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; }
+.chat-comment-details-list dt { color: var(--color-text-faint); white-space: nowrap; }
+.chat-comment-details-list dd { margin: 0; color: var(--color-text-dim); font-family: var(--font-machine); font-size: calc(11.5px * var(--chat-text-scale, 1)); overflow-wrap: anywhere; }
 /* Prompt history's Open & Jump-to-previous-mine: the target prompt pulses with a brand ring
    after scroll lands; still under reduced motion, nothing. */
 .chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: chat-prompt-found 1.6s ease-out; }

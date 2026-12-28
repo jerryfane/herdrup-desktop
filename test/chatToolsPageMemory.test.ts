@@ -335,6 +335,46 @@ function terminalTabBtn(key: string): FakeElement | undefined {
  return toolsEl()?.all().find(n => n.getAttribute("role") === "tab" && n.dataset.terminalKey === key);
 }
 
+test("Your messages pages without inserting a spinner above the chat or replacing the current prompt", async () => {
+ setupHandlers();
+ const observer = G.IntersectionObserver;
+ let enter: (() => void) | undefined;
+ G.IntersectionObserver = class {
+  constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+  observe(el: FakeElement) {
+   if (el.className === "tool-history-status") enter = () => this.callback([{ isIntersecting: true }]);
+  }
+  disconnect() {}
+  unobserve() {}
+ };
+ const older = Promise.withResolvers<string>();
+ const message = (id: string) => ({ id, kind: "user", text: id, ts_ms: 1_700_000_000_000, origin: "mine" });
+ answers["Desk.ChatTranscript"] = (_token, _after, before) => before ? older.promise
+  : JSON.stringify({ after: "a1", before: "b1", session_id: "history", entries: [message("Recent")] });
+ try {
+  await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "history" });
+  await settle();
+  toolsToggleBtn().click();
+  openToolInPanel("prompts");
+  await settle();
+  const top = agentDetailEl().all().find(n => n.classList.contains("chat-earlier"))!;
+  const recent = findAll(toolsEl()!, ".tool-prompt-jump")[0]!;
+  const before = [top.hidden, top.text()];
+  enter!();
+  await settle();
+  expect(toolsEl()!.text()).toContain("Loading prompts…");
+  expect([top.hidden, top.text()]).toEqual(before);
+  older.resolve(JSON.stringify({ after: "a1", session_id: "history", entries: [message("Older")] }));
+  await settle();
+  const buttons = findAll(toolsEl()!, ".tool-prompt-jump");
+  expect(buttons.map(b => b.text())).toEqual(["Recent", "Older"]);
+  expect(buttons[0]).toBe(recent);
+ } finally {
+  older.resolve("");
+  G.IntersectionObserver = observer;
+ }
+});
+
 test("A -> B -> A keeps right toolbar open on Terminal tab with the same shell, without stealing focus or sending input", async () => {
  setupHandlers();
  const agentA: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };

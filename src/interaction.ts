@@ -72,6 +72,7 @@ import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.s
 import { errorText, herdrErrorCode } from "./errors";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
+import { parseCommentPrompt, renderCommentBubble } from "./chatCommentDisplay";
 import { reconcileCommentAttachments } from "./commentModeModel";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
 import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
@@ -3023,7 +3024,7 @@ class Detail {
    },
    earlier: async () => {
     const before = this.oldestCursor;
-    const outcome = await this.loadEarlier(this.generation);
+    const outcome = await this.loadEarlier(this.generation, true);
     return outcome === "loaded" && before !== this.oldestCursor;
    },
    terminalView: toolTerminals,
@@ -4551,7 +4552,7 @@ class Detail {
   const reached = topAction({ ...at, drawnStart: 0, olderPage: true, load: "idle", fetches: true }) === "fetch";
   const arrived = reached && (force || !this.topReached);
   this.topReached = reached;
-  const action = topAction({ ...at, drawnStart: this.drawnIndex, olderPage: this.paging, load: this.olderLoad, fetches: arrived });
+  const action = topAction({ ...at, drawnStart: this.drawnIndex, olderPage: this.paging, load: this.chatOlderLoad, fetches: arrived });
   this.earlierOffered = action === "offer";
   if (this.renderEarlier()) this.showEarlierWhole();
   if (action === "reveal") this.revealEarlier();
@@ -4570,6 +4571,12 @@ class Detail {
  }
  /** The older page being read and the generation it was asked for. */
  private olderRead: { generation: number; read: Promise<OlderPage> } | null = null;
+ // A background search owns its own progress line. Inserting a second one over
+ // the transcript shifts the reader's scroll anchor twice on every page.
+ private panelOnlyRead = false;
+ private get chatOlderLoad(): OlderLoad {
+  return this.panelOnlyRead && this.olderLoad === "loading" ? "idle" : this.olderLoad;
+ }
  /** Loads an older page and, once merged, reveals one window above what was drawn before the
   *  fetch (used by scroll-to-top, Earlier messages, and Chat's Retry button). Does not override
   *  a newer navigation command that started while the fetch was in flight. */
@@ -4595,10 +4602,18 @@ class Detail {
   *  its history over while the page was read, else "none". Concurrent callers on the same
   *  generation share one fetch+merge promise and decide explicitly after awaiting whether to
   *  reveal a window, jump, or update the popover. */
- loadEarlier(generation: number): Promise<OlderPage> {
-  if (this.olderLoad === "loading") return this.olderRead?.generation === generation ? this.olderRead.read : Promise.resolve("none");
+ loadEarlier(generation: number, panelOnly = false): Promise<OlderPage> {
+  if (this.olderLoad === "loading") {
+   if (this.olderRead?.generation !== generation) return Promise.resolve("none");
+   if (!panelOnly && this.panelOnlyRead) {
+    this.panelOnlyRead = false;
+    if (this.renderEarlier()) this.showEarlierWhole();
+   }
+   return this.olderRead.read;
+  }
   if (!this.chat) return Promise.resolve("none");
   if (!this.paging) return Promise.resolve(this.noPage);
+  this.panelOnlyRead = panelOnly;
   const held = { generation, read: this.readEarlier(generation, this.chat.session_id) };
   this.olderRead = held;
   void held.read.finally(() => { if (this.olderRead === held) this.olderRead = null; });
@@ -4623,11 +4638,11 @@ class Detail {
    this.olderLoad = "idle";
    const merged = mergeOlder(this.chat!, this.entries, page);
    if (!merged) return this.olderPageInvalid(generation);
-   const beforeRows = this.drawFrom !== null ? this.chatRows() : [];
+   const beforeEntries = this.entries;
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
    this.tools?.update(this.entries, this.paging);
-   this.syncDrawnAnchorAfterPrepend(beforeRows);
+   this.syncDrawnAnchorAfterPrepend(beforeEntries);
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
    if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
@@ -4639,7 +4654,7 @@ class Detail {
    // newest page.
    if (cursorExpired(error) && current()) return this.olderPageInvalid(generation);
    const now = current();
-   this.olderLoad = now ? "failed" : "idle";
+   this.olderLoad = now && !this.panelOnlyRead ? "failed" : "idle";
    if (this.renderEarlier()) this.showEarlierWhole();
    if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
    return now ? this.noPage : "superseded";
@@ -4648,7 +4663,7 @@ class Detail {
  /** Re-anchors `drawFrom` (if the merge rekeyed the top work group) and updates `drawnIndex`
   *  after `loadEarlier()` prepends older rows without immediately redrawing Chat, so scrolling
   *  Chat to the top can reveal the prepended rows even when the older cursor is now exhausted. */
- private syncDrawnAnchorAfterPrepend(beforeRows: readonly (ChatRow | SuggestionRow)[]) {
+ private syncDrawnAnchorAfterPrepend(beforeEntries: Entry[]) {
   if (this.drawFrom === null) {
    if (this.mode === "chat" && this.chat && this.entries.length) this.drawChat(false);
    return;
@@ -4664,6 +4679,7 @@ class Detail {
    if (rekeyedWork !== null && afterRows.some(row => row.kind === "work" && row.id === rekeyedWork)) {
     this.drawFrom = rekeyedWork;
    } else {
+    const beforeRows = this.chatRows(beforeEntries);
     const prevDrawn = beforeRows.slice(drawnStart(beforeRows, this.drawFrom));
     const at = firstDrawnIndex(afterRows, prevDrawn);
     this.drawFrom = at >= 0 ? windowStarting(afterRows, at) : windowStarting(afterRows, afterRows.length - 1);
@@ -4722,9 +4738,10 @@ class Detail {
   *  when the control changed. */
  renderEarlier(): boolean {
   const e = this.earlier;
-  const state = !this.paging ? "idle" : this.olderLoad === "idle" && this.earlierOffered ? "offer" : this.olderLoad;
-  e.hidden = state === "idle";
+  const load = this.chatOlderLoad;
+  const state = !this.paging ? "idle" : load === "idle" && this.earlierOffered ? "offer" : load;
   if (e.dataset.state === state) return false;
+  e.hidden = state === "idle";
   e.dataset.state = state;
   if (state === "loading") {
    e.replaceChildren(el("span", "chat-earlier-spinner"), el("span", "", "Loading earlier messages"));
@@ -4758,8 +4775,8 @@ class Detail {
   this.drawChat(false);
  }
  /** The Inbox's rows: the transcript's, with the agent's topic suggestions (herdrup #788). */
- chatRows(): (ChatRow | SuggestionRow)[] {
-  return inboxRows(groupTranscript(this.entries, this.chat?.working), this.listedSuggestions, this.settledSuggestions);
+ chatRows(entries = this.entries): (ChatRow | SuggestionRow)[] {
+  return inboxRows(groupTranscript(entries, this.chat?.working), this.listedSuggestions, this.settledSuggestions);
  }
  /** A suggestion's card or line, or the "<Title> starts here" mark (ChatTopicSuggestion.swift).
   *  Owner picks 2026-11-24: the card is Before's (1182f1e4) outlined card with the message count's
@@ -5074,9 +5091,14 @@ class Detail {
   }
   node = el("article", "chat-message user chat-outgoing");
   if (message.text) {
-   const bubble = el("div", "chat-user-text");
-   bubble.append(el("span", "chat-user-content", message.text)); node.append(bubble);
-   this.promptLayoutDirty = true;
+   const comment = parseCommentPrompt(message.text);
+   if (comment) {
+    node.append(renderCommentBubble(comment));
+   } else {
+    const bubble = el("div", "chat-user-text");
+    bubble.append(el("span", "chat-user-content", message.text)); node.append(bubble);
+    this.promptLayoutDirty = true;
+   }
   }
   // Its files, rendered as the 7B strip (pending until their Gram ids land in the transcript).
   if (message.files.length) node.append(this.renderSentAttachments(message.files.map(file => ({ ...file, messageID: "" }))));
@@ -5107,7 +5129,7 @@ class Detail {
   const width = first?.getBoundingClientRect().width ?? 0;
   if (!width || (!this.promptLayoutDirty && width === this.promptLayoutWidth)) return;
   this.promptLayoutWidth = width; this.promptLayoutDirty = false;
-  const bubbles = [...this.transcript.querySelectorAll<HTMLElement>(".chat-user-text")];
+  const bubbles = [...this.transcript.querySelectorAll<HTMLElement>(".chat-user-text:not(.chat-comment-bubble)")];
   for (const bubble of bubbles) {
    bubble.style.width = "";
    (bubble.firstElementChild as HTMLElement).style.width = "";
@@ -6549,12 +6571,19 @@ class Detail {
     // under it, never herdr's download instructions.
     const sent = parseAttachmentPrompt(entry.text ?? "");
     const caption = sent ? sent.caption : entry.text ?? "";
+    const comment = caption ? parseCommentPrompt(caption) : null;
     if (!sent || caption) {
-     const bubble = el("div", "chat-user-text");
-     bubble.append(el("span", "chat-user-content", caption)); article.append(bubble);
-     this.promptLayoutDirty = true;
+     if (comment) {
+      article.append(renderCommentBubble(comment));
+     } else {
+      const bubble = el("div", "chat-user-text");
+      bubble.append(el("span", "chat-user-content", caption)); article.append(bubble);
+      this.promptLayoutDirty = true;
+     }
     }
-    if (sent) { article.append(this.renderSentAttachments(sent.files)); copied = caption; }
+    if (sent) article.append(this.renderSentAttachments(sent.files));
+    if (comment) copied = comment.caption;
+    else if (sent) copied = caption;
    }
    else {
     article.append(markdown(entry.text ?? "", { replyImageLoader: this.replyImageLoader(imageScope) }));

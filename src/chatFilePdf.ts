@@ -772,6 +772,7 @@ export function createPdfViewer(
     element: root,
     controls,
     onControlsChanged(cb) { listeners.add(cb); },
+    getData: () => loadedBytes,
     dispose() {
       disposed = true;
       searchSeq++;

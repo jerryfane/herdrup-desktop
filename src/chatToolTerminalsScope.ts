@@ -1,12 +1,12 @@
-/** Pure terminal-toolbar scoping rule shared by desktop and web.
+/** Pure terminal-toolbar ordering rule shared by desktop and web.
  *
- *  Belongs = same machine AND terminal directory equals or is below any
+ *  Prioritized = same machine AND terminal directory equals or is below any
  *  non-broad directory in `agentDirs` (the current agent's cwd plus the cwds
  *  of sibling agents in its HerdrUp folder, if any).
  *
- *  We scope by directory rather than herdr `workspace_id` because local agents
- *  commonly share one workspace, so workspace matching would include nearly
- *  every plain terminal on the machine. */
+ *  Every authorized terminal stays visible; matching project/folder terminals
+ *  appear before other session terminals while preserving server order within
+ *  each group. */
 
 export interface ScopedTerminal {
  paneID: string;
@@ -19,18 +19,6 @@ export interface TerminalScopeContext {
  machineID?: string | null;
  agentDirs: readonly (string | null | undefined)[];
  homeDir?: string | null;
-}
-
-export interface ScopeToolTerminalsOptions {
- pinnedPaneIDs?: ReadonlySet<string>;
- showAll?: boolean;
-}
-
-export interface ScopedTerminalResult<T extends ScopedTerminal> {
- visible: T[];
- hiddenCount: number;
- scopingActive: boolean;
- noneBelong: boolean;
 }
 
 /** Normalizes a POSIX/Windows-style directory path for whole-component prefix
@@ -93,42 +81,25 @@ function terminalBelongs(terminal: ScopedTerminal, context: TerminalScopeContext
  return false;
 }
 
-/** Filters plain shell terminals for the current agent's terminal toolbar while
- *  preserving server order. Older servers that omit `cwd` on every terminal
- *  leave scoping inactive so all terminals stay visible with no toggle. */
-export function scopeToolTerminals<T extends ScopedTerminal>(
+/** Orders plain shell terminals for the current agent's terminal strip:
+ *  matching current project/folder terminals first, then all other session
+ *  terminals, preserving server order within each group. Never hides terminals. */
+export function orderToolTerminals<T extends ScopedTerminal>(
  terminals: readonly T[],
  context: TerminalScopeContext,
- opts: ScopeToolTerminalsOptions = {},
-): ScopedTerminalResult<T> {
- if (terminals.length === 0) {
-  return { visible: [], hiddenCount: 0, scopingActive: false, noneBelong: false };
- }
- const hasAnyCwd = terminals.some(
-  t => normalizeScopePath(t.cwd) !== null || normalizeScopePath(t.foregroundCwd) !== null,
- );
- if (!hasAnyCwd) {
-  return { visible: [...terminals], hiddenCount: 0, scopingActive: false, noneBelong: false };
- }
+): T[] {
+ if (terminals.length <= 1) return [...terminals];
 
- const pinned = opts.pinnedPaneIDs;
- const showAll = opts.showAll === true;
- const filtered: T[] = [];
- let belongingCount = 0;
+ const matching: T[] = [];
+ const others: T[] = [];
 
  for (const terminal of terminals) {
-  const belongs = terminalBelongs(terminal, context);
-  if (belongs) belongingCount++;
-  if (belongs || pinned?.has(terminal.paneID)) {
-   filtered.push(terminal);
+  if (terminalBelongs(terminal, context)) {
+   matching.push(terminal);
+  } else {
+   others.push(terminal);
   }
  }
 
- const hiddenCount = terminals.length - filtered.length;
- return {
-  visible: showAll ? [...terminals] : filtered,
-  hiddenCount,
-  scopingActive: true,
-  noneBelong: belongingCount === 0,
- };
+ return [...matching, ...others];
 }

@@ -85,6 +85,7 @@ export interface ChatFileViewer {
   element: HTMLElement;
   controls(): ViewerControl[];
   onControlsChanged(cb: () => void): void;
+  getData?(): Uint8Array | Blob | undefined;
   dispose(): void;
 }
 
@@ -154,6 +155,7 @@ const SKIP_TAGS = new Set([
 ]);
 
 const SKIP_CLASSES = [
+ "chat-comment-header", "chat-comment-item-target", "chat-comment-details",
  "gcode", "chat-code", "chat-diagram", "chat-svg", "chat-math", "katex", "chat-file-link",
 ];
 
