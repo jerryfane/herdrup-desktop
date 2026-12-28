@@ -309,3 +309,47 @@ test("ChatTools 'Back to preview' after a failed load restores currentPreviewPat
  expect(previewUpdates.at(-1)).toBe("/work/a.txt");
  tools.dispose();
 });
+
+test("ChatFilePreview shows readable messages for empty and unsupported media and cleans up on dispose", async () => {
+ const { ChatFilePreview } = await import("../src/chatFilePreview");
+ const preview = new ChatFilePreview();
+
+ // 0-byte media shows a readable message without creating a <video> element.
+ preview.show("/work/empty.mp4", { name: "empty.mp4", mime: "video/mp4", size: 0, dataBase64: "", mediaUrl: "http://127.0.0.1:41234/sec/tok" });
+ expect(findAll(preview.element, "video")).toHaveLength(0);
+ const emptyNotice = findAll(preview.element, ".cfp-media-error")[0];
+ expect(emptyNotice?.textContent).toBe("This file is empty and cannot be played.");
+
+ // Unsupported codec / broken file replaces the player with a readable message.
+ preview.show("/work/broken.mp4", { name: "broken.mp4", mime: "video/mp4", size: 128, dataBase64: "", mediaUrl: "http://127.0.0.1:41234/sec/tok2" });
+ const video = findAll(preview.element, "video")[0] as unknown as FakeElement & {
+  error?: { code: number };
+  pause?: () => void;
+  load?: () => void;
+  dispatchEvent: (e: Event) => boolean;
+ };
+ expect(video).toBeDefined();
+ video.error = { code: 4 };
+ video.dispatchEvent(new Event("error"));
+ const errNotice = findAll(preview.element, ".cfp-media-error")[0];
+ expect(errNotice?.textContent).toBe("Cannot play this media file. The format or codec may not be supported, or the file may be damaged.");
+
+ // dispose() pauses, clears src, and calls load() on active media, ignoring late errors.
+ preview.show("/work/live.mp4", { name: "live.mp4", mime: "video/mp4", size: 512, dataBase64: "", mediaUrl: "http://127.0.0.1:41234/sec/tok3" });
+ const live = findAll(preview.element, "video")[0] as unknown as FakeElement & {
+  src?: string;
+  pause?: () => void;
+  load?: () => void;
+  dispatchEvent: (e: Event) => boolean;
+ };
+ let paused = 0;
+ let loaded = 0;
+ live.pause = () => { paused++; };
+ live.load = () => { loaded++; };
+ preview.dispose();
+ expect(paused).toBe(1);
+ expect(loaded).toBe(1);
+ expect(live.getAttribute("src")).toBeNull();
+ live.dispatchEvent(new Event("error"));
+ expect(findAll(preview.element, ".cfp-media-error")).toHaveLength(0);
+});
