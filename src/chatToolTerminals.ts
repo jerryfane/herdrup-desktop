@@ -599,7 +599,7 @@ export class ChatToolTerminals {
     runtime.term.reset();
     runtime.hostGrid = !!event.hostGrid;
     if (f.cols && f.rows) runtime.streamGrid = { cols: f.cols, rows: f.rows };
-    if (runtime.hostGrid) this.keepShellGrid(runtime);
+    if (runtime.hostGrid) this.keepShellGrid(runtime, true);
     else {
      resetHostGridViewport(runtime.canvas, runtime.term, textSize("terminal"));
      if (f.cols && f.rows) runtime.term.resize(f.cols, f.rows);
@@ -729,7 +729,10 @@ export class ChatToolTerminals {
    void Desk.openExternalURL(uri).catch(error => this.setShellStatus(runtime, errorText(error), true));
   }));
   term.open(runtime.canvas);
-  term.onData(text => this.enqueueShellInput(runtime, text));
+  term.onData(text => {
+   if (runtime.hostGrid) scrollHostGridCursorIntoView(runtime.canvas, term, { force: true });
+   this.enqueueShellInput(runtime, text);
+  });
   term.onWriteParsed?.(() => {
    if (runtime.hostGrid) scrollHostGridCursorIntoView(runtime.canvas, term);
   });
@@ -767,8 +770,8 @@ export class ChatToolTerminals {
   });
  }
 
- private keepShellGrid(runtime: ShellRuntime) {
-  applyHostGridViewport(runtime.canvas, runtime.term, runtime.streamGrid, textSize("terminal"));
+ private keepShellGrid(runtime: ShellRuntime, forceScroll = false) {
+  applyHostGridViewport(runtime.canvas, runtime.term, runtime.streamGrid, textSize("terminal"), forceScroll ? { force: true } : undefined);
  }
 
  private fitShell(runtime: ShellRuntime) {

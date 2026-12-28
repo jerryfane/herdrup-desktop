@@ -112,4 +112,61 @@ describe("hostGridViewport", () => {
     expect(canvas.scrollLeft).toBe(0);
     expect(raw.options.fontSize).toBe(13);
   });
+
+  test("does not pull back when user scrolled up or sideways, and resumes when cursor is visible, on force (typing), or on new stream", () => {
+    // Simulate a browser that clamps scrollTop to maxScrollTop = 160 and scrollLeft to maxScrollLeft = 274.
+    let topVal = 0;
+    let leftVal = 0;
+    const base = fakeCanvas(374, 300, 648, 480);
+    Object.defineProperty(base, "scrollTop", {
+      get: () => topVal,
+      set: (v: number) => { topVal = Math.max(0, Math.min(160, v)); },
+    });
+    Object.defineProperty(base, "scrollLeft", {
+      get: () => leftVal,
+      set: (v: number) => { leftVal = Math.max(0, Math.min(274, v)); },
+    });
+    const { term, raw } = fakeTerm(120, 40, 9, 2, 39);
+    base.classList.add("host-grid-scroll");
+
+    // 1. Initial follow stores the clamped read-back value (160, not unclamped 180).
+    scrollHostGridCursorIntoView(base, term);
+    expect(base.scrollTop).toBe(160);
+    expect(base.scrollLeft).toBe(0);
+
+    // 2. User scrolls up to read top lines -> new output must NOT yank them back down.
+    base.scrollTop = 20;
+    scrollHostGridCursorIntoView(base, term);
+    expect(base.scrollTop).toBe(20);
+
+    // 3. User scrolls sideways to read right columns -> new output must NOT yank them back left.
+    base.scrollLeft = 200;
+    scrollHostGridCursorIntoView(base, term);
+    expect(base.scrollLeft).toBe(200);
+    expect(base.scrollTop).toBe(20);
+
+    // 4. User scrolls back down so cursor row 39 is visible again -> vertical follow resumes.
+    base.scrollTop = 160;
+    raw.buffer.active.cursorY = 38;
+    scrollHostGridCursorIntoView(base, term);
+    expect(base.scrollTop).toBe(160);
+    // Horizontal is still scrolled away -> stays at 200.
+    expect(base.scrollLeft).toBe(200);
+
+    // 5. User types (force: true) -> snaps both axes back so cursor (2, 38) is visible.
+    base.scrollTop = 10;
+    scrollHostGridCursorIntoView(base, term, { force: true });
+    expect(base.scrollTop).toBe(160);
+    expect(base.scrollLeft).toBeLessThanOrEqual(10);
+
+    // 6. User scrolls away again, then a new stream starts (resetHostGridViewport) -> follows again.
+    base.scrollTop = 0;
+    scrollHostGridCursorIntoView(base, term);
+    expect(base.scrollTop).toBe(0);
+
+    resetHostGridViewport(base, term, 13);
+    base.classList.add("host-grid-scroll");
+    scrollHostGridCursorIntoView(base, term);
+    expect(base.scrollTop).toBe(160);
+  });
 });

@@ -3462,6 +3462,7 @@ class Detail {
   });
   term.onData(text => {
    if (generation !== this.generation || term !== this.terminal) return;
+   if (this.hostGrid || this.resizeRefused) scrollHostGridCursorIntoView(canvas, term, { force: true });
    const isPaste = this.terminalPasteActive;
    this.terminalPasteActive = false;
    if (this.ctrlArmed) { const code = this.controlByte(text); this.setCtrl(false); if (code !== null) text = code; }
@@ -3576,7 +3577,7 @@ class Detail {
     this.terminal.reset();
     this.hostGrid = !!event.hostGrid;
     if (f.cols && f.rows) this.streamGrid = { cols: f.cols, rows: f.rows };
-    if (this.hostGrid || this.resizeRefused) this.keepStreamGrid();
+    if (this.hostGrid || this.resizeRefused) this.keepStreamGrid(true);
     else {
      resetHostGridViewport(this.terminalCanvas, this.terminal, textSize("terminal"));
      if (f.cols && f.rows) this.terminal.resize(f.cols, f.rows);
@@ -3614,8 +3615,8 @@ class Detail {
  }
  /** Keep the host-owned grid on xterm, scaling font down to the readable limit and scrolling
   *  to keep the cursor row in view when the grid exceeds the container. */
- private keepStreamGrid() {
-  applyHostGridViewport(this.terminalCanvas, this.terminal, this.streamGrid, textSize("terminal"));
+ private keepStreamGrid(forceScroll = false) {
+  applyHostGridViewport(this.terminalCanvas, this.terminal, this.streamGrid, textSize("terminal"), forceScroll ? { force: true } : undefined);
  }
  updateHistoryPaging(schedule = false) {
   const term = this.terminal;

@@ -263,6 +263,10 @@
  height: max-content;
 }
 
+.ctt-shell-canvas.host-grid-scroll .xterm-viewport {
+ background-color: var(--color-ground-machine);
+}
+
 .ctt-sr-only {
  position: absolute;
  width: 1px;
