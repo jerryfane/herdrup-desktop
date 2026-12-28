@@ -224,8 +224,12 @@ export async function readFullViaRanges(
             if (res.size > maxBytes) {
               throw new Error(`This file (${formatFileSize(res.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
             }
-            chunks[idx] = res.bytes;
-            loadedBytes += res.bytes.length;
+            if (res.bytes.length < want) {
+              throw new Error(`Short range read at offset ${offset}: got ${res.bytes.length} of ${want} bytes.`);
+            }
+            const slice = res.bytes.length === want ? res.bytes : res.bytes.subarray(0, want);
+            chunks[idx] = slice;
+            loadedBytes += slice.length;
             onProgress?.(Math.min(loadedBytes, total), total);
           } catch (err) {
             if (!retry && err instanceof Error && err.message === "file_changed") {
