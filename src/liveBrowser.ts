@@ -259,6 +259,9 @@ export function openSiteTab(
   //   the previous entry belongs to the same loaded document, otherwise loads via proxy.
   const siteHistory = new SiteHistory();
   let unsubTabNav: (() => void) | null = null;
+  let openSeq = 0;
+  let openingSite: { siteId: string; promise: Promise<void> } | null = null;
+  let addrSubmitted = false;
   let navSeq = 0;
   let pendingRenewCount = 0;
   let pendingNavFallback: { nonce: string; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -276,7 +279,7 @@ export function openSiteTab(
 
   const syncAddressBar = (relPath: string) => {
     const currentSite = sites.find((s) => s.id === selectedSiteId) ?? activeSite;
-    if (currentSite && document.activeElement !== addrInput) {
+    if (currentSite && (document.activeElement !== addrInput || addrSubmitted)) {
       addrInput.value = `${currentSite.host_label}${relPath === "/" ? "" : relPath}`;
     }
   };
@@ -395,47 +398,71 @@ export function openSiteTab(
     openOpts?: { preserveHistory?: boolean },
   ) => {
     if (disposed) return;
-    const cleanPath = normalizeSitePath(initialPath);
-    selectedSiteId = targetSite.id;
-    activeSite = targetSite;
-    activeSiteStopped = false;
-    const openAct = openOpts?.preserveHistory
-      ? siteHistory.resetForNewProxy()
-      : siteHistory.open(cleanPath);
-    const targetPath = openAct.action === "proxy" ? openAct.path : cleanPath;
-    addrInput.value = `${targetSite.host_label}${targetPath === "/" ? "" : targetPath}`;
-    showStatus("Connecting…", `Opening ${targetSite.host_label}`);
+    const seq = ++openSeq;
+    const run = async () => {
+      const cleanPath = normalizeSitePath(initialPath);
+      selectedSiteId = targetSite.id;
+      activeSite = targetSite;
+      activeSiteStopped = false;
+      const openAct = openOpts?.preserveHistory
+        ? siteHistory.resetForNewProxy()
+        : siteHistory.open(cleanPath);
+      const targetPath = openAct.action === "proxy" ? openAct.path : cleanPath;
+      addrInput.value = `${targetSite.host_label}${targetPath === "/" ? "" : targetPath}`;
+      showStatus("Connecting…", `Opening ${targetSite.host_label}`);
 
-    await closeActiveProxy();
-    if (disposed) return;
+      await closeActiveProxy();
+      if (disposed || openSeq !== seq) return;
 
-    try {
-      const handle = await backend.openTab(paneId, targetSite.id, appOrigin);
-      if (disposed) {
-        await backend.closeTab(handle.tabId);
-        return;
+      try {
+        const handle = await backend.openTab(paneId, targetSite.id, appOrigin);
+        if (disposed || openSeq !== seq) {
+          try {
+            await backend.closeTab(handle.tabId);
+          } catch {
+            // Ignore close errors for superseded/disposed open.
+          }
+          return;
+        }
+        if (activeHandle) {
+          await closeActiveProxy();
+          if (disposed || openSeq !== seq) {
+            try {
+              await backend.closeTab(handle.tabId);
+            } catch {
+              // Ignore close errors for superseded/disposed open.
+            }
+            return;
+          }
+        }
+        activeHandle = handle;
+        unsubTabNav =
+          backend.onTabNavigated?.(handle.tabId, (navPath, loadId) => {
+            if (disposed || activeHandle?.tabId !== handle.tabId) return;
+            if (pendingRenewCount > 0) return;
+            if (siteHistory.onDocLoad(navPath, loadId)) historyChanged();
+          }) ?? null;
+        const startUrl =
+          targetPath !== "/"
+            ? handle.startUrl.replace(/next=\/$/, `next=${encodeURIComponent(targetPath)}`)
+            : handle.startUrl;
+        mountIframe(startUrl);
+        renderSiteSelect();
+        notifyControls();
+      } catch (err) {
+        if (disposed || openSeq !== seq) return;
+        const msg = err instanceof Error ? err.message : "Could not open site.";
+        showStatus("Couldn't open site", msg, {
+          label: "Try again",
+          run: () => void openLocalSite(targetSite, cleanPath, openOpts),
+        });
       }
-      activeHandle = handle;
-      unsubTabNav =
-        backend.onTabNavigated?.(handle.tabId, (navPath, loadId) => {
-          if (disposed || activeHandle?.tabId !== handle.tabId) return;
-          if (pendingRenewCount > 0) return;
-          if (siteHistory.onDocLoad(navPath, loadId)) historyChanged();
-        }) ?? null;
-      const startUrl =
-        targetPath !== "/"
-          ? handle.startUrl.replace(/next=\/$/, `next=${encodeURIComponent(targetPath)}`)
-          : handle.startUrl;
-      mountIframe(startUrl);
-      renderSiteSelect();
-      notifyControls();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not open site.";
-      showStatus("Couldn't open site", msg, {
-        label: "Try again",
-        run: () => void openLocalSite(targetSite, cleanPath, openOpts),
-      });
-    }
+    };
+    const promise = run().finally(() => {
+      if (openingSite?.promise === promise) openingSite = null;
+    });
+    openingSite = { siteId: targetSite.id, promise };
+    await promise;
   };
 
   const postToSiteFrame = (msg: Record<string, unknown>) => {
@@ -789,6 +816,10 @@ export function openSiteTab(
           await openLocalSite(exact, currentVisitedPath(), { preserveHistory: true });
           return;
         }
+        if (openingSite?.siteId === exact.id) {
+          await openingSite.promise;
+          return;
+        }
         if (!activeHandle || activeHandle.siteId !== exact.id) {
           await openLocalSite(exact);
         } else {
@@ -809,6 +840,10 @@ export function openSiteTab(
       return;
     }
     const chosen = sites.find((s) => s.id === selectedSiteId) ?? sites[0]!;
+    if (openingSite?.siteId === chosen.id) {
+      await openingSite.promise;
+      return;
+    }
     if (!activeHandle || activeHandle.siteId !== chosen.id) {
       await openLocalSite(chosen);
     } else {
@@ -959,8 +994,20 @@ export function openSiteTab(
     if (target) void openLocalSite(target);
   });
 
+  addrInput.addEventListener("input", () => {
+    addrSubmitted = false;
+  });
+  addrInput.addEventListener("focus", () => {
+    addrSubmitted = false;
+  });
+  addrInput.addEventListener("blur", () => {
+    addrSubmitted = false;
+  });
+
   addrForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    addrSubmitted = true;
+    addrInput.blur?.();
     void submitAddress(addrInput.value);
   });
 
@@ -1016,6 +1063,8 @@ export function openSiteTab(
     dispose() {
       if (disposed) return;
       disposed = true;
+      openSeq++;
+      openingSite = null;
       clearPendingNavFallback();
       resizeObserver?.disconnect();
       resizeObserver = null;

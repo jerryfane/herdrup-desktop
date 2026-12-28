@@ -661,4 +661,146 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
 
     viewer.dispose();
   });
+
+  test("submitting a redirect updates the address field even while input retains focus, while keeping unsent edits", async () => {
+    const site: SiteInfo = {
+      id: "site_5173",
+      pane_id: "w1:p1",
+      port: 5173,
+      scheme: "http",
+      host_label: "localhost:5173",
+      started_unix_ms: Date.now(),
+      source: "process_tree",
+    };
+    let emitProxyNav: ((path: string, loadId: number) => void) | null = null;
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites: [site], revision: 1 };
+      },
+      async openPort() {
+        throw new Error("unused");
+      },
+      async openTab(_paneId, siteId) {
+        return {
+          tabId: "t1",
+          paneId: "w1:p1",
+          siteId,
+          host: "127.0.0.1:45126",
+          port: 45126,
+          origin: "http://127.0.0.1:45126",
+          startUrl: "http://127.0.0.1:45126/_herdrup_start?t=a&next=/",
+        };
+      },
+      async navigateTab(_tabId, path) {
+        return `http://127.0.0.1:45126/_herdrup_start?t=b&next=${encodeURIComponent(path)}`;
+      },
+      async closeTab() {},
+      async openPublicSite() {},
+      openExternalBrowser() {},
+      onTabNavigated(_tabId, cb) {
+        emitProxyNav = cb;
+        return () => { emitProxyNav = null; };
+      },
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", "site_5173", { backend });
+    const doc = G.document as FakeDocument;
+    const root = viewer.element as unknown as FakeElement;
+    doc.body.append(root);
+    await flushMicrotasks();
+    emitProxyNav?.("/", 1);
+
+    const addrInput = root.querySelector(".lb-addr-input") as unknown as FakeElement & { value: string };
+    const addrForm = root.querySelector(".lb-addr-form") as unknown as FakeElement;
+
+    // Focus input and submit a path that redirects to /redirect-final.
+    addrInput.focus();
+    expect(doc.activeElement).toBe(addrInput);
+    addrInput.value = "/typed-redirect";
+    addrForm.dispatchEvent(new Event("submit"));
+    await flushMicrotasks();
+    emitProxyNav?.("/redirect-final", 2);
+    expect(addrInput.value).toBe("localhost:5173/redirect-final");
+
+    // An ordinary unsent edit while focused must NOT be overwritten by background navigation.
+    addrInput.focus();
+    addrInput.value = "/unsent-draft";
+    addrInput.dispatchEvent(new Event("input"));
+    emitProxyNav?.("/background-nav", 3);
+    expect(addrInput.value).toBe("/unsent-draft");
+
+    viewer.dispose();
+  });
+
+  test("site-list refresh during in-flight openTab shares the open and never leaks a proxy", async () => {
+    const site: SiteInfo = {
+      id: "site_5173",
+      pane_id: "w1:p1",
+      port: 5173,
+      scheme: "http",
+      host_label: "localhost:5173",
+      started_unix_ms: Date.now(),
+      source: "process_tree",
+    };
+    let onChanged: (() => void) | null = null;
+    const opened: string[] = [];
+    const closed: string[] = [];
+    const pendingOpens: Array<() => void> = [];
+
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites: [site], revision: 1 };
+      },
+      async openPort() {
+        throw new Error("unused");
+      },
+      openTab(_paneId, siteId) {
+        const tabId = `tab_${opened.length + 1}`;
+        opened.push(tabId);
+        return new Promise((resolve) => {
+          pendingOpens.push(() =>
+            resolve({
+              tabId,
+              paneId: "w1:p1",
+              siteId,
+              host: "127.0.0.1:45127",
+              port: 45127,
+              origin: "http://127.0.0.1:45127",
+              startUrl: "http://127.0.0.1:45127/_herdrup_start?t=a&next=/",
+            }),
+          );
+        });
+      },
+      async closeTab(tabId) {
+        closed.push(tabId);
+      },
+      async openPublicSite() {},
+      openExternalBrowser() {},
+      onSiteListChanged(_paneId, cb) {
+        onChanged = cb;
+        return () => { onChanged = null; };
+      },
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, { backend });
+    await flushMicrotasks();
+    expect(opened).toEqual(["tab_1"]);
+
+    // Site-list refresh arrives while tab_1's openTab is still in flight.
+    onChanged?.();
+    await flushMicrotasks();
+
+    // Resolve any pending opens.
+    while (pendingOpens.length > 0) {
+      pendingOpens.shift()!();
+      await flushMicrotasks();
+    }
+
+    expect(opened).toEqual(["tab_1"]);
+    viewer.dispose();
+    await flushMicrotasks();
+    expect(closed).toEqual(["tab_1"]);
+  });
 });
