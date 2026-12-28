@@ -435,7 +435,10 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     expect(addrInput.value).toBe("localhost:5173");
 
     // 2. Helper-less JSON page reached via link click (proxy reports nav, regardless of iframe load order).
+    // The report comes with the headers; the old page stays, and stays in the bar, until the body comes.
     emitProxyNav?.("/api/items.json", 2);
+    expect(addrInput.value).toBe("localhost:5173");
+    fireMessage("http://127.0.0.1:45123", fakeFrameWin, { type: "herdrup-leaving", loadId: 1 });
     iframe.dispatchEvent(new Event("load"));
     expect(addrInput.value).toBe("localhost:5173/api/items.json");
     expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(false);

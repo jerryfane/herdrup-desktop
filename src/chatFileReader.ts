@@ -442,6 +442,7 @@ export async function readRangePrefix(
   initialChunk?: Uint8Array,
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
+  isRetry = false,
 ): Promise<{ bytes: Uint8Array; truncated: boolean; version: string }> {
   const targetBytes = totalSize > 0 ? Math.min(totalSize, maxBytes) : maxBytes;
   const parts: Uint8Array[] = [];
@@ -457,7 +458,14 @@ export async function readRangePrefix(
   while (offset < maxBytes) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const want = Math.min(RANGE_CHUNK_BYTES, maxBytes - offset);
-    const chunk = await source.readRange(file, offset, want, curVersion, signal);
+    let chunk: FileRangeResult;
+    try {
+      chunk = await source.readRange(file, offset, want, curVersion, signal);
+    } catch (err) {
+      if (isRetry || !(err instanceof Error) || err.message !== "file_changed") throw err;
+      const st = await source.stat(file, signal);
+      return readRangePrefix(source, file, maxBytes, st.version, st.size, undefined, signal, onProgress, true);
+    }
     if (chunk.version) curVersion = chunk.version;
     if (chunk.bytes.length > 0) {
       const take = offset + chunk.bytes.length > maxBytes ? chunk.bytes.subarray(0, maxBytes - offset) : chunk.bytes;

@@ -720,6 +720,36 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect((errors[0] as Error).message).toBe("network_lost");
   });
 
+  test("a large CSV that gets another row while it loads opens in its new version", async () => {
+    const enc = new TextEncoder();
+    const rows = (n: number) => enc.encode("id,name\n" + Array.from({ length: n }, (_, i) => `${i},${"x".repeat(200)}\n`).join(""));
+    let bytes = rows(8000);
+    let version = "v1";
+    let reads = 0;
+    setChatFileSource({
+      async stat() { return { size: bytes.length, mime: "text/csv", version }; },
+      async readRange(_file, offset, length, wanted) {
+        if (++reads === 2) { bytes = rows(8001); version = "v2"; }
+        if (wanted && wanted !== version) throw new Error("file_changed");
+        const slice = bytes.subarray(offset, offset + length);
+        return { bytes: slice, size: bytes.length, eof: offset + slice.length >= bytes.length, version };
+      },
+    });
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+    const viewer = openViewer(chatFileFromPath("log.csv", { paneId: "p1", hostId: "h1" }));
+    try {
+      await new Promise(r => setTimeout(r, 200));
+      expect(viewer.element.querySelector(".cf-state-msg")?.textContent ?? "").toBe("");
+      expect(viewer.element.querySelector(".cf-sheet-status")?.textContent).toContain(`${(8001).toLocaleString()} rows`);
+    } finally {
+      docAny.createDocumentFragment = origFrag;
+      viewer.dispose();
+      setChatFileSource(null);
+    }
+  });
+
   test("viewer errors show the real failure reason and recover via Try again (Finding 12)", async () => {
     let attempt = 0;
     setChatFileSource({

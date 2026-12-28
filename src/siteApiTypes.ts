@@ -66,7 +66,7 @@ export interface SiteBrowserBackend {
   openPort(paneId: string, port: number): Promise<SiteOpenPortResult>;
   openTab(paneId: string, siteId: string, appOrigin: string): Promise<SiteTabHandle>;
   /** Renews a single-use start URL on the same TabProxy (never closes the tab). */
-  navigateTab?(tabId: string, path: string): Promise<string>;
+  navigateTab(tabId: string, path: string): Promise<string>;
   closeTab(tabId: string): Promise<void>;
   openPublicSite(url: string): Promise<void>;
   openExternalBrowser(url: string): void;

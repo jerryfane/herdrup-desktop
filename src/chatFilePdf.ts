@@ -701,8 +701,6 @@ export function createPdfViewer(
       await renderPage(1);
       if (disposed || seq !== loadSeq) return;
       for (const pageHost of pageNodes) io?.observe(pageHost);
-
-      await renderPage(1);
       if (totalPages > 1) void renderPage(2);
       notify();
     } catch (err) {

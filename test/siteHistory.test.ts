@@ -38,8 +38,10 @@ describe("SiteHistory table tests", () => {
     expect(h.currentPath()).toBe("/");
     expect(h.canGoBack()).toBe(false);
 
-    // Click data.json (no helper)
-    expect(h.onDocLoad("/data.json", 2)).toBe(true);
+    // Click data.json (no helper): it counts once the old page leaves, however late that is
+    expect(h.onDocLoad("/data.json", 2)).toBe(false);
+    expect(h.currentPath()).toBe("/");
+    expect(h.onLeaving(1)).toBe(true);
     expect(h.currentPath()).toBe("/data.json");
     expect(h.canGoBack()).toBe(true);
     expect(h.isHelperAlive()).toBe(false);
@@ -132,8 +134,8 @@ describe("SiteHistory table tests", () => {
     });
 
     // Click link to another document
-    expect(h.onDocLoad("/json.scanner.html", 2)).toBe(true);
-    h.onHelperAlive(2);
+    expect(h.onDocLoad("/json.scanner.html", 2)).toBe(false);
+    expect(h.onHelperAlive(2)).toBe(true);
     expect(h.index).toBe(2);
 
     // 1st Back: cross-document -> loads /json.decoder.html#JSONDecoder via proxy (becomes kind: doc!)
@@ -171,8 +173,9 @@ describe("SiteHistory table tests", () => {
     expect(h.onSpaEvent("pop", "/spa", 1)).toBe(false);
     expect(h.index).toBe(0);
 
-    // Navigate to new doc (loadId=2)
-    h.onDocLoad("/other", 2);
+    // Navigate to new doc (loadId=2); the old page may leave before the report arrives
+    expect(h.onLeaving(1)).toBe(false);
+    expect(h.onDocLoad("/other", 2)).toBe(true);
     // Late stale SPA message from loadId=1 MUST be ignored
     expect(h.onSpaEvent("push", "/spa/stale", 1)).toBe(false);
     expect(h.currentPath()).toBe("/other");
@@ -201,7 +204,8 @@ describe("SiteHistory table tests", () => {
     a.onDocLoad("/with-iframe", 2);
     a.onHelperAlive(2);
     a.onDocLoad("/nested-child", 3);
-    expect(a.onNestedLoad(3)).toBe(true);
+    expect(a.onNestedLoad(3)).toBe(false);
+    expect(a.onLeaving(2)).toBe(false);
     expect(a.entries.map((e) => e.path)).toEqual(["/", "/with-iframe"]);
     expect(a.index).toBe(1);
     expect(a.activeLoadId).toBe(2);
@@ -220,6 +224,54 @@ describe("SiteHistory table tests", () => {
     // Nested frame cannot remove a confirmed top-frame load
     expect(b.onNestedLoad(2)).toBe(false);
     expect(b.entries.map((e) => e.path)).toEqual(["/", "/with-iframe"]);
+  });
+
+  test("a frame without a helper inside the page never becomes the page", () => {
+    const h = new SiteHistory();
+    h.open("/docs");
+    h.onDocLoad("/docs", 1);
+    h.onHelperAlive(1, "/docs");
+    // The page shows /chart.json in a frame, then the user follows a link to /notes.txt.
+    h.onDocLoad("/chart.json", 2);
+    h.onNestedPath("/chart.json");
+    h.onDocLoad("/notes.txt", 3);
+    h.onLeaving(1);
+    expect(h.entries.map((e) => e.path)).toEqual(["/docs", "/notes.txt"]);
+  });
+
+  test("a link to page#section keeps its section, in either order of the two reports", () => {
+    for (const helperFirst of [false, true]) {
+      const h = new SiteHistory();
+      h.open("/json.html");
+      h.onDocLoad("/json.html", 1);
+      h.onHelperAlive(1, "/json.html");
+      const steps = [
+        () => h.onDocLoad("/json.decoder.html", 2),
+        () => h.onHelperAlive(2, "/json.decoder.html#JSONDecodeError"),
+      ];
+      for (const step of helperFirst ? steps.reverse() : steps) step();
+      expect(h.entries.map((e) => e.path)).toEqual(["/json.html", "/json.decoder.html#JSONDecodeError"]);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/json.decoder.html#JSONDecodeError" });
+      h.onDocLoad("/json.decoder.html", 3);
+      h.onHelperAlive(3, "/json.decoder.html#JSONDecodeError");
+      // A step inside the page to its top is a place of its own.
+      h.onSpaEvent("push", "/json.decoder.html", 3);
+      h.onHelperAlive(3);
+      expect(h.currentPath()).toBe("/json.decoder.html");
+      expect(h.index).toBe(2);
+    }
+  });
+
+  test("a click the user takes back before the page answers changes nothing", () => {
+    const h = new SiteHistory();
+    h.open("/");
+    h.onDocLoad("/", 1);
+    h.onHelperAlive(1, "/");
+    h.onDocLoad("/slow.html", 2);
+    h.onDocLoad("/other.html", 3);
+    h.onHelperAlive(3, "/other.html");
+    expect(h.onLeaving(1)).toBe(false);
+    expect(h.entries.map((e) => e.path)).toEqual(["/", "/other.html"]);
   });
 
   test("same path twice updates in place without duplicating Back steps", () => {
@@ -294,6 +346,8 @@ describe("SiteHistory randomized model check (3000 seeded sequences)", () => {
       ) => {
         const loadId = nextLoadId++;
         const events: Array<() => void> = [() => hist.onDocLoad(reportedPath, loadId)];
+        const old = modelEntries[modelIndex];
+        if (old && modelHelperAlive) events.push(() => hist.onLeaving(old.docId));
         if (hasHelper) {
           events.push(() => hist.onHelperAlive(loadId));
           if (earlySpa) {

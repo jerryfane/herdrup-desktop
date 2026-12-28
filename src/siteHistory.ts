@@ -12,6 +12,10 @@
 // - Back uses helper history.back() ONLY when leaving an "spa" entry whose previous
 //   entry belongs to the exact same currently-loaded document (matching loadId) with
 //   the helper alive; otherwise Back loads through the proxy.
+// - The proxy cannot tell a load of the top frame from one of a frame inside the page. While the
+//   current page has a live helper, a reported load therefore only waits as a candidate, however
+//   long its body takes: the helper of the new page or the old page leaving confirms it, a frame
+//   inside the page reporting it as its own removes it. No timers.
 
 /** Entries kept for one tab; a page may call pushState without end, the oldest go first. */
 export const MAX_HISTORY_ENTRIES = 200;
@@ -56,6 +60,10 @@ export class SiteHistory {
   activeLoadId: number | null = null;
   helperLoadId: number | null = null;
 
+  /** Reported loads that nothing has confirmed yet, by load number. */
+  private candidates = new Map<number, string>();
+  /** The full path the live helper reported at its start; only it knows the part after '#'. */
+  private helperPath = "";
   private maxSeenLoadId = 0;
   private minValidLoadId = 1;
   private ignoredLoads = new Set<number>();
@@ -72,10 +80,6 @@ export class SiteHistory {
 
   canGoBack(): boolean {
     return this.index > 0;
-  }
-
-  canGoForward(): boolean {
-    return this.index >= 0 && this.index < this.entries.length - 1;
   }
 
   isHelperAlive(): boolean {
@@ -111,6 +115,7 @@ export class SiteHistory {
     this.helperLoadId = null;
     this.minValidLoadId = this.maxSeenLoadId + 1;
     this.truncatedByLoad.clear();
+    this.candidates.clear();
     return { action: "proxy", path: clean };
   }
 
@@ -178,14 +183,6 @@ export class SiteHistory {
     return this.startProxyLoad(targetIndex, target.path);
   }
 
-  forward(): NavigationAction {
-    if (this.index < 0 || this.index >= this.entries.length - 1) {
-      return { action: "none" };
-    }
-    const targetIndex = this.index + 1;
-    return this.startProxyLoad(targetIndex, this.entries[targetIndex]!.path);
-  }
-
   /** Advances the minimum accepted loadId (e.g. from RenewStartURL's gen param) to drop stale in-flight reports. */
   setMinValidLoadId(minLoadId: number): void {
     if (Number.isInteger(minLoadId) && minLoadId > this.minValidLoadId) {
@@ -193,28 +190,33 @@ export class SiteHistory {
     }
   }
 
-  /** Loads the current entry through the proxy when the helper did not answer. */
-  fallbackToProxy(): NavigationAction {
-    if (this.index < 0 || this.index >= this.entries.length) {
-      return { action: "none" };
-    }
-    return this.startProxyLoad(this.index, this.entries[this.index]!.path);
-  }
-
   /** Records a committing top-frame document load reported by the proxy. */
   onDocLoad(rawPath: string, loadId: number): boolean {
     if (!Number.isInteger(loadId) || loadId <= 0) return false;
     if (this.ignoredLoads.has(loadId)) return false;
     if (loadId < this.minValidLoadId) return false;
+    if (this.activeLoadId !== null && loadId < this.activeLoadId) return false;
 
     if (loadId > this.maxSeenLoadId) {
       this.maxSeenLoadId = loadId;
+    }
+    const clean = normalizeSitePath(rawPath);
+    if (this.pending === null && this.isHelperAlive() && loadId !== this.activeLoadId) {
+      this.candidates.set(loadId, clean);
+      return false;
+    }
+    this.commitDocLoad(clean, loadId);
+    return true;
+  }
+
+  private commitDocLoad(clean: string, loadId: number): void {
+    for (const key of this.candidates.keys()) {
+      if (key <= loadId) this.candidates.delete(key);
     }
     for (const key of this.earlySpaEvents.keys()) {
       if (key < loadId) this.earlySpaEvents.delete(key);
     }
 
-    const clean = normalizeSitePath(rawPath);
     if (this.pending !== null) {
       const { index: targetIdx, requestedPath } = this.pending;
       this.pending = null;
@@ -240,6 +242,7 @@ export class SiteHistory {
     }
 
     this.activeLoadId = loadId;
+    this.addHelperHash();
 
     const queued = this.earlySpaEvents.get(loadId);
     if (queued) {
@@ -248,18 +251,57 @@ export class SiteHistory {
         this.applySpaEvent(ev.kind, ev.path, loadId);
       }
     }
+  }
+
+  /** Marks the top-frame helper as alive for loadId, which confirms that load. `rawPath` is the
+   *  page's full path when it started. Returns whether the history changed. */
+  onHelperAlive(loadId: number, rawPath = ""): boolean {
+    if (!this.plausibleHelperLoad(loadId)) return false;
+    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return false;
+    if (this.activeLoadId !== null && loadId < this.activeLoadId) return false;
+    this.confirmedTopLoads.add(loadId);
+    if (this.helperLoadId === null || loadId >= this.helperLoadId) {
+      if (loadId !== this.helperLoadId || rawPath) this.helperPath = rawPath;
+      this.helperLoadId = loadId;
+    }
+    const waiting = this.candidates.get(loadId);
+    if (waiting !== undefined) {
+      this.commitDocLoad(waiting, loadId);
+      return true;
+    }
+    return this.addHelperHash();
+  }
+
+  /** Gives the entry of the current page the part after '#', which never reaches the proxy. */
+  private addHelperHash(): boolean {
+    const entry = this.entries[this.index];
+    if (!entry || !this.isHelperAlive() || entry.loadId !== this.activeLoadId) return false;
+    // Only once: a later step to the page without '#' is a place of its own.
+    const full = this.helperPath;
+    this.helperPath = "";
+    if (!full.includes("#") || entry.path !== stripHash(full)) return false;
+    entry.path = full;
     return true;
   }
 
-  /** Marks the top-frame helper as alive for loadId. Never adds or modifies history entries. */
-  onHelperAlive(loadId: number): void {
-    if (!this.plausibleHelperLoad(loadId)) return;
-    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return;
-    if (this.activeLoadId !== null && loadId < this.activeLoadId) return;
-    this.confirmedTopLoads.add(loadId);
-    if (this.helperLoadId === null || loadId >= this.helperLoadId) {
-      this.helperLoadId = loadId;
+  /** The page of `loadId` is being replaced: the newest waiting load is what replaces it. If its
+   *  report is still on the way, it is recorded when it arrives. Returns whether the history changed. */
+  onLeaving(loadId: number): boolean {
+    if (this.helperLoadId !== loadId) return false;
+    this.helperLoadId = null;
+    if (this.activeLoadId !== loadId || this.candidates.size === 0) return false;
+    const newest = Math.max(...this.candidates.keys());
+    this.commitDocLoad(this.candidates.get(newest)!, newest);
+    return true;
+  }
+
+  /** A frame inside the page finished loading `rawPath`, which may have no helper of its own. */
+  onNestedPath(rawPath: string): boolean {
+    const clean = stripHash(normalizeSitePath(rawPath));
+    for (const [loadId, path] of this.candidates) {
+      if (path === clean) return this.onNestedLoad(loadId);
     }
+    return false;
   }
 
   /** Records an in-document SPA transition reported by the top-frame helper. */
@@ -296,6 +338,7 @@ export class SiteHistory {
     if (this.confirmedTopLoads.has(loadId)) return false;
     this.ignoredLoads.add(loadId);
     this.earlySpaEvents.delete(loadId);
+    this.candidates.delete(loadId);
 
     let removed = false;
     for (let i = this.entries.length - 1; i >= 0; i--) {

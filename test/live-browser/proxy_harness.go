@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
@@ -110,6 +111,11 @@ window.addEventListener("message", (ev) => {
 <a id="to-frag" href="/fragments">Fragments</a>
 <a id="to-spa" href="/spa">SPA</a>
 <a id="to-iframe" href="/with-iframe">Iframe</a>
+<a id="to-json-iframe" href="/with-json-iframe">JSON iframe</a>
+<a id="to-slow" href="/slow.html">Slow</a>
+<a id="to-slow-json" href="/slow.json">Slow JSON</a>
+<a id="to-section" href="/scanner.html#part">Section</a>
+<a id="to-elsewhere" href="/elsewhere">Elsewhere</a>
 <a id="to-pydoc" href="/pydoc.html">Pydoc</a>
 <a id="to-protected" href="/protected">Protected</a>
 <a id="to-download" href="/download.txt">Download</a>
@@ -441,6 +447,36 @@ window.addEventListener("message", (ev) => {
 </script></body></html>`)
 	})
 
+	// Pages that send their headers long before their body, like python's pydoc.
+	slow := func(contentType, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			w.(http.Flusher).Flush()
+			select {
+			case <-time.After(400 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	mux.HandleFunc("/slow.html", slow("text/html; charset=utf-8", `<!doctype html><html><head></head><body><h1 id="title">Slow</h1></body></html>`))
+	mux.HandleFunc("/slow.json", slow("application/json", `{"page":"slow"}`))
+	mux.HandleFunc("/elsewhere", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://accounts.example.com/", http.StatusFound)
+	})
+	mux.HandleFunc("/with-json-iframe", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">WithJSONFrame</h1><a id="to-slow-json" href="/slow.json">Slow JSON</a><iframe src="/data.json"></iframe>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "clickLink") document.getElementById(d.linkId).click();
+  window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname, title: "WithJSONFrame" } }, "*");
+});
+</script></body></html>`)
+	})
 	mux.HandleFunc("/with-iframe", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body>

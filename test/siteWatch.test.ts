@@ -2,7 +2,30 @@ import { describe, expect, test } from "bun:test";
 import { subscribeSiteList, type SiteWatchTransport } from "../src/siteWatch";
 
 describe("subscribeSiteList (Finding 7)", () => {
-  test("reference-counts watch/unwatch per token and filters events by token and paneId", () => {
+  test("a stop still running never overtakes the next start", async () => {
+    const calls: string[] = [];
+    let finishStop = () => {};
+    const transport: SiteWatchTransport = {
+      async watch() { calls.push("watch"); },
+      unwatch: () => new Promise<void>(done => {
+        finishStop = () => { calls.push("unwatch"); done(); };
+      }),
+      onChanged: () => () => {},
+    };
+    const off = subscribeSiteList("tok-order", "", () => {}, transport);
+    await Bun.sleep(0);
+    off();
+    await Bun.sleep(0);
+    const offNext = subscribeSiteList("tok-order", "", () => {}, transport);
+    await Bun.sleep(0);
+    expect(calls).toEqual(["watch"]);
+    finishStop();
+    await Bun.sleep(0);
+    expect(calls).toEqual(["watch", "unwatch", "watch"]);
+    offNext();
+  });
+
+  test("reference-counts watch/unwatch per token and filters events by token and paneId", async () => {
     const watched: string[] = [];
     const unwatched: string[] = [];
     const listeners = new Set<(ev: { token?: string; paneId?: string }) => void>();
@@ -51,14 +74,17 @@ describe("subscribeSiteList (Finding 7)", () => {
     // Closing last subscriber unwatches once (1 -> 0).
     offB();
     offB(); // idempotent
+    await Bun.sleep(0);
     expect(unwatched).toEqual(["tok-1"]);
     emit({ token: "tok-1", paneId: "pane-1" });
     expect([callsA, callsB]).toEqual([1, 2]);
 
     // Re-subscribing after 0 starts watch again.
     const offC = subscribeSiteList("tok-1", "pane-1", () => {}, transport);
+    await Bun.sleep(0);
     expect(watched).toEqual(["tok-1", "tok-1"]);
     offC();
+    await Bun.sleep(0);
     expect(unwatched).toEqual(["tok-1", "tok-1"]);
   });
 });

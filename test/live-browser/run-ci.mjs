@@ -831,6 +831,46 @@ async function runViewerMatrix(engineName, driver, harness, slotId, site, tab, l
     await verifyLoggedInOnHome();
   });
 
+  // Case 10b: the page behind a link can answer long before its text comes, name a section, hold a
+  // frame that the helper cannot enter, or be a page that the proxy writes itself.
+  for (const [name, linkId, path] of [
+    ["slow page", "to-slow", "/slow.html"],
+    ["slow JSON", "to-slow-json", "/slow.json"],
+    ["link to a section", "to-section", "/scanner.html#part"],
+    ["redirect to another site", "to-elsewhere", "/elsewhere"],
+    ["page with a JSON frame", "to-json-iframe", "/with-json-iframe"],
+  ]) {
+    await runCase(name, async () => {
+      const click = (id) => driver.evaluateMain(
+        `window.__callTabFrame(${JSON.stringify(slotId)}, ${JSON.stringify(tab.origin)}, { cmd: "clickLink", linkId: ${JSON.stringify(id)} })`,
+      );
+      await click(linkId);
+      await waitForAddr(path, `click ${path}`, { backDisabled: false });
+      await new Promise((r) => setTimeout(r, 350));
+      await waitForAddr(path, `${path} stays`, { backDisabled: false });
+      const c = await navCount();
+      await driver.evaluateMain(`window.__clickReload(${JSON.stringify(slotId)})`);
+      await waitForProxyNav(c, path.replace(/#.*/, ""), `reload ${path}`).catch((err) => {
+        // The JSON frame reports after its page.
+        if (path !== "/with-json-iframe") throw err;
+      });
+      await waitForAddr(path, `${path} after reload`, { backDisabled: false });
+      if (path === "/with-json-iframe") {
+        await waitForFrameInfo(path, "JSON frame page after reload");
+        await new Promise((r) => setTimeout(r, 350));
+        await click("to-slow-json");
+        await waitForAddr("/slow.json", "from the JSON frame page to slow JSON", { backDisabled: false });
+        await driver.evaluateMain(`window.__clickBack(${JSON.stringify(slotId)})`);
+        await waitForFrameInfo(path, "back to the JSON frame page");
+        await waitForAddr(path, "back to the JSON frame page", { backDisabled: false });
+      }
+      await driver.evaluateMain(`window.__clickBack(${JSON.stringify(slotId)})`);
+      await waitForFrameInfo("/", `back from ${path} in 1 click`);
+      await waitForAddr("/", `back from ${path}`, { backDisabled: true });
+      await verifyLoggedInOnHome();
+    });
+  }
+
   // Case 11: Download link (must NOT record in history or change address)
   await runCase("download link does not change history", async () => {
     const cBefore = await navCount();

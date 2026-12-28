@@ -13,6 +13,17 @@ const defaultTransport: SiteWatchTransport = {
 };
 
 const refCounts = new Map<string, number>();
+/** The last start or stop per token. The native side runs calls side by side, so the next one waits. */
+const running = new Map<string, Promise<void>>();
+
+function inOrder(key: string, call: () => Promise<void>): void {
+  // Outside the MyGo runtime a call fails; there is nothing to watch then.
+  const run = async () => { try { await call(); } catch { /* see above */ } };
+  const before = running.get(key);
+  const now = before ? before.then(run) : run();
+  running.set(key, now);
+  void now.then(() => { if (running.get(key) === now) running.delete(key); });
+}
 
 /** Reference-counted subscription to live site list changes for one view token.
  *  Calls `Desk.siteWatchList(token)` on the first active subscriber (0 -> 1) and
@@ -39,13 +50,7 @@ export function subscribeSiteList(
   if (key) {
     const prev = refCounts.get(key) ?? 0;
     refCounts.set(key, prev + 1);
-    if (prev === 0) {
-      try {
-        void Promise.resolve(transport.watch(key)).catch(() => {});
-      } catch {
-        // Ignore outside MyGo runtime.
-      }
-    }
+    if (prev === 0) inOrder(key, () => transport.watch(key));
   }
 
   let disposed = false;
@@ -58,13 +63,7 @@ export function subscribeSiteList(
       const cur = refCounts.get(key) ?? 0;
       if (cur <= 1) {
         refCounts.delete(key);
-        if (cur === 1) {
-          try {
-            void Promise.resolve(transport.unwatch(key)).catch(() => {});
-          } catch {
-            // Ignore outside MyGo runtime.
-          }
-        }
+        if (cur === 1) inOrder(key, () => transport.unwatch(key));
       } else {
         refCounts.set(key, cur - 1);
       }

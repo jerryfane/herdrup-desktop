@@ -12,6 +12,10 @@ import (
 // inside a composited page without AcceleratedBackingStore dereferences a null
 // backing-store pointer (SIGSEGV at offset 0x48 in AcceleratedBackingStore::update)
 // and kills the entire UI process.
+//
+// MyGo turns DMA-BUF off at every start, so today this holds on every Linux
+// desktop where the user did not turn it on again. That is on purpose: a video
+// that must be saved first is better than an app that dies.
 func linuxInlineVideoUnsafe(goos string, getenv func(string) string) bool {
 	if goos != "linux" {
 		return false

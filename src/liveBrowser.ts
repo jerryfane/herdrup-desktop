@@ -252,7 +252,7 @@ export function openSiteTab(
   let narrowPanel = measureNarrowPanel();
   // Single source of truth for visited history: SiteHistory (src/siteHistory.ts).
   // - Document loads come ONLY from the proxy's committing document report
-  //   (`onTabNavigated(path, loadId)`). Helper `load` messages only mark the helper alive.
+  //   (`onTabNavigated(path, loadId)`). Helper `load` messages confirm them.
   // - SPA transitions (`push`, `replace`, `hash`, `pop`) come only from the top-frame
   //   helper and carry `loadId` so stale messages from previous documents are ignored.
   // - Every proxy-loaded entry becomes kind "doc"; Back uses `history.back()` only when
@@ -420,15 +420,7 @@ export function openSiteTab(
         backend.onTabNavigated?.(handle.tabId, (navPath, loadId) => {
           if (disposed || activeHandle?.tabId !== handle.tabId) return;
           if (pendingRenewCount > 0) return;
-          const wasPending = siteHistory.pending !== null;
-          const prevLoadId = siteHistory.activeLoadId;
-          if (siteHistory.onDocLoad(navPath, loadId)) {
-            syncAddressBar(siteHistory.currentPath());
-            notifyControls();
-            if (!wasPending && prevLoadId !== null && prevLoadId !== loadId) {
-              postToSiteFrame({ type: "herdrup-ping", probeLoadId: loadId });
-            }
-          }
+          if (siteHistory.onDocLoad(navPath, loadId)) historyChanged();
         }) ?? null;
       const startUrl =
         targetPath !== "/"
@@ -466,24 +458,22 @@ export function openSiteTab(
     clearPendingNavFallback();
     const clean = normalizeSitePath(targetPath);
     const seq = ++navSeq;
-    if (backend.navigateTab) {
-      pendingRenewCount++;
-      try {
-        const freshUrl = await backend.navigateTab(handle.tabId, clean);
-        if (disposed || activeHandle?.tabId !== handle.tabId || navSeq !== seq) return;
-        try {
-          const gen = Number(new URL(freshUrl).searchParams.get("gen") || 0);
-          if (gen > 0) siteHistory.setMinValidLoadId(gen);
-        } catch {
-          // Ignore non-URL mock strings.
-        }
-        mountIframe(freshUrl);
-        return;
-      } catch {
-        // Ignore renew errors if tab closed mid-navigation.
-      } finally {
-        pendingRenewCount--;
-      }
+    const current = () => !disposed && activeHandle?.tabId === handle.tabId && navSeq === seq;
+    pendingRenewCount++;
+    try {
+      const freshUrl = await backend.navigateTab(handle.tabId, clean);
+      if (!current()) return;
+      const gen = Number(new URL(freshUrl).searchParams.get("gen") || 0);
+      if (gen > 0) siteHistory.setMinValidLoadId(gen);
+      mountIframe(freshUrl);
+    } catch (err) {
+      if (!current()) return;
+      showStatus("Couldn't open page", err instanceof Error ? err.message : "The site did not answer.", {
+        label: "Try again",
+        run: reload,
+      });
+    } finally {
+      pendingRenewCount--;
     }
   };
 
@@ -526,7 +516,7 @@ export function openSiteTab(
     notifyControls();
     if (act.action === "helper_back") {
       sendNavWithFallback({ type: "herdrup-nav-back" }, () => {
-        const fb = siteHistory.fallbackToProxy();
+        const fb = siteHistory.reload();
         if (fb.action === "proxy") {
           void navigateViaProxy(fb.path);
         }
@@ -550,6 +540,11 @@ export function openSiteTab(
     void refreshSites();
   };
 
+  const historyChanged = () => {
+    syncAddressBar(siteHistory.currentPath());
+    notifyControls();
+  };
+
   const onFrameMessage = (ev: MessageEvent) => {
     if (disposed || !activeHandle || !iframe?.contentWindow) return;
     if (ev.origin !== activeHandle.origin) return;
@@ -561,25 +556,20 @@ export function openSiteTab(
     } | null;
     if (!d) return;
     const loadId = typeof d.loadId === "number" ? d.loadId : 0;
+    if (d.type === "herdrup-nested-path" && typeof d.path === "string") {
+      if (siteHistory.onNestedPath(d.path)) historyChanged();
+      return;
+    }
     if (d.type === "herdrup-nested-load" && ev.source !== iframe.contentWindow) {
-      if (siteHistory.onNestedLoad(loadId)) {
-        syncAddressBar(siteHistory.currentPath());
-        notifyControls();
-      }
+      if (siteHistory.onNestedLoad(loadId)) historyChanged();
+      return;
+    }
+    // The browser may have dropped the sender of a page that is gone by the time this arrives.
+    if (d.type === "herdrup-leaving" && (ev.source === null || ev.source === iframe.contentWindow)) {
+      if (siteHistory.onLeaving(loadId)) historyChanged();
       return;
     }
     if (ev.source !== iframe.contentWindow) return;
-    if (
-      d.type === "herdrup-still-alive" &&
-      typeof (d as { ignoredLoadId?: unknown }).ignoredLoadId === "number" &&
-      loadId > 0
-    ) {
-      if (siteHistory.onNestedLoad((d as { ignoredLoadId: number }).ignoredLoadId)) {
-        syncAddressBar(siteHistory.currentPath());
-        notifyControls();
-      }
-      return;
-    }
     if (d.type === "herdrup-nav-ack") {
       clearPendingNavFallback();
       siteHistory.onHelperAlive(loadId);
@@ -589,14 +579,10 @@ export function openSiteTab(
     if (!d.path.startsWith("/") || d.path.startsWith("//")) return;
     const kind = typeof d.kind === "string" ? d.kind : "load";
     if (kind === "push" || kind === "replace" || kind === "hash" || kind === "pop") {
-      if (siteHistory.onSpaEvent(kind, d.path, loadId)) {
-        syncAddressBar(siteHistory.currentPath());
-        notifyControls();
-      }
+      if (siteHistory.onSpaEvent(kind, d.path, loadId)) historyChanged();
       return;
     }
-    // Helper 'load' message adds nothing to history; it only marks the helper alive.
-    siteHistory.onHelperAlive(loadId);
+    if (siteHistory.onHelperAlive(loadId, d.path)) historyChanged();
   };
 
   const syncPhoneScrollbar = () => {

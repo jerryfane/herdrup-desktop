@@ -775,7 +775,7 @@ func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
 	if resp.Header.Get("Content-Encoding") != "" {
 		t.Fatalf("gzip HTML should strip Content-Encoding after decode, got %q", resp.Header.Get("Content-Encoding"))
 	}
-	if !strings.Contains(string(body), "GzipPage") || !strings.Contains(string(body), "herdrup-nav-reload") {
+	if !strings.Contains(string(body), "GzipPage") || !strings.Contains(string(body), "herdrup-nav-back") {
 		t.Fatalf("gzip HTML missing content or helper: %q", string(body))
 	}
 
@@ -786,7 +786,7 @@ func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
 	}
 	dBody, _ := io.ReadAll(dResp.Body)
 	dResp.Body.Close()
-	if !strings.Contains(string(dBody), "DeflatePage") || !strings.Contains(string(dBody), "herdrup-nav-reload") {
+	if !strings.Contains(string(dBody), "DeflatePage") || !strings.Contains(string(dBody), "herdrup-nav-back") {
 		t.Fatalf("deflate HTML missing content or helper: %q", string(dBody))
 	}
 
@@ -812,7 +812,7 @@ func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
 	}()
 	select {
 	case first := <-gotFirst:
-		if !strings.Contains(first, "herdrup-nav-reload") || !strings.Contains(first, "chunk1") {
+		if !strings.Contains(first, "herdrup-nav-back") || !strings.Contains(first, "chunk1") {
 			t.Fatalf("first streamed chunk missing helper or chunk1: %q", first)
 		}
 	case <-time.After(2 * time.Second):
@@ -833,7 +833,7 @@ func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
 	}
 	eBody, _ := io.ReadAll(eResp.Body)
 	eResp.Body.Close()
-	if eResp.StatusCode != http.StatusInternalServerError || !strings.Contains(string(eBody), "herdrup-nav-reload") {
+	if eResp.StatusCode != http.StatusInternalServerError || !strings.Contains(string(eBody), "herdrup-nav-back") {
 		t.Fatalf("500 HTML got %d without helper", eResp.StatusCode)
 	}
 

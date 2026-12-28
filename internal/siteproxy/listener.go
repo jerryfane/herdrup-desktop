@@ -522,6 +522,28 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	isDocLoad := isDocumentLoadRequest(r)
+	isDownload := r.URL.Query().Get("_herdrup_download") == "1"
+	reqPath := r.URL.RequestURI()
+	if isDownload {
+		u := *r.URL
+		q := u.Query()
+		q.Del("_herdrup_download")
+		u.RawQuery = q.Encode()
+		reqPath = u.RequestURI()
+	}
+	// reportDoc tells the host about a page that replaces the document, also one
+	// that this proxy writes itself, and returns its load number.
+	reportDoc := func() uint64 {
+		if !isDocLoad || isDownload || r.Method == http.MethodHead {
+			return 0
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		id := p.docLoadSeq.Add(1)
+		if p.onNavigate != nil {
+			p.onNavigate(p.id, reqPath, id)
+		}
+		return id
+	}
 	headers := forwardRequestHeaders(r.Header, p.origin, p.upstreamOrigin, r.Method, isDocLoad)
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
@@ -559,16 +581,6 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	isDownload := r.URL.Query().Get("_herdrup_download") == "1"
-	reqPath := r.URL.RequestURI()
-	if isDownload {
-		u := *r.URL
-		q := u.Query()
-		q.Del("_herdrup_download")
-		u.RawQuery = q.Encode()
-		reqPath = u.RequestURI()
-	}
-
 	stream, err := p.backend.HTTPStream(reqCtx, HTTPStreamParams{
 		PaneID:     p.paneID,
 		SiteID:     p.siteID,
@@ -579,6 +591,10 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Download:   isDownload,
 	})
 	if err != nil {
+		// A canceled request is a load the browser gave up: the old page stays.
+		if reqCtx.Err() == nil {
+			reportDoc()
+		}
 		writeBackendError(w, err)
 		return
 	}
@@ -587,6 +603,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	opened := stream.Opened()
 	// Never follow or proxy external redirects.
 	if opened.ExternalRedirect != nil && *opened.ExternalRedirect != "" {
+		reportDoc()
 		p.writeExternalRedirectNotice(w, *opened.ExternalRedirect)
 		return
 	}
@@ -653,18 +670,12 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	// text, image, 404, 500 pages) so the host's history stays accurate without
 	// relying on the helper script. Skip 204/3xx/downloads/attachments.
 	var loadID uint64
-	isCommittingDoc := isDocLoad &&
-		!isDownload &&
-		r.Method != http.MethodHead &&
-		!isAttachmentDisposition(contentDisposition) &&
+	isCommittingDoc := !isAttachmentDisposition(contentDisposition) &&
 		status != http.StatusNoContent &&
 		status != http.StatusNotModified &&
 		((status >= 200 && status < 300) || status >= 400)
 	if isCommittingDoc {
-		loadID = p.docLoadSeq.Add(1)
-		if p.onNavigate != nil {
-			p.onNavigate(p.id, reqPath, loadID)
-		}
+		loadID = reportDoc()
 	}
 
 	// Every document response (with or without helper, including redirects, JSON,
@@ -1581,8 +1592,8 @@ func writeBackendError(w http.ResponseWriter, err error) {
 // before page scripts:
 //  1. Exposes non-HttpOnly cookies from this tab's per-tab jar on document.cookie
 //     via synchronous same-origin XHR to /_herdrup_cookies with the per-tab token.
-//  2. Handles navigation commands (reload, back, goto) with nonce acks and reports
-//     nav state changes to appOrigin.
+//  2. Handles the back command with an ack, and reports nav state changes, the
+//     page leaving and frames inside it to appOrigin.
 //  3. Resolves DOM element metadata for Comment Mode on a one-time nonce query
 //     from appOrigin, and syncs phone-width scrollbar styling.
 func buildHelperScript(appOrigin, cookieToken, scriptNonce string, loadID uint64) []byte {
@@ -1634,6 +1645,19 @@ try{
   Object.defineProperty(document,"cookie",desc);
  }
 }catch(_){}
+document.addEventListener("load",function(ev){
+ const f=ev.target;
+ if(!f||(f.tagName!=="IFRAME"&&f.tagName!=="FRAME"&&f.tagName!=="OBJECT"&&f.tagName!=="EMBED"))return;
+ let u=null;
+ try{u=f.contentWindow.location;if(u.origin!==location.origin)return;}catch(_){
+  try{u=new URL(f.src||f.data,location.href);if(u.origin!==location.origin)return;}catch(_){return;}
+ }
+ try{
+  for(let w=window;w!==w.parent;w=w.parent){
+   w.parent.postMessage({type:"herdrup-nested-path",path:String(u.pathname+u.search).slice(0,2048)},APP_ORIGIN==="*"?"*":APP_ORIGIN);
+  }
+ }catch(_){}
+},true);
 var isNested=false;
 try{if(window.top&&window.parent!==window.top)isNested=true;}catch(_){isNested=true;}
 try{if(window.parent&&window.parent!==window&&window.parent.location&&window.parent.location.origin===window.location.origin)isNested=true;}catch(_){}
@@ -1641,6 +1665,9 @@ if(isNested){
  try{window.top.postMessage({type:"herdrup-nested-load",loadId:LOAD_ID},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
  return;
 }
+window.addEventListener("pagehide",function(){
+ try{window.parent.postMessage({type:"herdrup-leaving",loadId:LOAD_ID},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
+});
 function buildSelector(el){
  if(!el||el.nodeType!==1)return "";
  if(el.id)return "#"+el.id.slice(0,60);
@@ -1659,24 +1686,11 @@ function buildSelector(el){
 function ackNav(ev){
  try{window.parent.postMessage({type:"herdrup-nav-ack",loadId:LOAD_ID},ev.origin);}catch(_){}
 }
-var pingTimers=[];
-window.addEventListener("pagehide",function(){
- for(var i=0;i<pingTimers.length;i++)clearTimeout(pingTimers[i]);
- pingTimers.length=0;
-});
 window.addEventListener("message",function(ev){
  if(ev.source!==window.parent)return;
  if(APP_ORIGIN!=="*"&&ev.origin!==APP_ORIGIN)return;
  const d=ev.data;
  if(!d)return;
- if(d.type==="herdrup-ping"&&typeof d.probeLoadId==="number"&&d.probeLoadId!==LOAD_ID){
-  var pid=d.probeLoadId;
-  var orig=ev.origin;
-  pingTimers.push(setTimeout(function(){
-   try{window.parent.postMessage({type:"herdrup-still-alive",loadId:LOAD_ID,ignoredLoadId:pid},orig);}catch(_){}
-  },80));
-  return;
- }
  if(d.type==="herdrup-phone-width"){
   let st=document.getElementById("__herdrup_phone_sb");
   if(d.enabled){
@@ -1694,16 +1708,6 @@ window.addEventListener("message",function(ev){
  if(d.type==="herdrup-nav-back"){
   ackNav(ev);
   history.back();
-  return;
- }
- if(d.type==="herdrup-nav-reload"){
-  ackNav(ev);
-  location.reload();
-  return;
- }
- if(d.type==="herdrup-nav-goto"&&typeof d.path==="string"&&d.path.startsWith("/")&&!d.path.startsWith("//")){
-  ackNav(ev);
-  location.assign(d.path);
   return;
  }
  if(d.type!=="herdrup-pick-query"||typeof d.nonce!=="string")return;
