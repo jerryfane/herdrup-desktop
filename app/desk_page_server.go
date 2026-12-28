@@ -1,18 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -21,6 +18,8 @@ import (
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
+	"github.com/jerryfane/herdrup-desktop/internal/pageguard"
+	"github.com/jerryfane/herdrup-desktop/internal/siteproxy"
 )
 
 const (
@@ -140,23 +139,13 @@ func interactivePageContentRulesJSON() string {
 }
 
 // pageHardeningScript runs before any page script in served HTML documents:
-//  1. Removes WebRTC constructors and sendBeacon on the main window AND guards
-//     HTMLIFrameElement.prototype.contentWindow, contentDocument, and window.frames
-//     against about:blank child-frame bypasses (SPEC-step3-4 section 9.1).
-//     Note: on engines without an engine-level WebRTC switch (macOS WKWebView,
-//     Android WebView, web browsers), an untrusted page can still reach a child
-//     frame's fresh Realm via window[0] indexed access after innerHTML="<iframe>".
-//     Therefore pages are strictly limited to web-type files inside their own
-//     folder (never dotfiles, secret names, or symlinks).
+//  1. Embeds the single shared environment guard (internal/pageguard/guard.js,
+//     also synced to sandbox/guard.js for web) to strip WebRTC constructors and
+//     sendBeacon and guard child frames (SPEC-step3-4 section 9.1).
 //  2. Reports only bounded height, alive heartbeat, and error/crash signals via
 //     window.parent.postMessage (SPEC-step3-4 section 8.10).
-const pageHardeningScript = `<script>(function(){` +
-	`var rm=["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","RTCSessionDescription","RTCIceCandidate"];` +
-	`function strip(w){if(!w)return;for(var i=0;i<rm.length;i++){try{Object.defineProperty(w,rm[i],{value:undefined,writable:false,configurable:false});}catch(_){}}try{if(w.navigator){Object.defineProperty(w.navigator,"sendBeacon",{value:undefined,writable:false,configurable:false});}}catch(_){}}` +
-	`strip(window);` +
-	`try{var cw=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,"contentWindow");if(cw&&cw.get){Object.defineProperty(HTMLIFrameElement.prototype,"contentWindow",{get:function(){var w=cw.get.call(this);strip(w);return w;},configurable:false});}}catch(_){}` +
-	`try{var cd=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,"contentDocument");if(cd&&cd.get){Object.defineProperty(HTMLIFrameElement.prototype,"contentDocument",{get:function(){var d=cd.get.call(this);if(d&&d.defaultView)strip(d.defaultView);return d;},configurable:false});}}catch(_){}` +
-	`try{Object.defineProperty(window,"frames",{get:function(){return undefined;},configurable:false});}catch(_){}` +
+var pageHardeningScript = `<script>(function(){` +
+	pageguard.GuardJS +
 	`function send(m){try{if(window.parent&&window.parent!==window){window.parent.postMessage(m,"*");}}catch(_){}}` +
 	`var lastH=0;` +
 	`function reportH(){try{var d=document.documentElement;var b=document.body;var h=Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);if(h>0&&h!==lastH){lastH=h;send({__herdrupPage:1,type:"height",height:h});}}catch(_){}}` +
@@ -170,30 +159,7 @@ const pageHardeningScript = `<script>(function(){` +
 // Never searches arbitrarily for <head>, which can be bypassed by <!-- <head> -->
 // or a <script> placed before <head>.
 func injectPageHardeningScript(raw []byte) []byte {
-	start := 0
-	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
-		start = 3
-	}
-	pos := start
-	for pos < len(raw) && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n' || raw[pos] == '\f') {
-		pos++
-	}
-	rest := raw[pos:]
-	if len(rest) >= len("<!doctype") && bytes.EqualFold(rest[:len("<!doctype")], []byte("<!doctype")) {
-		if end := bytes.IndexByte(rest, '>'); end >= 0 {
-			ins := pos + end + 1
-			out := make([]byte, 0, len(raw)+len(pageHardeningScript))
-			out = append(out, raw[:ins]...)
-			out = append(out, pageHardeningScript...)
-			out = append(out, raw[ins:]...)
-			return out
-		}
-	}
-	out := make([]byte, 0, len(raw)+len(pageHardeningScript))
-	out = append(out, raw[:start]...)
-	out = append(out, pageHardeningScript...)
-	out = append(out, raw[start:]...)
-	return out
+	return siteproxy.InsertAfterDoctype(raw, []byte(pageHardeningScript))
 }
 
 type pageAssetSpec struct {
@@ -280,48 +246,6 @@ func sanitizePageRelPath(raw string) (string, error) {
 		return "", errors.New("sensitive file denied")
 	}
 	return clean, nil
-}
-
-// localDirPageReader serves files from a pinned local directory (used by tests
-// and local previews). It resolves symlinks and refuses any escape outside root.
-type localDirPageReader struct {
-	root string
-}
-
-func (r *localDirPageReader) ReadPageFile(_ context.Context, relPath string, maxBytes int64) (pageFileResult, error) {
-	realRoot, err := filepath.EvalSymlinks(r.root)
-	if err != nil {
-		return pageFileResult{}, err
-	}
-	candidate := filepath.Join(realRoot, filepath.FromSlash(relPath))
-	realFile, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		return pageFileResult{}, err
-	}
-	cleanRoot := filepath.Clean(realRoot)
-	cleanFile := filepath.Clean(realFile)
-	if !strings.HasPrefix(cleanFile, cleanRoot+string(filepath.Separator)) {
-		return pageFileResult{}, errors.New("symlink escapes page root")
-	}
-	info, err := os.Stat(cleanFile)
-	if err != nil || !info.Mode().IsRegular() {
-		return pageFileResult{}, errors.New("not a regular file")
-	}
-	if info.Size() > maxBytes {
-		return pageFileResult{}, fmt.Errorf("file exceeds %d byte limit", maxBytes)
-	}
-	data, err := os.ReadFile(cleanFile)
-	if err != nil {
-		return pageFileResult{}, err
-	}
-	if int64(len(data)) > maxBytes {
-		return pageFileResult{}, fmt.Errorf("file exceeds %d byte limit", maxBytes)
-	}
-	return pageFileResult{
-		Data:     data,
-		RealPath: filepath.ToSlash(cleanFile),
-		RealRoot: filepath.ToSlash(cleanRoot),
-	}, nil
 }
 
 // sshPageReader reads assets pinned under rootDir over the owner's SSH bridge.

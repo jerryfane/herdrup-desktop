@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,47 @@ import (
 
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 )
+
+// localDirPageReader serves files from a pinned local directory in tests.
+type localDirPageReader struct {
+	root string
+}
+
+func (r *localDirPageReader) ReadPageFile(_ context.Context, relPath string, maxBytes int64) (pageFileResult, error) {
+	realRoot, err := filepath.EvalSymlinks(r.root)
+	if err != nil {
+		return pageFileResult{}, err
+	}
+	candidate := filepath.Join(realRoot, filepath.FromSlash(relPath))
+	realFile, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return pageFileResult{}, err
+	}
+	cleanRoot := filepath.Clean(realRoot)
+	cleanFile := filepath.Clean(realFile)
+	if !strings.HasPrefix(cleanFile, cleanRoot+string(filepath.Separator)) {
+		return pageFileResult{}, errors.New("symlink escapes page root")
+	}
+	info, err := os.Stat(cleanFile)
+	if err != nil || !info.Mode().IsRegular() {
+		return pageFileResult{}, errors.New("not a regular file")
+	}
+	if info.Size() > maxBytes {
+		return pageFileResult{}, fmt.Errorf("file exceeds %d byte limit", maxBytes)
+	}
+	data, err := os.ReadFile(cleanFile)
+	if err != nil {
+		return pageFileResult{}, err
+	}
+	if int64(len(data)) > maxBytes {
+		return pageFileResult{}, fmt.Errorf("file exceeds %d byte limit", maxBytes)
+	}
+	return pageFileResult{
+		Data:     data,
+		RealPath: filepath.ToSlash(cleanFile),
+		RealRoot: filepath.ToSlash(cleanRoot),
+	}, nil
+}
 
 func TestInteractivePageServeAndHeaders(t *testing.T) {
 	root := t.TempDir()

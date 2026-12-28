@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,6 +108,10 @@ func (s *sameOriginTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if clone.Header.Get("Sec-Fetch-Site") == "" {
 		clone.Header.Set("Sec-Fetch-Site", "same-origin")
 	}
+	if clone.Header.Get("Sec-Fetch-Dest") == "" && clone.Header.Get("X-Test-Omit-Dest") == "" {
+		clone.Header.Set("Sec-Fetch-Dest", "iframe")
+	}
+	clone.Header.Del("X-Test-Omit-Dest")
 	return s.base.RoundTrip(clone)
 }
 
@@ -849,5 +854,221 @@ func TestP1CompressedStreamingErrorAndStrictCSPHTMLInjection(t *testing.T) {
 	if got := cResp.Header.Values("Cache-Control"); len(got) != 1 || got[0] != "no-store" ||
 		cResp.Header.Get("ETag") != "" || cResp.Header.Get("Last-Modified") != "" {
 		t.Fatalf("a page with the helper must not be cached: %v", cResp.Header)
+	}
+}
+
+func TestFragmentPassThroughAndCachingPreserved(t *testing.T) {
+	rawFragment := "<tr><td>Ada</td><td>ada@example.test</td></tr>"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/rows", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=120")
+		w.Header().Set("ETag", `"rows-v1"`)
+		w.Header().Set("Last-Modified", "Mon, 21 Dec 2026 10:00:00 GMT")
+		_, _ = io.WriteString(w, rawFragment)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	herdr := siteproxytest.NewFakeHerdr()
+	site := herdr.RegisterSite("w1:p1", uint16(port), "flask", "process_tree")
+	mgr := siteproxy.NewManager()
+	defer mgr.CloseAll()
+
+	h, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
+		PaneID:       "w1:p1",
+		SiteID:       site.ID,
+		AppOrigin:    "mygo://localhost",
+		InjectPicker: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	client := bootstrapClient(t, h)
+
+	cases := []struct {
+		name      string
+		headers   map[string]string
+		omitDest  bool
+		wantHelpr bool
+	}{
+		{"fetch-empty-dest", map[string]string{"Sec-Fetch-Dest": "empty", "Accept": "*/*"}, false, false},
+		{"htmx-with-dest-empty", map[string]string{"Sec-Fetch-Dest": "empty", "HX-Request": "true", "Accept": "*/*"}, false, false},
+		{"webkit-missing-dest-htmx", map[string]string{"HX-Request": "true", "Accept": "text/html"}, true, false},
+		{"webkit-missing-dest-xhr", map[string]string{"X-Requested-With": "XMLHttpRequest", "Accept": "text/html"}, true, false},
+		{"webkit-missing-dest-json-accept", map[string]string{"Accept": "application/json"}, true, false},
+		{"webkit-missing-dest-doc-html", map[string]string{"Accept": "text/html,application/xhtml+xml"}, true, true},
+		{"iframe-doc", map[string]string{"Sec-Fetch-Dest": "iframe"}, false, true},
+		{"frame-doc", map[string]string{"Sec-Fetch-Dest": "frame"}, false, true},
+		{"document-doc", map[string]string{"Sec-Fetch-Dest": "document"}, false, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, h.Origin+"/rows", nil)
+			if tc.omitDest {
+				req.Header.Set("X-Test-Omit-Dest", "1")
+			}
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			hasHelper := strings.Contains(string(body), "__herdrupHelperInstalled")
+			if hasHelper != tc.wantHelpr {
+				t.Fatalf("hasHelper=%v, want %v (body=%q)", hasHelper, tc.wantHelpr, string(body))
+			}
+			if !tc.wantHelpr {
+				if string(body) != rawFragment {
+					t.Fatalf("fragment modified: got %q, want %q", string(body), rawFragment)
+				}
+				if resp.Header.Get("Cache-Control") != "public, max-age=120" ||
+					resp.Header.Get("ETag") != `"rows-v1"` ||
+					resp.Header.Get("Last-Modified") != "Mon, 21 Dec 2026 10:00:00 GMT" {
+					t.Fatalf("fragment caching headers altered: %v", resp.Header)
+				}
+			}
+		})
+	}
+}
+
+func TestRenewStartURLPreservesCookiesAndInvalidatesOldToken(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "secret-42", Path: "/", HttpOnly: true})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+	mux.HandleFunc("/whoami.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"cookie":"`+r.Header.Get("Cookie")+`"}`)
+	})
+	mux.HandleFunc("/noop", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	herdr := siteproxytest.NewFakeHerdr()
+	opened, err := herdr.OpenPort(context.Background(), "w1:p1", uint16(port))
+	if err != nil {
+		t.Fatalf("OpenPort: %v", err)
+	}
+	mgr := siteproxy.NewManager()
+	defer mgr.CloseAll()
+
+	var navs []string
+	var navMu sync.Mutex
+	h, err := mgr.OpenTab(herdr, siteproxy.TabOptions{
+		PaneID:       "w1:p1",
+		SiteID:       opened.Site.ID,
+		AppOrigin:    "mygo://localhost",
+		InjectPicker: true,
+		OnNavigate: func(_ string, p string) {
+			navMu.Lock()
+			navs = append(navs, p)
+			navMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+
+	// Renew BEFORE using initial token: old token must be dead immediately.
+	freshURL1, err := mgr.RenewStartURL(h.TabID, "/whoami.json")
+	if err != nil {
+		t.Fatalf("RenewStartURL: %v", err)
+	}
+
+	rawClient := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	oldReq, _ := http.NewRequest(http.MethodGet, h.StartURL, nil)
+	oldReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	oldReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	oldReq.Header.Set("Sec-Fetch-Dest", "iframe")
+	oldResp, err := rawClient.Do(oldReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldResp.Body.Close()
+	if oldResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("old start token after renew -> %d, want 403", oldResp.StatusCode)
+	}
+
+	// Fresh token works once, then replay is refused.
+	newReq, _ := http.NewRequest(http.MethodGet, freshURL1, nil)
+	newReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	newReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	newReq.Header.Set("Sec-Fetch-Dest", "iframe")
+	newResp, err := rawClient.Do(newReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBody, _ := io.ReadAll(newResp.Body)
+	newResp.Body.Close()
+	if newResp.StatusCode != http.StatusOK || !strings.Contains(string(newBody), `location.replace("/whoami.json")`) {
+		t.Fatalf("renewed start URL -> %d body=%q", newResp.StatusCode, string(newBody))
+	}
+
+	replayReq, _ := http.NewRequest(http.MethodGet, freshURL1, nil)
+	replayReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	replayReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	replayReq.Header.Set("Sec-Fetch-Dest", "iframe")
+	replayResp, err := rawClient.Do(replayReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayResp.Body.Close()
+	if replayResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("replayed renewed start token -> %d, want 403", replayResp.StatusCode)
+	}
+
+	// Log in, renew start URL again, and verify cookie + owner_port survive.
+	client := &http.Client{Transport: &sameOriginTransport{base: &http.Transport{DisableCompression: true}}}
+	loginResp, err := client.Get(h.Origin + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResp.Body.Close()
+
+	if _, err := mgr.RenewStartURL(h.TabID, "/whoami.json"); err != nil {
+		t.Fatalf("second RenewStartURL: %v", err)
+	}
+
+	whoResp, err := client.Get(h.Origin + "/whoami.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whoBody, _ := io.ReadAll(whoResp.Body)
+	whoResp.Body.Close()
+	if whoResp.StatusCode != http.StatusOK || !strings.Contains(string(whoBody), "sessionid=secret-42") {
+		t.Fatalf("cookie or owner_port lost after renew: status=%d body=%q", whoResp.StatusCode, string(whoBody))
+	}
+
+	// 204 No Content must not be reported as a navigation.
+	noopResp, err := client.Get(h.Origin + "/noop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noopResp.Body.Close()
+
+	navMu.Lock()
+	gotNavs := append([]string(nil), navs...)
+	navMu.Unlock()
+	if !strings.Contains(strings.Join(gotNavs, ","), "/whoami.json") {
+		t.Fatalf("expected /whoami.json in OnNavigate log, got %v", gotNavs)
+	}
+	for _, p := range gotNavs {
+		if p == "/noop" {
+			t.Fatalf("204 /noop must not be reported to OnNavigate: %v", gotNavs)
+		}
 	}
 }

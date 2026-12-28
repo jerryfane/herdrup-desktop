@@ -14,8 +14,22 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/siteproxy/siteproxytest"
 )
 
+func attachOwnerSiteView(d *Desk, token, paneID string) {
+	l := &link{id: "machine-1"}
+	d.mu.Lock()
+	d.link = l
+	d.interaction = &interaction{
+		AgentView:  AgentView{Token: token, PaneID: paneID},
+		at:         boardSession{l, l.client, l.sessionGen},
+		ctx:        context.Background(),
+		guestShare: guestShareRoute{own: true},
+	}
+	d.mu.Unlock()
+}
+
 func TestDeskSiteProxyLifecycleAndValidation(t *testing.T) {
 	d := &Desk{}
+	attachOwnerSiteView(d, "w1:p1", "w1:p1")
 	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
 	d.setSiteBackend(herdr, nil)
@@ -59,6 +73,7 @@ func TestDeskSiteProxyLifecycleAndValidation(t *testing.T) {
 
 func TestDeskSiteOpenTabRejectsBadAppOrigin(t *testing.T) {
 	d := &Desk{}
+	attachOwnerSiteView(d, "w1:p1", "w1:p1")
 	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
 	d.setSiteBackend(herdr, nil)
@@ -73,6 +88,7 @@ func TestDeskSiteOpenTabRejectsBadAppOrigin(t *testing.T) {
 
 func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	d := newDesk(t.TempDir())
+	attachOwnerSiteView(d, "w1:p1", "w1:p1")
 	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
 	d.setSiteBackend(herdr, nil)
@@ -97,6 +113,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	}
 
 	// 2. Switching machine (replaceLinkLocked + retireDetached) tears down tabs and pages.
+	attachOwnerSiteView(d, "w1:p1", "w1:p1")
 	h2, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app")
 	if err != nil {
 		t.Fatalf("SiteOpenTab 2: %v", err)
@@ -117,13 +134,14 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	}
 
 	// 3. Leaving a guest session tears down tabs and pages.
-	d.mu.Lock()
-	d.link = &link{id: "guest:g1", guest: &guest.Transport{}, grantID: "g1"}
-	d.mu.Unlock()
+	attachOwnerSiteView(d, "w1:p1", "w1:p1")
 	h3, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app")
 	if err != nil {
 		t.Fatalf("SiteOpenTab 3: %v", err)
 	}
+	d.mu.Lock()
+	d.link = &link{id: "guest:g1", guest: &guest.Transport{}, grantID: "g1"}
+	d.mu.Unlock()
 	p3, err := d.registerPage("/work/shop", "index.html", &blockingPageReader{data: []byte("ok")})
 	if err != nil {
 		t.Fatalf("registerPage 3: %v", err)
@@ -137,11 +155,9 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	}
 
 	// 4. Closing an agent view (removing/closing pane) tears down tabs and pages for that view/pane.
+	attachOwnerSiteView(d, "w1:p1", "w1:p1")
 	d.mu.Lock()
-	d.interaction = &interaction{
-		AgentView: AgentView{Token: "w1:p1", PaneID: "w1:p1"},
-		cancel:    func() {},
-	}
+	d.interaction.cancel = func() {}
 	d.mu.Unlock()
 	h4, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app")
 	if err != nil {
@@ -278,8 +294,9 @@ func TestP2DeskSiteProxyBlocksGuestsAndFederatedAgents(t *testing.T) {
 	ctx := context.Background()
 	engClient := engine.NewApp(&fakeSiteProxyEngineTransport{})
 
-	// 1. Guest session (even when host advertises site_proxy=true) must be denied.
+	// 1. Guest session (even when host advertises site_proxy=true OR test backend is set) must be denied.
 	dGuest := newDesk(t.TempDir())
+	dGuest.setSiteBackend(siteproxytest.NewFakeHerdr(), nil)
 	lGuest := &link{id: "guest:g1", guest: &guest.Transport{}, grantID: "g1"}
 	dGuest.mu.Lock()
 	dGuest.link = lGuest

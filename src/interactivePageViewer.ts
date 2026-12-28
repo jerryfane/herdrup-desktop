@@ -47,8 +47,6 @@ export interface InteractivePageViewerOptions {
   inline?: boolean;
   /** Heartbeat silence threshold in ms before surfacing the unresponsive banner (0 disables). */
   runawayTimeoutMs?: number;
-  /** Whether comment mode is currently enabled (gates picked-element messages). */
-  commentMode?: () => boolean;
   /** Callback for validated page-to-app messages. */
   onPageMessage?: (msg: PageHostMessage) => void;
 }

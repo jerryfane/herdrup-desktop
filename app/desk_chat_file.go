@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
+	"github.com/jerryfane/herdrup-desktop/internal/filepolicy"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -1020,49 +1021,8 @@ func isBlockedSystemPath(cleanPath string) bool {
 	return false
 }
 
-var secretExactNames = map[string]bool{
-	"authorized_keys":                      true,
-	"known_hosts":                          true,
-	"netrc":                                true,
-	"_netrc":                               true,
-	"pgpass":                               true,
-	"htpasswd":                             true,
-	"shadow":                               true,
-	"gshadow":                              true,
-	"passwd":                               true,
-	"master.passwd":                        true,
-	"sudoers":                              true,
-	"credentials.json":                     true,
-	"credentials.yaml":                     true,
-	"credentials.yml":                      true,
-	"credentials.toml":                     true,
-	"credentials.ini":                      true,
-	"credentials.txt":                      true,
-	"secrets.json":                         true,
-	"secrets.yaml":                         true,
-	"secrets.yml":                          true,
-	"secrets.toml":                         true,
-	"secrets.ini":                          true,
-	"secrets.txt":                          true,
-	"service-account.json":                 true,
-	"service_account.json":                 true,
-	"application_default_credentials.json": true,
-	"cookies.txt":                          true,
-	"cookies.json":                         true,
-	"auth.json":                            true,
-}
-
 func isSecretFilename(base string) bool {
-	lower := strings.ToLower(base)
-	if secretExactNames[lower] {
-		return true
-	}
-	for _, prefix := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"} {
-		if lower == prefix || strings.HasPrefix(lower, prefix+".") {
-			return true
-		}
-	}
-	return false
+	return filepolicy.IsSecretFilename(base)
 }
 
 var allowedExtensionlessNames = map[string]bool{

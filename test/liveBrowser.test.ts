@@ -328,7 +328,7 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     return new Promise((r) => setTimeout(r, 0));
   }
 
-  test("tracks in-site path changes and sends postMessage for Reload, Back, and relative goto", async () => {
+  test("tracks document and SPA history, renews start URL on Reload/Back/goto without closing tab", async () => {
     const knownSite: SiteInfo = {
       id: "site_5173",
       pane_id: "w1:p1",
@@ -339,6 +339,11 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
       source: "process_tree",
     };
 
+    const renewed: { tabId: string; path: string }[] = [];
+    let closeCalls = 0;
+    let openCalls = 0;
+    let emitProxyNav: ((path: string) => void) | null = null;
+
     const backend: SiteBrowserBackend = {
       platform: () => "desktop",
       async listSites() {
@@ -348,6 +353,7 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
         throw new Error("unused");
       },
       async openTab(_paneId, siteId) {
+        openCalls++;
         return {
           tabId: "t1",
           paneId: "w1:p1",
@@ -358,7 +364,19 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
           startUrl: "http://127.0.0.1:45123/_herdrup_start?t=abc&next=/",
         };
       },
-      async closeTab() {},
+      async navigateTab(tabId, path) {
+        renewed.push({ tabId, path });
+        return `http://127.0.0.1:45123/_herdrup_start?t=tok_${renewed.length}&next=${encodeURIComponent(path)}`;
+      },
+      async closeTab() {
+        closeCalls++;
+      },
+      onTabNavigated(_tabId, cb) {
+        emitProxyNav = cb;
+        return () => {
+          emitProxyNav = null;
+        };
+      },
       async openPublicSite() {},
       openExternalBrowser() {},
     };
@@ -370,9 +388,12 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     const iframe = root.all().find((n) => n.tagName === "iframe") as unknown as FakeElement & {
       src: string;
       contentWindow: unknown;
+      dispatchEvent(ev: Event): void;
     };
     expect(iframe).toBeDefined();
-    const initialSrc = iframe.src;
+
+    // Back is disabled on the first page.
+    expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(true);
 
     const posted: { data: unknown; origin: string }[] = [];
     const fakeFrameWin = {
@@ -394,39 +415,61 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     };
     fireMessage("https://evil.example", fakeFrameWin, {
       type: "herdrup-nav-state",
+      kind: "load",
       path: "/spoofed",
       canGoBack: true,
     });
     const addrInput = root.querySelector(".lb-addr-input") as unknown as { value: string };
     expect(addrInput.value).toBe("localhost:5173");
 
-    // 2. Real in-site navigation reported by the injected helper updates address bar & Back state.
+    // 2. Helper-less JSON page reached via link click (proxy reports nav, iframe fires load).
+    emitProxyNav?.("/api/items.json");
+    iframe.dispatchEvent(new Event("load"));
+    expect(addrInput.value).toBe("localhost:5173/api/items.json");
+    expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(false);
+
+    // 3. Reload on helper-less JSON page renews start URL on the SAME tab (zero closeTab, zero second openTab).
+    viewer.controls().find((c) => c.id === "reload")!.run();
+    await flushMicrotasks();
+    expect(closeCalls).toBe(0);
+    expect(openCalls).toBe(1);
+    expect(renewed).toEqual([{ tabId: "t1", path: "/api/items.json" }]);
+    expect(iframe.src).toContain("next=%2Fapi%2Fitems.json");
+
+    // 4. Back from helper-less JSON page renews start URL for "/" and disables Back at index 0.
+    viewer.controls().find((c) => c.id === "back")!.run();
+    await flushMicrotasks();
+    expect(closeCalls).toBe(0);
+    expect(openCalls).toBe(1);
+    expect(renewed[1]).toEqual({ tabId: "t1", path: "/" });
+    expect(addrInput.value).toBe("localhost:5173");
+    expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(true);
+
+    // 5. SPA pushState uses helper history.back() on Back.
     fireMessage("http://127.0.0.1:45123", fakeFrameWin, {
       type: "herdrup-nav-state",
-      path: "/products/42",
+      kind: "load",
+      path: "/",
+      canGoBack: false,
+    });
+    fireMessage("http://127.0.0.1:45123", fakeFrameWin, {
+      type: "herdrup-nav-state",
+      kind: "push",
+      path: "/spa/step2",
       canGoBack: true,
     });
-    expect(addrInput.value).toBe("localhost:5173/products/42");
-
-    // 3. Reload posts herdrup-nav-reload to the iframe instead of resetting iframe.src to "/".
-    const reloadCtrl = viewer.controls().find((c) => c.id === "reload")!;
-    reloadCtrl.run();
-    expect(iframe.src).toBe(initialSrc);
-    expect(posted).toContainEqual({
-      data: { type: "herdrup-nav-reload" },
-      origin: "http://127.0.0.1:45123",
-    });
-
-    // 4. Back posts herdrup-nav-back to the iframe instead of calling cross-origin history.back().
-    const backCtrl = viewer.controls().find((c) => c.id === "back")!;
-    expect(backCtrl.disabled).toBe(false);
-    backCtrl.run();
+    expect(addrInput.value).toBe("localhost:5173/spa/step2");
+    expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(false);
+    viewer.controls().find((c) => c.id === "back")!.run();
     expect(posted).toContainEqual({
       data: { type: "herdrup-nav-back" },
       origin: "http://127.0.0.1:45123",
     });
+    expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(true);
+    expect(closeCalls).toBe(0);
 
     viewer.dispose();
+    expect(closeCalls).toBe(1);
   });
 
   test("refreshes and opens newly started site when onSiteListChanged fires (P3)", async () => {
@@ -487,5 +530,116 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
 
     viewer.dispose();
     expect(onChanged).toBeNull();
+  });
+
+  test("when open site stops while another runs, keeps address, shows not running with Try again, never jumps", async () => {
+    const django: SiteInfo = {
+      id: "site_django",
+      pane_id: "w1:p1",
+      port: 5080,
+      scheme: "http",
+      host_label: "localhost:5080",
+      started_unix_ms: Date.now(),
+      source: "process_tree",
+    };
+    const flask: SiteInfo = {
+      id: "site_flask",
+      pane_id: "w1:p1",
+      port: 5081,
+      scheme: "http",
+      host_label: "localhost:5081",
+      started_unix_ms: Date.now(),
+      source: "process_tree",
+    };
+    let sites: SiteInfo[] = [django, flask];
+    let onChanged: (() => void) | null = null;
+    const opened: string[] = [];
+    const renewed: { tabId: string; path: string }[] = [];
+    let closed = 0;
+
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites, revision: 1 };
+      },
+      async openPort() {
+        throw new Error("unused");
+      },
+      async openTab(_paneId, siteId) {
+        opened.push(siteId);
+        return {
+          tabId: `tab_${opened.length}`,
+          paneId: "w1:p1",
+          siteId,
+          host: "127.0.0.1:45125",
+          port: 45125,
+          origin: "http://127.0.0.1:45125",
+          startUrl: "http://127.0.0.1:45125/_herdrup_start?t=t1&next=/",
+        };
+      },
+      async navigateTab(tabId, path) {
+        renewed.push({ tabId, path });
+        return `http://127.0.0.1:45125/_herdrup_start?t=r${renewed.length}&next=${encodeURIComponent(path)}`;
+      },
+      async closeTab() {
+        closed++;
+      },
+      async openPublicSite() {},
+      openExternalBrowser() {},
+      onSiteListChanged(_paneId, cb) {
+        onChanged = cb;
+        return () => {
+          onChanged = null;
+        };
+      },
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", "site_flask", { backend });
+    await flushMicrotasks();
+    expect(opened).toEqual(["site_flask"]);
+
+    const root = viewer.element as unknown as FakeElement;
+    const addrInput = root.querySelector(".lb-addr-input") as unknown as { value: string };
+    const addrForm = root.querySelector(".lb-addr-form") as unknown as FakeElement;
+    const iframe = root.all().find((n) => n.tagName === "iframe") as unknown as FakeElement & { hidden: boolean };
+
+    // Type /about on Flask (also tests Back after typed path!).
+    addrInput.value = "/about";
+    addrForm.dispatchEvent(new Event("submit"));
+    await flushMicrotasks();
+    expect(addrInput.value).toBe("localhost:5081/about");
+    expect(renewed).toEqual([{ tabId: "tab_1", path: "/about" }]);
+
+    // Flask stops while Django is still running.
+    sites = [django];
+    onChanged?.();
+    await flushMicrotasks();
+
+    // Must NOT jump to Django, must keep Flask's address, must hide old iframe, must show "not running" + Try again.
+    expect(opened).toEqual(["site_flask"]);
+    expect(closed).toBe(0);
+    expect(addrInput.value).toBe("localhost:5081/about");
+    expect(iframe.hidden).toBe(true);
+    const statusTitle = root.querySelector(".lb-status-title")?.textContent;
+    expect(statusTitle).toContain("localhost:5081 is not running");
+    const tryAgainBtn = root.all().find((n) => n.tagName === "button" && n.textContent === "Try again")!;
+    expect(tryAgainBtn).toBeDefined();
+
+    // Flask starts again with the same site id: Try again reuses TabProxy (cookies kept) and restores /about.
+    sites = [django, flask];
+    tryAgainBtn.click();
+    await flushMicrotasks();
+    expect(opened).toEqual(["site_flask"]);
+    expect(closed).toBe(0);
+    expect(iframe.hidden).toBe(false);
+    expect(renewed[renewed.length - 1]).toEqual({ tabId: "tab_1", path: "/about" });
+
+    // Back after typed path /about returns to /!
+    viewer.controls().find((c) => c.id === "back")!.run();
+    await flushMicrotasks();
+    expect(addrInput.value).toBe("localhost:5081");
+    expect(renewed[renewed.length - 1]).toEqual({ tabId: "tab_1", path: "/" });
+
+    viewer.dispose();
   });
 });

@@ -58,6 +58,10 @@ type TabOptions struct {
 	// InjectPicker enables the tiny passive helper in HTML responses for
 	// Comment Mode, navigation reporting, and per-tab document.cookie access.
 	InjectPicker bool
+	// OnNavigate, when set, is called when a committing document navigation
+	// (including helper-less JSON, plain text, image, 404, 500 responses) is
+	// served by this TabProxy.
+	OnNavigate func(tabID, path string)
 }
 
 // TabHandle is the metadata returned to the UI when a local site tab is opened.
@@ -108,11 +112,13 @@ type TabProxy struct {
 	host           string // "127.0.0.1:<port>"
 	origin         string // "http://<host>"
 	port           int
+	startMu        sync.Mutex
 	startToken     string
 	startExpiresAt time.Time
-	startUsed      atomic.Bool
+	startUsed      bool
 	cookieToken    string
 	injectPick     bool
+	onNavigate     func(tabID, path string)
 	jar            *tabCookieJar
 
 	backend Backend
@@ -200,6 +206,7 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		startExpiresAt: time.Now().Add(defaultStartLinkTTL),
 		cookieToken:    cookieTok,
 		injectPick:     opts.InjectPicker,
+		onNavigate:     opts.OnNavigate,
 		jar:            newTabCookieJar(),
 		backend:        backend,
 		ln:             ln,
@@ -249,15 +256,33 @@ func resolveUpstreamOrigin(backend Backend, paneID, siteID, hostHint string) str
 
 // Handle returns the public handle for the UI.
 func (p *TabProxy) Handle() TabHandle {
+	p.startMu.Lock()
+	tok := p.startToken
+	p.startMu.Unlock()
 	return TabHandle{
 		TabID:    p.id,
 		PaneID:   p.paneID,
 		SiteID:   p.siteID,
-		StartURL: p.origin + bootstrapPath + "?t=" + p.startToken + "&next=/",
+		StartURL: p.origin + bootstrapPath + "?t=" + tok + "&next=/",
 		Origin:   p.origin,
 		Host:     p.host,
 		Port:     p.port,
 	}
+}
+
+// RenewStartURL invalidates any previous start token immediately and returns a
+// fresh single-use, short-lived start address for nextPath on this same TabProxy.
+// Reload, Back, and typed paths use this instead of closing/reopening the tab,
+// preserving the per-tab cookie jar, site permission, and owner_port grant.
+func (p *TabProxy) RenewStartURL(nextPath string) string {
+	clean := sanitizeNextPath(nextPath)
+	tok := randomHex(16)
+	p.startMu.Lock()
+	p.startToken = tok
+	p.startExpiresAt = time.Now().Add(defaultStartLinkTTL)
+	p.startUsed = false
+	p.startMu.Unlock()
+	return p.origin + bootstrapPath + "?t=" + tok + "&next=" + url.QueryEscape(clean)
 }
 
 // Close shuts down the loopback listener, drops all active HTTP/WS tunnels,
@@ -414,15 +439,24 @@ func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tok := r.URL.Query().Get("t")
-	if subtle.ConstantTimeCompare([]byte(tok), []byte(p.startToken)) != 1 {
+	p.startMu.Lock()
+	tokenMatch := subtle.ConstantTimeCompare([]byte(tok), []byte(p.startToken)) == 1
+	expired := time.Now().After(p.startExpiresAt)
+	alreadyUsed := p.startUsed
+	if tokenMatch && !expired && !alreadyUsed {
+		p.startUsed = true
+	}
+	p.startMu.Unlock()
+
+	if !tokenMatch {
 		http.Error(w, "invalid start token", http.StatusForbidden)
 		return
 	}
-	if time.Now().After(p.startExpiresAt) {
+	if expired {
 		http.Error(w, "start link expired", http.StatusForbidden)
 		return
 	}
-	if !p.startUsed.CompareAndSwap(false, true) {
+	if alreadyUsed {
 		http.Error(w, "start link already used", http.StatusForbidden)
 		return
 	}
@@ -484,7 +518,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	headers := forwardRequestHeaders(r.Header, p.origin, p.upstreamOrigin, r.Method)
+	isDocLoad := isDocumentLoadRequest(r)
+	headers := forwardRequestHeaders(r.Header, p.origin, p.upstreamOrigin, r.Method, isDocLoad)
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
 	}
@@ -555,6 +590,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	contentType := ""
 	contentEncoding := ""
+	contentDisposition := ""
 	hasReferrerPolicy := false
 	var upstreamCSPs []string
 	var setCookies []string
@@ -580,6 +616,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			contentType = h.Value
 		case "content-encoding":
 			contentEncoding = h.Value
+		case "content-disposition":
+			contentDisposition = h.Value
 		}
 		w.Header().Add(h.Name, h.Value)
 	}
@@ -599,6 +637,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
 	canDecodeEnc := enc == "" || enc == "identity" || enc == "gzip" || enc == "deflate"
 	canInject := p.injectPick &&
+		isDocLoad &&
 		!isDownload &&
 		r.Method != http.MethodHead &&
 		canDecodeEnc &&
@@ -606,6 +645,20 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		status != http.StatusNoContent &&
 		status != http.StatusNotModified &&
 		status >= 200
+
+	// Report committing document navigations (including helper-less JSON, plain
+	// text, image, 404, 500 pages) so the host's history stays accurate without
+	// relying on the helper script. Skip 204/3xx/downloads/attachments.
+	if p.onNavigate != nil &&
+		isDocLoad &&
+		!isDownload &&
+		r.Method != http.MethodHead &&
+		!isAttachmentDisposition(contentDisposition) &&
+		status != http.StatusNoContent &&
+		status != http.StatusNotModified &&
+		((status >= 200 && status < 300) || status >= 400) {
+		p.onNavigate(p.id, reqPath)
+	}
 
 	scriptNonce := ""
 	if canInject {
@@ -798,6 +851,27 @@ func (p *TabProxy) streamHTMLWithHelper(
 	}
 }
 
+// isDocumentLoadRequest reports whether r is a real frame/document load rather
+// than a subresource or script-driven fetch (fetch, XMLHttpRequest, htmx, Turbo).
+// When Sec-Fetch-Dest is present, only iframe, frame, and document qualify.
+// When Sec-Fetch-Dest is absent (some WebKit requests), Accept must name
+// text/html and neither X-Requested-With nor HX-Request may be set.
+func isDocumentLoadRequest(r *http.Request) bool {
+	if dest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest"))); dest != "" {
+		return dest == "iframe" || dest == "frame" || dest == "document"
+	}
+	if strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" ||
+		strings.TrimSpace(r.Header.Get("HX-Request")) != "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
+}
+
+func isAttachmentDisposition(cd string) bool {
+	lower := strings.ToLower(strings.TrimSpace(cd))
+	return lower == "attachment" || strings.HasPrefix(lower, "attachment;")
+}
+
 func isHTMLContentType(ct string) bool {
 	lower := strings.ToLower(ct)
 	return strings.Contains(lower, "text/html") || strings.Contains(lower, "application/xhtml+xml")
@@ -839,6 +913,36 @@ func findHeadEndIndex(b []byte) int {
 	}
 }
 
+// InsertAfterDoctype inserts snippet right after a leading <!doctype ...>
+// (after optional UTF-8 BOM and ASCII whitespace), or right after the BOM at
+// byte 0 when no doctype is present. Shared by siteproxy and app/desk_page_server.go.
+func InsertAfterDoctype(raw, snippet []byte) []byte {
+	start := 0
+	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
+		start = 3
+	}
+	pos := start
+	for pos < len(raw) && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n' || raw[pos] == '\f') {
+		pos++
+	}
+	rest := raw[pos:]
+	if len(rest) >= len("<!doctype") && bytes.EqualFold(rest[:len("<!doctype")], []byte("<!doctype")) {
+		if end := bytes.IndexByte(rest, '>'); end >= 0 {
+			ins := pos + end + 1
+			out := make([]byte, 0, len(raw)+len(snippet))
+			out = append(out, raw[:ins]...)
+			out = append(out, snippet...)
+			out = append(out, raw[ins:]...)
+			return out
+		}
+	}
+	out := make([]byte, 0, len(raw)+len(snippet))
+	out = append(out, raw[:start]...)
+	out = append(out, snippet...)
+	out = append(out, raw[start:]...)
+	return out
+}
+
 func injectHelperIntoPrefix(prefix []byte, helper []byte) []byte {
 	if ins := findHeadEndIndex(prefix); ins >= 0 {
 		out := make([]byte, 0, len(prefix)+len(helper))
@@ -847,30 +951,7 @@ func injectHelperIntoPrefix(prefix []byte, helper []byte) []byte {
 		out = append(out, prefix[ins:]...)
 		return out
 	}
-	start := 0
-	if bytes.HasPrefix(prefix, []byte{0xef, 0xbb, 0xbf}) {
-		start = 3
-	}
-	pos := start
-	for pos < len(prefix) && (prefix[pos] == ' ' || prefix[pos] == '\t' || prefix[pos] == '\r' || prefix[pos] == '\n' || prefix[pos] == '\f') {
-		pos++
-	}
-	rest := prefix[pos:]
-	if len(rest) >= len("<!doctype") && bytes.EqualFold(rest[:len("<!doctype")], []byte("<!doctype")) {
-		if end := bytes.IndexByte(rest, '>'); end >= 0 {
-			ins := pos + end + 1
-			out := make([]byte, 0, len(prefix)+len(helper))
-			out = append(out, prefix[:ins]...)
-			out = append(out, helper...)
-			out = append(out, prefix[ins:]...)
-			return out
-		}
-	}
-	out := make([]byte, 0, len(prefix)+len(helper))
-	out = append(out, prefix[:start]...)
-	out = append(out, helper...)
-	out = append(out, prefix[start:]...)
-	return out
+	return InsertAfterDoctype(prefix, helper)
 }
 
 // allowHelperInCSP adjusts an upstream Content-Security-Policy so that ONLY
@@ -1086,7 +1167,7 @@ func (p *TabProxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	subprotocols := parseSubprotocols(r.Header.Get("Sec-WebSocket-Protocol"))
 	// site.ws.open already sets Host and Origin on the upstream upgrade (SITE-API.md),
 	// so do not duplicate Origin in forwarded WS headers.
-	wsHeaders := forwardRequestHeaders(r.Header, p.origin, "", r.Method)
+	wsHeaders := forwardRequestHeaders(r.Header, p.origin, "", r.Method, false)
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		wsHeaders = append(wsHeaders, SiteHeader{Name: "cookie", Value: jarCookies})
 	}
@@ -1225,6 +1306,18 @@ func (m *Manager) OpenTab(backend Backend, opts TabOptions) (TabHandle, error) {
 	return h, nil
 }
 
+// RenewStartURL issues a fresh single-use, short-lived start address for
+// nextPath on an existing open tab without closing it or dropping its cookies.
+func (m *Manager) RenewStartURL(tabID, nextPath string) (string, error) {
+	m.mu.Lock()
+	proxy := m.tabs[tabID]
+	m.mu.Unlock()
+	if proxy == nil {
+		return "", errors.New("siteproxy: tab not found")
+	}
+	return proxy.RenewStartURL(nextPath), nil
+}
+
 func (m *Manager) CloseTab(tabID string) error {
 	m.mu.Lock()
 	proxy := m.tabs[tabID]
@@ -1356,7 +1449,7 @@ func parseSubprotocols(hdr string) []string {
 	return out
 }
 
-func forwardRequestHeaders(hdr http.Header, tabOrigin, upstreamOrigin, method string) []SiteHeader {
+func forwardRequestHeaders(hdr http.Header, tabOrigin, upstreamOrigin, method string, isDocLoad bool) []SiteHeader {
 	var out []SiteHeader
 	hasAcceptEncoding := false
 	for k, vals := range hdr {
@@ -1364,19 +1457,22 @@ func forwardRequestHeaders(hdr http.Header, tabOrigin, upstreamOrigin, method st
 		switch lower {
 		case "host", "connection", "keep-alive", "transfer-encoding", "upgrade",
 			"content-length", "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
-			"sec-websocket-protocol", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
+			"sec-websocket-protocol", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user",
 			"origin", "referer", "cookie":
 			continue
 		case "accept-encoding":
-			hasAcceptEncoding = true
-			continue
+			if isDocLoad {
+				hasAcceptEncoding = true
+				continue
+			}
 		}
 		for _, v := range vals {
 			out = append(out, SiteHeader{Name: lower, Value: v})
 		}
 	}
-	// Ask the upstream for identity or gzip only so HTML can be decoded for helper
-	// injection instead of arriving as br/zstd.
+	// Ask the upstream for identity or gzip only on document loads so HTML can be
+	// decoded for helper injection instead of arriving as br/zstd. Non-document
+	// fetches keep their original Accept-Encoding and stream byte-for-byte.
 	if hasAcceptEncoding {
 		out = append(out, SiteHeader{Name: "accept-encoding", Value: "gzip, identity"})
 	}
@@ -1483,6 +1579,8 @@ func buildHelperScript(appOrigin, cookieToken, scriptNonce string) []byte {
 		nonceAttr = ` nonce="` + scriptNonce + `"`
 	}
 	script := fmt.Sprintf(`<script%s>(function(){
+if(window.__herdrupHelperInstalled)return;
+try{Object.defineProperty(window,"__herdrupHelperInstalled",{value:true,writable:false,configurable:false});}catch(_){window.__herdrupHelperInstalled=true;}
 const APP_ORIGIN=%s;
 const COOKIE_TOKEN=%s;
 const COOKIE_API=%s;
@@ -1519,6 +1617,10 @@ try{
   Object.defineProperty(document,"cookie",desc);
  }
 }catch(_){}
+var isNested=false;
+try{if(window.top&&window.parent!==window.top)isNested=true;}catch(_){isNested=true;}
+try{if(window.parent&&window.parent!==window&&window.parent.location&&window.parent.location.origin===window.location.origin)isNested=true;}catch(_){}
+if(isNested)return;
 function buildSelector(el){
  if(!el||el.nodeType!==1)return "";
  if(el.id)return "#"+el.id.slice(0,60);
@@ -1589,10 +1691,11 @@ window.addEventListener("message",function(ev){
   rect:[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]
  },ev.origin);
 });
-function reportNav(){
+function reportNav(kind){
  try{
   window.parent.postMessage({
    type:"herdrup-nav-state",
+   kind:kind||"load",
    path:String(location.pathname+location.search+location.hash).slice(0,2048),
    canGoBack:history.length>1
   },APP_ORIGIN==="*"?"*":APP_ORIGIN);
@@ -1600,15 +1703,15 @@ function reportNav(){
 }
 const origPush=history.pushState;
 if(typeof origPush==="function"){
- history.pushState=function(){const res=origPush.apply(this,arguments);reportNav();return res;};
+ history.pushState=function(){const res=origPush.apply(this,arguments);reportNav("push");return res;};
 }
 const origReplace=history.replaceState;
 if(typeof origReplace==="function"){
- history.replaceState=function(){const res=origReplace.apply(this,arguments);reportNav();return res;};
+ history.replaceState=function(){const res=origReplace.apply(this,arguments);reportNav("replace");return res;};
 }
-window.addEventListener("popstate",reportNav);
-window.addEventListener("hashchange",reportNav);
-reportNav();
+window.addEventListener("popstate",function(){reportNav("pop");});
+window.addEventListener("hashchange",function(){reportNav("hash");});
+reportNav("load");
 let scrollPending=false;
 window.addEventListener("scroll",function(){
  if(scrollPending)return;

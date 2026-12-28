@@ -27,8 +27,23 @@ type SiteListChange struct {
 	Revision uint64 `json:"revision"`
 }
 
+// SiteTabNavigated notifies the UI when a tab's loopback proxy serves a
+// committing document navigation (including helper-less JSON, text, image,
+// 404, and 500 responses).
+var SiteTabNavigated = mygo.NewEvent[SiteTabNavigation]("site-tab:navigated")
+
+// SiteTabNavigation is one SiteTabNavigated event payload.
+type SiteTabNavigation struct {
+	TabID string `json:"tabId"`
+	Path  string `json:"path"`
+}
+
 var broadcastSiteListChanged = func(c SiteListChange) {
 	_ = SiteListChanged.Broadcast(c)
+}
+
+var broadcastSiteTabNavigated = func(n SiteTabNavigation) {
+	_ = SiteTabNavigated.Broadcast(n)
 }
 
 type siteWatcher struct {
@@ -125,23 +140,50 @@ func (d *Desk) resolveSiteClient(ctx context.Context, token string) (*engine.Cli
 }
 
 func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.Backend, string, context.Context, context.CancelFunc, error) {
+	v, l, _, err := d.chatFileView(token)
+	if err != nil {
+		return nil, "", nil, func() {}, err
+	}
+	if err := siteProxyAccessAllowed(v, l); err != nil {
+		return nil, "", nil, func() {}, err
+	}
 	st := d.siteState()
 	st.mu.Lock()
 	b := st.backend
 	st.mu.Unlock()
 	if b != nil {
-		return b, token, ctx, func() {}, nil
+		target := token
+		if t, err := v.viewTarget(); err == nil && t != "" {
+			target = t
+		}
+		reqCtx, cancel := viewRequest(ctx, v.ctx)
+		return b, target, reqCtx, cancel, nil
 	}
-	client, target, reqCtx, cancel, err := d.resolveSiteClient(ctx, token)
+	client := v.client
+	if client == nil && l.watch != nil {
+		client = l.watch.client
+	}
+	if client == nil {
+		return nil, "", nil, func() {}, errors.New("live browser backend not connected")
+	}
+	target, err := v.viewTarget()
 	if err != nil {
 		return nil, "", nil, func() {}, err
 	}
+	reqCtx, cancel := viewRequest(ctx, v.ctx)
 	return client.SiteBackend(), target, reqCtx, cancel, nil
 }
 
 // SiteSupported reports whether the connected herdr server for this agent view
 // advertises capabilities.site_proxy.
 func (d *Desk) SiteSupported(ctx context.Context, token string) (bool, error) {
+	v, l, _, err := d.chatFileView(token)
+	if err != nil {
+		return false, nil
+	}
+	if err := siteProxyAccessAllowed(v, l); err != nil {
+		return false, nil
+	}
 	st := d.siteState()
 	st.mu.Lock()
 	b := st.backend
@@ -149,10 +191,14 @@ func (d *Desk) SiteSupported(ctx context.Context, token string) (bool, error) {
 	if b != nil {
 		return true, nil
 	}
-	client, _, reqCtx, cancel, err := d.resolveSiteClient(ctx, token)
-	if err != nil {
+	client := v.client
+	if client == nil && l.watch != nil {
+		client = l.watch.client
+	}
+	if client == nil {
 		return false, nil
 	}
+	reqCtx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	return client.SupportsSiteProxy(reqCtx), nil
 }
@@ -199,7 +245,17 @@ func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string)
 		SiteID:       siteID,
 		AppOrigin:    appOrigin,
 		InjectPicker: true,
+		OnNavigate: func(tabID, path string) {
+			broadcastSiteTabNavigated(SiteTabNavigation{TabID: tabID, Path: path})
+		},
 	})
+}
+
+// SiteNavigateTab issues a fresh one-time start address for nextPath on an
+// existing open tab without closing it, preserving cookies, site permissions,
+// and owner_port grants.
+func (d *Desk) SiteNavigateTab(_ context.Context, tabID, nextPath string) (string, error) {
+	return d.siteState().mgr.RenewStartURL(tabID, nextPath)
 }
 
 // SiteWatchList subscribes to herdr's site.list_changed event for the given

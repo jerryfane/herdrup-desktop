@@ -143,6 +143,12 @@ function createDefaultBackend(): SiteBrowserBackend {
       }
       throw new Error("Live local sites require the Herdrup desktop or mobile app.");
     },
+    async navigateTab(tabId: string, path: string) {
+      if (isNative) {
+        return await Desk.siteNavigateTab(tabId, path);
+      }
+      throw new Error("Live local sites require the Herdrup desktop or mobile app.");
+    },
     async closeTab(tabId: string) {
       if (isNative) {
         await Desk.siteCloseTab(tabId);
@@ -181,6 +187,14 @@ function createDefaultBackend(): SiteBrowserBackend {
         off();
         void Desk.siteUnwatchList(tokenOrPaneId).catch(() => {});
       };
+    },
+    onTabNavigated(tabId: string, cb: (path: string) => void) {
+      if (!isNative) return () => {};
+      return events.siteTabNavigated.on((ev) => {
+        if (ev.tabId === tabId) {
+          cb(ev.path);
+        }
+      });
     },
   };
 }
@@ -227,6 +241,8 @@ export function openSiteTab(
 
   let iframe: HTMLIFrameElement | null = null;
   let activeHandle: SiteTabHandle | null = null;
+  let activeSite: SiteInfo | null = null;
+  let activeSiteStopped = false;
   let sites: SiteInfo[] = [];
   let selectedSiteId = siteId ?? "";
   let phoneWidth = false;
@@ -240,10 +256,26 @@ export function openSiteTab(
     return false;
   };
   let narrowPanel = measureNarrowPanel();
-  let helperCanGoBack = false;
-  let helperAlive = false;
-  let visitedPaths: string[] = [];
+  // Single source of truth for visited history:
+  // `historyStack` + `historyIndex` owned by this Live Browser tab.
+  // - Document navigations (initial open, typed path, Reload, Back across documents)
+  //   renew a one-time start URL on the same TabProxy (GET via location.replace),
+  //   preserving cookies, site permissions, and typed owner ports, and never re-POSTing.
+  // - Link clicks, form submissions, and redirects (including helper-less JSON, text,
+  //   image, 404, 500 pages) are recorded from proxy-observed document loads
+  //   (`onTabNavigated`) and/or top-frame helper `load` reports.
+  // - Client-side SPA transitions (`pushState`, `replaceState`, `hashchange`) are
+  //   reported by the non-nested helper; Back over a same-document SPA entry uses
+  //   `history.back()` (with proxy-renew fallback), while Back across documents uses
+  //   `navigateTab`. Back is disabled at index 0 and never leaves the site.
+  type HistoryEntry = { path: string; kind: "doc" | "spa" };
+  let historyStack: HistoryEntry[] = [];
   let historyIndex = -1;
+  let helperAlive = false;
+  let helperReportedLoad = false;
+  let lastProxyNavPath: string | null = null;
+  let awaitingProxyNavAfterLoad = false;
+  let unsubTabNav: (() => void) | null = null;
   let navSeq = 0;
   let pendingNavFallback: { nonce: string; timer: ReturnType<typeof setTimeout> } | null = null;
   let disposed = false;
@@ -256,19 +288,64 @@ export function openSiteTab(
     }
   };
 
+  const normalizeSitePath = (relPath: string): string =>
+    relPath.startsWith("/") && !relPath.startsWith("//") ? relPath : "/";
+
+  const stripHash = (p: string): string => {
+    const i = p.indexOf("#");
+    return i >= 0 ? p.slice(0, i) || "/" : p;
+  };
+
   const currentVisitedPath = (): string => {
-    if (historyIndex >= 0 && historyIndex < visitedPaths.length) {
-      return visitedPaths[historyIndex]!;
+    if (historyIndex >= 0 && historyIndex < historyStack.length) {
+      return historyStack[historyIndex]!.path;
     }
     return "/";
   };
 
-  const recordVisitedPath = (relPath: string) => {
-    const clean = relPath.startsWith("/") && !relPath.startsWith("//") ? relPath : "/";
-    if (historyIndex >= 0 && visitedPaths[historyIndex] === clean) return;
-    visitedPaths = visitedPaths.slice(0, historyIndex + 1);
-    visitedPaths.push(clean);
-    historyIndex = visitedPaths.length - 1;
+  const syncAddressBar = (relPath: string) => {
+    const currentSite = sites.find((s) => s.id === selectedSiteId) ?? activeSite;
+    if (currentSite && document.activeElement !== addrInput) {
+      addrInput.value = `${currentSite.host_label}${relPath === "/" ? "" : relPath}`;
+    }
+  };
+
+  const pushHistory = (relPath: string, kind: "doc" | "spa") => {
+    const clean = normalizeSitePath(relPath);
+    if (historyIndex >= 0 && historyStack[historyIndex]!.path === clean) {
+      if (kind === "doc") historyStack[historyIndex] = { path: clean, kind: "doc" };
+      return;
+    }
+    historyStack = historyStack.slice(0, historyIndex + 1);
+    historyStack.push({ path: clean, kind });
+    historyIndex = historyStack.length - 1;
+  };
+
+  const commitProxyNav = (rawPath: string) => {
+    const clean = normalizeSitePath(rawPath);
+    if (clean === stripHash(currentVisitedPath())) return;
+    pushHistory(clean, "doc");
+    syncAddressBar(clean);
+    notifyControls();
+  };
+
+  const onIframeLoad = () => {
+    syncPhoneScrollbar();
+    if (disposed || !activeHandle) return;
+    if (helperReportedLoad) {
+      helperReportedLoad = false;
+      lastProxyNavPath = null;
+      awaitingProxyNavAfterLoad = false;
+      return;
+    }
+    if (lastProxyNavPath !== null) {
+      const p = lastProxyNavPath;
+      lastProxyNavPath = null;
+      awaitingProxyNavAfterLoad = false;
+      commitProxyNav(p);
+    } else {
+      awaitingProxyNavAfterLoad = true;
+    }
   };
 
   const notifyControls = () => {
@@ -353,7 +430,7 @@ export function openSiteTab(
       );
       iframe.setAttribute("referrerpolicy", "no-referrer");
       iframe.setAttribute("title", "Live website preview");
-      iframe.addEventListener("load", syncPhoneScrollbar);
+      iframe.addEventListener("load", onIframeLoad);
       viewportFrame.prepend(iframe);
     }
     hideStatus();
@@ -362,10 +439,14 @@ export function openSiteTab(
 
   const closeActiveProxy = async () => {
     clearPendingNavFallback();
+    unsubTabNav?.();
+    unsubTabNav = null;
     const prev = activeHandle;
     activeHandle = null;
-    helperCanGoBack = false;
     helperAlive = false;
+    helperReportedLoad = false;
+    lastProxyNavPath = null;
+    awaitingProxyNavAfterLoad = false;
     if (prev) {
       try {
         await backend.closeTab(prev.tabId);
@@ -381,10 +462,12 @@ export function openSiteTab(
     openOpts?: { preserveHistory?: boolean },
   ) => {
     if (disposed) return;
-    const cleanPath = initialPath && initialPath.startsWith("/") && !initialPath.startsWith("//") ? initialPath : "/";
+    const cleanPath = normalizeSitePath(initialPath);
     selectedSiteId = targetSite.id;
+    activeSite = targetSite;
+    activeSiteStopped = false;
     if (!openOpts?.preserveHistory) {
-      visitedPaths = [cleanPath];
+      historyStack = [{ path: cleanPath, kind: "doc" }];
       historyIndex = 0;
     }
     addrInput.value = `${targetSite.host_label}${cleanPath === "/" ? "" : cleanPath}`;
@@ -400,13 +483,27 @@ export function openSiteTab(
         return;
       }
       activeHandle = handle;
+      unsubTabNav =
+        backend.onTabNavigated?.(handle.tabId, (navPath) => {
+          if (disposed || activeHandle?.tabId !== handle.tabId) return;
+          if (awaitingProxyNavAfterLoad && !helperReportedLoad) {
+            awaitingProxyNavAfterLoad = false;
+            lastProxyNavPath = null;
+            commitProxyNav(navPath);
+          } else {
+            lastProxyNavPath = navPath;
+          }
+        }) ?? null;
       const startUrl =
         cleanPath !== "/"
           ? handle.startUrl.replace(/next=\/$/, `next=${encodeURIComponent(cleanPath)}`)
           : handle.startUrl;
-      helperCanGoBack = false;
       helperAlive = false;
+      helperReportedLoad = false;
+      lastProxyNavPath = null;
+      awaitingProxyNavAfterLoad = false;
       mountIframe(startUrl);
+      renderSiteSelect();
       notifyControls();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not open site.";
@@ -415,12 +512,6 @@ export function openSiteTab(
         run: () => void openLocalSite(targetSite, cleanPath, openOpts),
       });
     }
-  };
-
-  const reopenAtPath = (targetPath: string) => {
-    const currentSite = sites.find((s) => s.id === selectedSiteId);
-    if (!currentSite) return;
-    void openLocalSite(currentSite, targetPath, { preserveHistory: true });
   };
 
   const postToSiteFrame = (msg: Record<string, unknown>) => {
@@ -433,6 +524,31 @@ export function openSiteTab(
     } catch {
       // Ignore postMessage errors before iframe load.
     }
+  };
+
+  // Renew a one-time start address on the SAME TabProxy (GET via location.replace).
+  // Never closes the tab, never calls site.close, preserves cookies and typed ports.
+  const navigateViaProxy = async (targetPath: string) => {
+    const handle = activeHandle;
+    if (disposed || !handle || !iframe) return;
+    clearPendingNavFallback();
+    const clean = normalizeSitePath(targetPath);
+    const seq = ++navSeq;
+    helperAlive = false;
+    helperReportedLoad = false;
+    lastProxyNavPath = null;
+    awaitingProxyNavAfterLoad = false;
+    if (backend.navigateTab) {
+      try {
+        const freshUrl = await backend.navigateTab(handle.tabId, clean);
+        if (disposed || activeHandle?.tabId !== handle.tabId || navSeq !== seq) return;
+        mountIframe(freshUrl);
+        return;
+      } catch {
+        // Fall through to helper goto if renew failed on a mock backend.
+      }
+    }
+    postToSiteFrame({ type: "herdrup-nav-goto", path: clean });
   };
 
   const sendNavWithFallback = (msg: Record<string, unknown>, fallback: () => void) => {
@@ -457,39 +573,45 @@ export function openSiteTab(
 
   const navigateRelative = (relPath: string) => {
     if (!activeHandle || !iframe) return;
-    const clean = relPath.startsWith("/") ? relPath : `/${relPath}`;
-    recordVisitedPath(clean);
+    const clean = normalizeSitePath(relPath.startsWith("/") ? relPath : `/${relPath}`);
+    pushHistory(clean, "doc");
     const currentSite = sites.find((s) => s.id === selectedSiteId);
     if (currentSite) {
       addrInput.value = `${currentSite.host_label}${clean === "/" ? "" : clean}`;
     }
-    sendNavWithFallback({ type: "herdrup-nav-goto", path: clean }, () => {
-      reopenAtPath(clean);
-    });
+    void navigateViaProxy(clean);
     notifyControls();
   };
 
   const goBack = () => {
-    if (!activeHandle || !iframe) return;
-    const fallbackTarget = historyIndex > 0 ? visitedPaths[historyIndex - 1]! : null;
-    sendNavWithFallback({ type: "herdrup-nav-back" }, () => {
-      if (fallbackTarget === null) return;
-      historyIndex = Math.max(0, historyIndex - 1);
-      const currentSite = sites.find((s) => s.id === selectedSiteId);
-      if (currentSite) {
-        addrInput.value = `${currentSite.host_label}${fallbackTarget === "/" ? "" : fallbackTarget}`;
-      }
-      reopenAtPath(fallbackTarget);
-      notifyControls();
-    });
+    if (!activeHandle || !iframe || historyIndex <= 0) return;
+    const leaving = historyStack[historyIndex]!;
+    const target = historyStack[historyIndex - 1]!;
+    historyIndex -= 1;
+    const currentSite = sites.find((s) => s.id === selectedSiteId);
+    if (currentSite) {
+      addrInput.value = `${currentSite.host_label}${target.path === "/" ? "" : target.path}`;
+    }
+    notifyControls();
+    if (leaving.kind === "spa" && helperAlive) {
+      sendNavWithFallback({ type: "herdrup-nav-back" }, () => {
+        void navigateViaProxy(target.path);
+      });
+      return;
+    }
+    void navigateViaProxy(target.path);
   };
 
   const reload = () => {
     if (activeHandle && iframe) {
       const target = currentVisitedPath();
-      sendNavWithFallback({ type: "herdrup-nav-reload" }, () => {
-        reopenAtPath(target);
-      });
+      if (historyIndex >= 0 && historyIndex < historyStack.length) {
+        historyStack[historyIndex] = { path: target, kind: "doc" };
+      }
+      // Always reload via a fresh one-time GET start URL on the same TabProxy:
+      // works on helper-less pages (JSON/text/image/404/500/strict CSP), preserves
+      // cookies and typed ports, and never resends a form POST.
+      void navigateViaProxy(target);
       return;
     }
     void refreshSites();
@@ -499,7 +621,13 @@ export function openSiteTab(
     if (disposed || !activeHandle || !iframe?.contentWindow) return;
     if (ev.source !== iframe.contentWindow) return;
     if (ev.origin !== activeHandle.origin) return;
-    const d = ev.data as { type?: unknown; path?: unknown; canGoBack?: unknown; nonce?: unknown } | null;
+    const d = ev.data as {
+      type?: unknown;
+      kind?: unknown;
+      path?: unknown;
+      canGoBack?: unknown;
+      nonce?: unknown;
+    } | null;
     if (!d) return;
     if (d.type === "herdrup-nav-ack") {
       clearPendingNavFallback();
@@ -509,16 +637,33 @@ export function openSiteTab(
     if (d.type !== "herdrup-nav-state" || typeof d.path !== "string") return;
     if (!d.path.startsWith("/") || d.path.startsWith("//")) return;
     helperAlive = true;
-    helperCanGoBack = Boolean(d.canGoBack);
-    if (historyIndex > 0 && visitedPaths[historyIndex - 1] === d.path) {
-      historyIndex -= 1;
+    const kind = typeof d.kind === "string" ? d.kind : "load";
+    if (kind === "replace") {
+      if (historyIndex >= 0 && historyIndex < historyStack.length) {
+        historyStack[historyIndex] = { path: d.path, kind: historyStack[historyIndex]!.kind };
+      } else {
+        pushHistory(d.path, "doc");
+      }
+    } else if (kind === "push" || kind === "hash") {
+      pushHistory(d.path, "spa");
+    } else if (kind === "pop") {
+      if (d.path !== currentVisitedPath()) {
+        if (historyIndex > 0 && historyStack[historyIndex - 1]!.path === d.path) {
+          historyIndex -= 1;
+        } else {
+          pushHistory(d.path, "spa");
+        }
+      }
     } else {
-      recordVisitedPath(d.path);
+      // Top-frame document load reported by the non-nested helper.
+      helperReportedLoad = true;
+      awaitingProxyNavAfterLoad = false;
+      lastProxyNavPath = null;
+      if (d.path !== currentVisitedPath()) {
+        pushHistory(d.path, "doc");
+      }
     }
-    const currentSite = sites.find((s) => s.id === selectedSiteId);
-    if (currentSite && document.activeElement !== addrInput) {
-      addrInput.value = `${currentSite.host_label}${d.path === "/" ? "" : d.path}`;
-    }
+    syncAddressBar(d.path);
     notifyControls();
   };
 
@@ -588,7 +733,13 @@ export function openSiteTab(
       await handlePublicUrl(parsed.url);
       return;
     }
-    // localhost:PORT -> owner-only site.open_port
+    // localhost:PORT -> if already viewing this port, navigate on the same TabProxy
+    // without closing the tab or dropping cookies; otherwise owner-only site.open_port.
+    const currentSite = activeHandle ? sites.find((s) => s.id === activeHandle?.siteId) : undefined;
+    if (currentSite && currentSite.port === parsed.port) {
+      navigateRelative(parsed.path);
+      return;
+    }
     try {
       const opened = await backend.openPort(paneId, parsed.port);
       if (!sites.some((s) => s.id === opened.site.id)) {
@@ -604,8 +755,15 @@ export function openSiteTab(
 
   const renderSiteSelect = () => {
     siteSelect.replaceChildren();
+    const displayed: Array<{ site: SiteInfo; stopped: boolean }> = sites.map((s) => ({
+      site: s,
+      stopped: false,
+    }));
+    if (activeSite && !sites.some((s) => s.id === activeSite!.id)) {
+      displayed.unshift({ site: activeSite, stopped: true });
+    }
     // With 0 or 1 site, hide the site picker so the address bar is not duplicated.
-    if (sites.length < 2) {
+    if (displayed.length < 2) {
       siteSelect.hidden = true;
       siteSelect.disabled = true;
       return;
@@ -613,17 +771,67 @@ export function openSiteTab(
     siteSelect.hidden = false;
     siteSelect.disabled = false;
     const hostCounts = new Map<string, number>();
-    for (const s of sites) {
+    for (const { site: s } of displayed) {
       hostCounts.set(s.host_label, (hostCounts.get(s.host_label) ?? 0) + 1);
     }
-    for (const s of sites) {
+    for (const { site: s, stopped } of displayed) {
       const needsDisambig = (hostCounts.get(s.host_label) ?? 0) > 1;
-      const label = needsDisambig && s.process ? `${s.host_label} (${s.process})` : s.host_label;
+      let label = needsDisambig && s.process ? `${s.host_label} (${s.process})` : s.host_label;
+      if (stopped) label = `${s.host_label} (not running)`;
       const opt = el("option", "", label);
       opt.value = s.id;
       if (s.id === selectedSiteId) opt.selected = true;
       siteSelect.append(opt);
     }
+  };
+
+  const retryStoppedSite = async () => {
+    if (disposed || !activeSite) return;
+    const target = activeSite;
+    const targetPath = currentVisitedPath();
+    try {
+      const res = await backend.listSites(paneId);
+      if (disposed) return;
+      sites = res.sites ?? [];
+      const exact = sites.find((s) => s.id === target.id);
+      if (exact) {
+        activeSite = exact;
+        activeSiteStopped = false;
+        renderSiteSelect();
+        if (activeHandle && activeHandle.siteId === exact.id && iframe) {
+          // Same site ID is back: keep the TabProxy (and its cookies/login) and reload.
+          hideStatus();
+          void navigateViaProxy(targetPath);
+          return;
+        }
+        await openLocalSite(exact, targetPath, { preserveHistory: true });
+        return;
+      }
+      const samePort = sites.find((s) => s.port === target.port);
+      if (samePort) {
+        await openLocalSite(samePort, targetPath, { preserveHistory: true });
+        return;
+      }
+      renderSiteSelect();
+      showStoppedSiteStatus(target);
+    } catch {
+      showStoppedSiteStatus(target);
+    }
+  };
+
+  const showStoppedSiteStatus = (stoppedSite: SiteInfo) => {
+    activeSiteStopped = true;
+    const path = currentVisitedPath();
+    addrInput.value = `${stoppedSite.host_label}${path === "/" ? "" : path}`;
+    renderSiteSelect();
+    showStatus(
+      `${stoppedSite.host_label} is not running`,
+      "Start the server again, then try again.",
+      {
+        label: "Try again",
+        run: () => void retryStoppedSite(),
+      },
+    );
   };
 
   let pendingInitialUrl = opts.initialUrl ? opts.initialUrl.trim() : "";
@@ -648,6 +856,33 @@ export function openSiteTab(
   };
 
   const showIdleOrOpenSite = async () => {
+    if (activeSite) {
+      const exact = sites.find((s) => s.id === activeSite!.id);
+      if (exact) {
+        activeSite = exact;
+        if (activeSiteStopped) {
+          activeSiteStopped = false;
+          renderSiteSelect();
+          if (activeHandle && activeHandle.siteId === exact.id && iframe) {
+            hideStatus();
+            void navigateViaProxy(currentVisitedPath());
+            return;
+          }
+          await openLocalSite(exact, currentVisitedPath(), { preserveHistory: true });
+          return;
+        }
+        if (!activeHandle || activeHandle.siteId !== exact.id) {
+          await openLocalSite(exact);
+        } else {
+          hideStatus();
+        }
+        return;
+      }
+      // The currently open site stopped (even if other sites still run):
+      // never silently jump to another site; keep its address and show "not running".
+      showStoppedSiteStatus(activeSite);
+      return;
+    }
     if (sites.length === 0) {
       showStatus(
         "No local site running yet",
@@ -740,7 +975,7 @@ export function openSiteTab(
         id: "back",
         label: "Back",
         icon: "chevron-left",
-        disabled: !activeHandle || (!helperCanGoBack && historyIndex <= 0),
+        disabled: !activeHandle || historyIndex <= 0,
         run: goBack,
       },
       {

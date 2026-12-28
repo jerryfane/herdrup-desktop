@@ -62,10 +62,6 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
     // Only ONE closing tag exists, at the very end.
     expect(inside.match(/<\/untrusted-page-context>/g)?.length).toBe(1);
     expect(inside.trimEnd().endsWith("</untrusted-page-context>")).toBe(true);
-
-    // Control check (protection OFF): proves the test catches the breakout when sanitization is disabled!
-    const msgOff = formatCommentMessage([item], { disableSanitization: true });
-    expect(msgOff.match(/<\/untrusted-page-context>/g)?.length).toBeGreaterThan(1);
   });
 
   test("pick gate drops messages when comment mode is off, on foreign origin, or on replayed/wrong nonce (proves red when off)", () => {
@@ -154,19 +150,6 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
         },
       ),
     ).toBeNull();
-
-    // Control check: with gate disabled, replay passes (proves test goes red if gate removed).
-    expect(
-      gate.acceptReply(
-        { ...payload, nonce: pending!.nonce },
-        {
-          origin: "https://evil.example",
-          expectedOrigin: "http://127.0.0.1:41234",
-          sourceMatches: false,
-          disableGate: true,
-        },
-      ),
-    ).not.toBeNull();
   });
 
   test("single-click snap aligns to clicked element rect only when it contains our click point", () => {

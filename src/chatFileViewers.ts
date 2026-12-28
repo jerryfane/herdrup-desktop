@@ -1223,7 +1223,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
 
   switch (file.kind) {
     case "image": return createImageViewer(file);
-    case "pdf": return createPdfViewer(file, renderViewerError);
+    case "pdf": return createPdfViewer(file, renderViewerError, makeFileActions);
     case "sheet": return createSheetViewer(file);
     case "audio": return createMediaViewer(file, false);
     case "video": return createMediaViewer(file, true);
