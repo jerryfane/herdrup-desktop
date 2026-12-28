@@ -5027,10 +5027,11 @@ class Detail {
    let ink = 0;
    for (const line of range.getClientRects()) ink = Math.max(ink, line.right - bounds.left - left);
    return { bubble, content, proposal: Math.max(0, bounds.width - padding),
-    fitted: Math.min(bounds.width, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio) };
+    fitted: Math.min(bounds.width, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio),
+    padding };
   });
-  for (const { bubble, content, proposal, fitted } of measured) {
-   content.style.width = `${proposal}px`; bubble.style.width = `${fitted}px`;
+  for (const { bubble, content, proposal, fitted, padding } of measured) {
+   content.style.width = `${Math.min(proposal, Math.max(0, fitted - padding))}px`; bubble.style.width = `${fitted}px`;
   }
  }
  renderPlan(items: PlanItem[], container: HTMLElement = this.transcript, session = this.chat?.session_id): HTMLElement {
