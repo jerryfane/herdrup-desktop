@@ -3510,7 +3510,9 @@ export const Desk = {
   setShareUsageCount: bind<[boolean], void>("Desk.SetShareUsageCount", (on: boolean) => [on]),
   /**
    * SetTerminalVisible pauses or resumes pane.read polling when the terminal
-   * surface is hidden or shown. No-op for streaming terminals.
+   * surface is hidden or shown. Calls with a sequence number older than or equal
+   * to the last applied call for this stream are ignored so out-of-order hides
+   * cannot freeze a visible terminal. No-op for streaming terminals.
    */
   setTerminalVisible: bind<[string, string, boolean, number], void>("Desk.SetTerminalVisible", (token: string, streamID: string, visible: boolean, seq: number) => [token, streamID, visible, seq]),
   /**
