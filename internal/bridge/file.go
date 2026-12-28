@@ -206,6 +206,12 @@ func (c *Client) readFileTo(ctx context.Context, cwd, reqPath string, maxBytes i
 		maxBytes = maxRemoteStreamFileBytes
 	}
 
+	releaseSlot, err := c.acquireFileSlot(ctx)
+	if err != nil {
+		return ReadFileMeta{}, err
+	}
+	defer releaseSlot()
+
 	s, in, err := c.start(ctx, remoteReadFileCmd, true)
 	if err != nil {
 		return ReadFileMeta{}, err
@@ -589,6 +595,12 @@ func (c *Client) ReadFileRange(ctx context.Context, cwd, reqPath string, offset,
 	if length > MaxReadRangeBytes {
 		length = MaxReadRangeBytes
 	}
+
+	releaseSlot, err := c.acquireFileSlot(ctx)
+	if err != nil {
+		return ReadFileRangeResult{}, err
+	}
+	defer releaseSlot()
 
 	s, in, err := c.start(ctx, remoteReadRangeCmd, true)
 	if err != nil {

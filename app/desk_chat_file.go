@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"slices"
@@ -299,6 +300,42 @@ func (d *Desk) ChatFileStat(ctx context.Context, token, filePath string) (ChatFi
 	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
 	defer cancelTimeout()
 
+	// Prefer the multiplexed herdr fs.stat_file RPC over the existing --multi bridge
+	// so file cards and viewers do not consume extra SSH session channels.
+	if v.client != nil && v.client.SupportsFsReadRange(reqCtx) {
+		if target, terr := v.viewTarget(); terr == nil {
+			res, err := v.client.FsStatFile(reqCtx, engine.FsStatFileParams{Path: spec.reqPath, Target: &target})
+			if err != nil {
+				return ChatFileStat{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+			}
+			if _, err := d.agentView(token); err != nil {
+				return ChatFileStat{}, err
+			}
+			resolvedPath := strings.TrimSpace(res.Path)
+			if resolvedPath != "" {
+				if _, err := validateResolvedChatFile(resolvedPath, cwd, spec.isRelative); err != nil {
+					return ChatFileStat{}, err
+				}
+			}
+			mime := strings.TrimSpace(res.Mime)
+			if mime == "" || mime == "application/octet-stream" {
+				mime = spec.mime
+			}
+			name := strings.TrimSpace(res.Name)
+			if name == "" {
+				name = path.Base(spec.reqPath)
+			}
+			return ChatFileStat{
+				Path:           resolvedPath,
+				Name:           name,
+				Mime:           mime,
+				Size:           int64(res.Size),
+				ModifiedUnixMs: res.ModifiedUnixMs,
+				Version:        res.Version,
+			}, nil
+		}
+	}
+
 	res, err := l.client.StatFile(reqCtx, spec.cwd, spec.reqPath)
 	if err != nil {
 		return ChatFileStat{}, mapChatFileReadError(err, path.Base(spec.reqPath), spec.maxBytes)
@@ -352,6 +389,37 @@ func (d *Desk) ChatFileRange(ctx context.Context, token, filePath string, offset
 	defer cancelView()
 	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
 	defer cancelTimeout()
+
+	// Prefer the multiplexed herdr fs.read_range RPC over the existing --multi bridge
+	// so concurrent range reads share the single bridge channel.
+	if v.client != nil && v.client.SupportsFsReadRange(reqCtx) {
+		if target, terr := v.viewTarget(); terr == nil {
+			res, err := v.client.FsReadRange(reqCtx, engine.FsReadRangeParams{
+				Path:    spec.reqPath,
+				Target:  &target,
+				Offset:  uint64(offset),
+				Length:  uint64(length),
+				Version: version,
+			})
+			if err != nil {
+				var api *bridge.APIError
+				if errors.As(err, &api) && api.Code == "file_changed" {
+					return ChatFileRange{}, errors.New("file_changed")
+				}
+				return ChatFileRange{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+			}
+			if _, err := d.agentView(token); err != nil {
+				return ChatFileRange{}, err
+			}
+			return ChatFileRange{
+				Offset:     int64(res.Offset),
+				Size:       int64(res.Size),
+				DataBase64: res.BytesBase64,
+				EOF:        res.EOF,
+				Version:    res.Version,
+			}, nil
+		}
+	}
 
 	res, err := l.client.ReadFileRange(reqCtx, spec.cwd, spec.reqPath, offset, length, version)
 	if err != nil {
@@ -758,7 +826,8 @@ func mapFsReadFileError(err error, name string, limit int64) error {
 			}
 		}
 	}
-	return fmt.Errorf("Could not read file: %w", err)
+	log.Printf("chat-file: fs read error (%s): %v", name, err)
+	return errors.New("Could not read this file right now. Try again.")
 }
 
 func (d *Desk) guestGramDownloadPreview(ctx context.Context, l *link, token, messageID string) (ChatFile, error) {
@@ -1287,6 +1356,7 @@ func mapChatFileReadError(err error, name string, limit int64) error {
 	case errors.Is(err, bridge.ErrFileInvalidPath):
 		return errors.New("Invalid file path.")
 	default:
-		return fmt.Errorf("Could not read file: %w", err)
+		log.Printf("chat-file: ssh read error (%s): %v", name, err)
+		return errors.New("Could not read this file right now. Try again.")
 	}
 }

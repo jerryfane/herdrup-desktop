@@ -33,6 +33,10 @@ const (
 	// maxArgRequestBytes keeps a base64 request under Linux's 128 KiB limit
 	// for one argument.
 	maxArgRequestBytes = 90 << 10
+	// maxFileChannels caps concurrent SSH exec channels used for file reads,
+	// stats, ranges, and thumbnails so default OpenSSH MaxSessions (10)
+	// always keeps room for terminals, event streams, and chat RPCs.
+	maxFileChannels = 3
 )
 
 // Config describes one machine and how to log in to it.
@@ -131,11 +135,51 @@ type conn struct {
 	done        chan struct{}
 	pool        pool
 	lastInbound *atomic.Int64
+	// fileSlots bounds concurrent SSH file-read exec channels on this connection.
+	fileSlotsOnce sync.Once
+	fileSlots     chan struct{}
 	// hostKey is the key the server proved it holds in the first
 	// handshake, after it matched the pin kept under hostAddr (the exact
 	// "host:port" dialled), or was pinned there. A rekey never changes it.
 	hostKey  ssh.PublicKey
 	hostAddr string
+}
+
+// acquireFileSlot acquires one of the bounded file-read channel slots on this
+// SSH connection. If ctx ends while waiting, it fails unsent (Unsent).
+func (c *Client) acquireFileSlot(ctx context.Context) (func(), error) {
+	if ctx.Err() != nil {
+		return nil, Unsent(ctx, nil)
+	}
+	c.fileSlotsOnce.Do(func() {
+		c.fileSlots = make(chan struct{}, maxFileChannels)
+	})
+	select {
+	case c.fileSlots <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-c.fileSlots })
+		}, nil
+	case <-ctx.Done():
+		return nil, Unsent(ctx, nil)
+	case <-c.done:
+		return nil, Unsent(ctx, errors.New("ssh: connection closed"))
+	}
+}
+
+// isSessionLimitError reports whether err is a temporary SSH channel-open
+// rejection (for example OpenSSH MaxSessions reached: "open failed" /
+// "no more sessions" / ResourceShortage).
+func isSessionLimitError(err error) bool {
+	var openErr *ssh.OpenChannelError
+	if !errors.As(err, &openErr) {
+		return false
+	}
+	if openErr.Reason == ssh.ResourceShortage {
+		return true
+	}
+	msg := strings.ToLower(openErr.Message)
+	return strings.Contains(msg, "open failed") || strings.Contains(msg, "no more sessions")
 }
 
 // Dial connects and authenticates. The host key is pinned on first contact
@@ -570,24 +614,48 @@ func (c *Client) newSession(ctx context.Context) (*ssh.Session, error) {
 		sess *ssh.Session
 		err  error
 	}
-	done := make(chan opened, 1)
-	go func() {
-		sess, err := c.ssh.NewSession()
-		done <- opened{sess, err}
-	}()
-	select {
-	case o := <-done:
-		if o.err != nil {
-			return nil, Unsent(ctx, o.err)
-		}
-		return o.sess, nil
-	case <-ctx.Done():
+	backoff := 25 * time.Millisecond
+	const maxBackoff = 250 * time.Millisecond
+	var lastErr error
+	for {
+		done := make(chan opened, 1)
 		go func() {
-			if o := <-done; o.sess != nil {
-				o.sess.Close()
-			}
+			sess, err := c.ssh.NewSession()
+			done <- opened{sess, err}
 		}()
-		return nil, Unsent(ctx, nil)
+		select {
+		case o := <-done:
+			if o.err == nil {
+				return o.sess, nil
+			}
+			if !isSessionLimitError(o.err) {
+				return nil, Unsent(ctx, o.err)
+			}
+			lastErr = o.err
+		case <-ctx.Done():
+			go func() {
+				if o := <-done; o.sess != nil {
+					o.sess.Close()
+				}
+			}()
+			return nil, Unsent(ctx, lastErr)
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+			if backoff < maxBackoff {
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
+			}
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, Unsent(ctx, lastErr)
+		case <-c.done:
+			timer.Stop()
+			return nil, Unsent(ctx, lastErr)
+		}
 	}
 }
 
