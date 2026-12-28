@@ -12,17 +12,17 @@ export const GRANT_SEP = "\u001f";
 export interface Row extends GuestGramMessage { row: GramMessage & { source: string } }
 
 /** Only visible inboxes compete for the banner. Prefer the posting inbox on a tie. */
-function feedStatus(snaps: GramSnapshot[], posting: GramSnapshot | undefined, discovery?: string): string | undefined {
+function feedStatus(snaps: GramSnapshot[], posting: GramSnapshot | undefined, phase: GramSnapshot["phase"], discovery?: string): string | undefined {
  let action: string | undefined, refresh: string | undefined, ack: string | undefined;
  for (const g of snaps) {
   if (g.status && g.statusKind !== "ack" && g.statusKind !== "refresh") {
    if (g === posting) return g.status;
    action ??= g.status;
-  } else if (g.phase === "unavailable" && g.unavailable) {
-   // A loaded sibling hides the unavailable panel, not the failed read.
-   if (snaps.length > 1 && (!refresh || g === posting)) refresh = g.unavailable;
-  } else if (g.statusKind === "refresh") {
-   if (!refresh || g === posting) refresh = g.status;
+  } else if (g.phase === "unavailable" || g.statusKind === "refresh") {
+   // When the whole feed is unavailable, the Retry panel already explains the failure.
+   if (phase === "unavailable") continue;
+   const failure = g.phase === "unavailable" ? g.unavailable : g.status;
+   if (failure && (!refresh || g === posting)) refresh = failure;
   } else if (g.status && (!ack || g === posting)) {
    ack = g.status;
   }
@@ -140,18 +140,19 @@ export function guestGramView(
  const recipient = recipientID ? grants.get(recipientID) ?? null : null;
  const posting = shared.find(g => g.grant.id === recipientID)?.gram;
  const snaps = scope.filter(g => g.grant.gram).map(g => g.gram);
+ // A shared agent still unknown (merge.pending) holds the feed back: it shows as loading.
+ const phase = merge.pending ? "loading" : snaps.length === 0 ? "idle"
+  : snaps.some(g => g.phase === "loaded") ? "loaded" : snaps.every(g => g.phase === "unavailable") ? "unavailable" : "loading";
  const snapshot: GramSnapshot = {
   ...empty(),
-  // A shared agent still unknown (merge.pending) holds the feed back: it shows as loading.
-  phase: merge.pending ? "loading" : snaps.length === 0 ? "idle"
-   : snaps.some(g => g.phase === "loaded") ? "loaded" : snaps.every(g => g.phase === "unavailable") ? "unavailable" : "loading",
+  phase,
   unavailable: snaps.find(g => g.unavailable)?.unavailable,
   messages: merge.items.map(item => item.message.row).reverse(),
   unreadCount: sum(scope.map(g => g.grant.id)),
   hasMore: merge.hasMore,
   loadingOlder: snaps.some(g => g.loadingOlder),
   olderError: snaps.find(g => g.olderError)?.olderError,
-  status: feedStatus(snaps, posting, selected === null ? s.discoveryNotice : undefined),
+  status: feedStatus(snaps, posting, phase, selected === null ? s.discoveryNotice : undefined),
   refreshing: snaps.some(g => g.refreshing),
   markingAllRead: snaps.some(g => g.markingAllRead),
   saved: s.saved ?? [],
