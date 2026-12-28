@@ -6076,7 +6076,7 @@ class Detail {
    for (const step of work.steps) {
     const detail = el("details", "chat-tool"); detail.dataset.id = step.id;
     const title = el("summary");
-    const statusCls = isStepFailed(step) ? `${step.status ?? ""} failed`.trim() : (step.status ?? "");
+    const statusCls = isStepFailed(step) ? "failed" : (step.status ?? "");
     const marker = runningIds.has(step.id) ? workingDots(true) : el("span", `tool-dot ${statusCls}`.trim());
     title.append(marker, el("code", "", step.tool ?? ""), el("span", "", step.intent ?? ""));
     detail.append(title);
