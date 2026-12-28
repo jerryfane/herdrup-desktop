@@ -1137,6 +1137,29 @@ export class ChatTools {
   right.append(expandBtn);
   right.append(headerIconBtn("Close panel", "sidebar", () => this.close()));
   this.header.append(right);
+  this.scrollActiveTabIntoView();
+ }
+
+ private scrollActiveTabIntoView() {
+  const align = () => {
+   if (this.disposed || this.element.hidden) return;
+   const tablist = this.header.querySelector<HTMLElement>(".panel-tablist");
+   const active = tablist?.querySelector<HTMLElement>('.panel-tab[data-active="true"]');
+   if (!tablist || !active) return;
+   if (tablist.clientWidth > 0) {
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (right > tablist.scrollLeft + tablist.clientWidth) {
+     tablist.scrollLeft = right - tablist.clientWidth;
+    } else if (left < tablist.scrollLeft) {
+     tablist.scrollLeft = left;
+    }
+   } else if (typeof active.scrollIntoView === "function") {
+    active.scrollIntoView({ block: "nearest", inline: "nearest" });
+   }
+  };
+  align();
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(align);
  }
 
  private handleTabKeydown(e: KeyboardEvent, id: string) {
