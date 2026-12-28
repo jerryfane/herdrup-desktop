@@ -280,7 +280,7 @@ func (d *Desk) ChatFileStat(ctx context.Context, token, filePath string) (ChatFi
 		return ChatFileStat{}, err
 	}
 	if v.Guest || l.guest != nil {
-		return d.guestChatFileStat(ctx, v, cwd, filePath)
+		return d.guestChatFileStat(ctx, v, l, cwd, filePath)
 	}
 	if l.client == nil {
 		return ChatFileStat{}, errors.New("File preview is only available for your own SSH connections.")
@@ -508,7 +508,7 @@ func (v *interaction) rememberCheckedFile(reqPath, version string) {
 	v.checkedFiles[reqPath] = version
 }
 
-func (d *Desk) guestChatFileStat(ctx context.Context, v *interaction, cwd, filePath string) (ChatFileStat, error) {
+func (d *Desk) guestChatFileStat(ctx context.Context, v *interaction, l *link, cwd, filePath string) (ChatFileStat, error) {
 	reqCtx, cancelView := viewRequest(ctx, v.ctx)
 	defer cancelView()
 	spec, err := validateChatFileRequest(filePath, cwd)
@@ -524,6 +524,10 @@ func (d *Desk) guestChatFileStat(ctx context.Context, v *interaction, cwd, fileP
 		defer cancelTimeout()
 		res, err := v.client.FsStatFile(readCtx, engine.FsStatFileParams{Path: spec.reqPath, Target: &target})
 		if err != nil {
+			// Only the whole-file reader can resolve an attachment missing on disk.
+			if guestGramFallbackID(err, filePath, l) != "" && v.client.SupportsGuestTools(reqCtx) && v.client.SupportsFsReadFile(reqCtx) {
+				return ChatFileStat{}, errors.New("fs_read_range_unsupported")
+			}
 			return ChatFileStat{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
 		}
 		mime := strings.TrimSpace(res.Mime)
@@ -799,11 +803,8 @@ func (d *Desk) guestChatFile(ctx context.Context, v *interaction, l *link, token
 		MaxBytes: &maxBytes,
 	})
 	if err != nil {
-		var api *bridge.APIError
-		if errors.As(err, &api) && (api.Code == "not_found" || api.Code == "guest_forbidden") {
-			if msgID := gramDownloadMessageID(filePath); msgID != "" && l.guest != nil && l.guest.Features().Gram {
-				return d.guestGramDownloadPreview(reqCtx, l, token, msgID)
-			}
+		if msgID := guestGramFallbackID(err, filePath, l); msgID != "" {
+			return d.guestGramDownloadPreview(reqCtx, l, token, msgID)
 		}
 		return ChatFile{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
 	}
@@ -834,6 +835,14 @@ func (d *Desk) guestChatFile(ctx context.Context, v *interaction, l *link, token
 		Size:       int64(len(data)),
 		DataBase64: res.DataBase64,
 	}, nil
+}
+
+func guestGramFallbackID(err error, filePath string, l *link) string {
+	var api *bridge.APIError
+	if !errors.As(err, &api) || (api.Code != "not_found" && api.Code != "guest_forbidden") || l.guest == nil || !l.guest.Features().Gram {
+		return ""
+	}
+	return gramDownloadMessageID(filePath)
 }
 
 func gramDownloadMessageID(rawPath string) string {
