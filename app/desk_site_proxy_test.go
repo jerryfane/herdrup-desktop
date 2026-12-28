@@ -71,6 +71,28 @@ func TestDeskSiteProxyLifecycleAndValidation(t *testing.T) {
 	}
 }
 
+func TestPublicPanelTabLifetime(t *testing.T) {
+	d := &Desk{}
+	attachOwnerSiteView(d, "view", "p1")
+	defer d.closeSitesAndPages()
+	for _, origin := range []string{"file:///home", "https://user@example.com", "https://example.com/a", "http://127.0.0.1", "http://[::1]", "http://10.2.3.4", "http://169.254.169.254"} {
+		if _, err := d.SiteOpenPublicTab("view", origin, "mygo://app"); err == nil {
+			t.Errorf("should not preview %q", origin)
+		}
+	}
+	h, err := d.SiteOpenPublicTab("view", "https://example.org", "mygo://app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.isAllowedSiteFrameURL(h.StartURL) || d.isAllowedSiteFrameURL("https://example.org") {
+		t.Fatal("only the tab's own loopback address should be allowed in the app")
+	}
+	d.closeSitesAndPagesForPane("view", "p1")
+	if d.isAllowedSiteFrameURL(h.StartURL) {
+		t.Fatal("website remained accessible after closing the pane")
+	}
+}
+
 func TestDeskSiteOpenTabRejectsBadAppOrigin(t *testing.T) {
 	d := &Desk{}
 	attachOwnerSiteView(d, "w1:p1", "w1:p1")
@@ -320,6 +342,9 @@ func TestP2DeskSiteProxyBlocksGuestsAndFederatedAgents(t *testing.T) {
 	if _, err := dGuest.SiteOpenTab(ctx, "tok-guest", "site_1", "mygo://localhost"); err == nil {
 		t.Fatal("guest SiteOpenTab succeeded, want error")
 	}
+	if _, err := dGuest.SiteOpenPublicTab("tok-guest", "https://example.org", "mygo://localhost"); err == nil {
+		t.Fatal("guest could start a public site preview")
+	}
 
 	// 2. Federated peer agent (own == false) must be denied.
 	dFed := newDesk(t.TempDir())
@@ -340,6 +365,9 @@ func TestP2DeskSiteProxyBlocksGuestsAndFederatedAgents(t *testing.T) {
 	}
 	if _, err := dFed.SiteList(ctx, "tok-fed"); err == nil {
 		t.Fatal("federated SiteList succeeded, want error")
+	}
+	if _, err := dFed.SiteOpenPublicTab("tok-fed", "https://example.org", "mygo://localhost"); err == nil {
+		t.Fatal("federated agent could start a public site preview")
 	}
 
 	// 3. Direct owner agent (own == true, not guest) is allowed.

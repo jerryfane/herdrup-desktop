@@ -139,6 +139,9 @@
  white-space: nowrap;
 }
 .panel-tabs-strip {
+ container-type: inline-size;
+ --add-width: var(--size-control);
+ --tab-cap: 196px;
  display: flex;
  align-items: center;
  gap: var(--space-stack-small);
@@ -161,8 +164,8 @@
  display: inline-flex;
  align-items: center;
  flex: none;
- /* A percentage here makes the strip reserve the untruncated title's width. */
- max-width: 196px;
+ /* Size against the strip, not the list whose intrinsic width depends on us. */
+ max-width: min(var(--tab-cap), 100cqi - var(--add-width) - var(--space-stack-small));
  border-radius: 999px;
  border: var(--size-hairline) solid transparent;
  color: var(--color-text-dim);
@@ -697,7 +700,7 @@
 /* Responsive container & touch rules */
 @container tools (max-width: 420px) {
  .panel-header { padding: var(--space-stack-small) var(--space-stack-medium); }
- .panel-tab { max-width: 148px; }
+ .panel-tabs-strip { --tab-cap: 148px; }
 }
 @container tools (max-width: 290px) {
  .panel-files-grid { grid-template-columns: 1fr; }
@@ -708,6 +711,7 @@
  .panel-tab-btn,
  .panel-float-btn { min-height: 44px; min-width: 44px; }
 }
+.chat-tools.is-sheet .panel-tabs-strip { --add-width: max(40px, var(--size-control)); }
 .chat-tools.is-sheet .panel-add-btn,
 .chat-tools.is-sheet .panel-icon-btn,
 .chat-tools.is-sheet .panel-float-btn { min-height: 40px; min-width: 40px; }

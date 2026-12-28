@@ -28,6 +28,7 @@ export interface OpenSiteTabOptions {
   backend?: SiteBrowserBackend;
   agentOpened?: AgentOpenedNotice;
   initialUrl?: string;
+  onSiteChanged?: (host: string | null) => void;
   /** When hosted inside ChatTools, let the host floatBar render viewer controls instead of duplicating the pill. */
   embedControlsInHost?: boolean;
   onSendComment?: (message: string, attachments: { name: string; blob: Blob }[]) => Promise<void> | void;
@@ -72,6 +73,8 @@ function buildToolbarIcon(id: string): SVGSVGElement {
   } else if (id === "reload") {
     add("path", { d: "M13 8a5 5 0 1 1-1.4-3.5" });
     add("path", { d: "M13 3.2v3.3H9.7" });
+  } else if (id === "outside") {
+    add("path", { d: "M4 12L12 4M5 4h7v7" });
   } else if (id === "width") {
     add("rect", { x: "4.5", y: "2", width: "7", height: "12", rx: "1.5" });
     add("line", { x1: "7.2", y1: "11.8", x2: "8.8", y2: "11.8" });
@@ -156,6 +159,9 @@ function createDefaultBackend(): SiteBrowserBackend {
         await Desk.siteCloseTab(tabId);
       }
     },
+    async openPublicTab(token: string, origin: string, appOrigin: string) {
+      return await Desk.siteOpenPublicTab(token, origin, appOrigin);
+    },
     async openPublicSite(url: string) {
       if (isNative && platformKind === "desktop") {
         await Desk.siteOpenPublic(url);
@@ -236,6 +242,7 @@ export function openSiteTab(
   let iframe: HTMLIFrameElement | null = null;
   let activeHandle: SiteTabHandle | null = null;
   let activeSite: SiteInfo | null = null;
+  let publicOrigin = "";
   let activeSiteStopped = false;
   let sites: SiteInfo[] = [];
   let selectedSiteId = siteId ?? "";
@@ -263,7 +270,7 @@ export function openSiteTab(
   let listSeq = 0;
   let openingSite: { siteId: string; promise: Promise<void> } | null = null;
   let navSeq = 0;
-  let pendingRenewCount = 0;
+  let renewing = 0;
   let pendingNavFallback: { nonce: string; timer: ReturnType<typeof setTimeout> } | null = null;
   let disposed = false;
   const controlListeners = new Set<() => void>();
@@ -277,10 +284,12 @@ export function openSiteTab(
 
   const currentVisitedPath = (): string => siteHistory.currentPath();
 
+  const displayAddress = (path: string) =>
+    (publicOrigin || activeSite?.host_label || "") + (path === "/" ? "" : path);
+
   const syncAddressBar = (relPath: string) => {
-    const currentSite = sites.find((s) => s.id === selectedSiteId) ?? activeSite;
-    if (currentSite && document.activeElement !== addrInput) {
-      addrInput.value = `${currentSite.host_label}${relPath === "/" ? "" : relPath}`;
+    if ((publicOrigin || activeSite) && document.activeElement !== addrInput) {
+      addrInput.value = displayAddress(relPath);
     }
   };
 
@@ -384,6 +393,10 @@ export function openSiteTab(
     unsubTabNav = null;
     const prev = activeHandle;
     activeHandle = null;
+    renewing = 0;
+    iframe?.removeEventListener("load", onIframeLoad);
+    iframe?.remove();
+    iframe = null;
     if (prev) {
       try {
         await backend.closeTab(prev.tabId);
@@ -393,8 +406,8 @@ export function openSiteTab(
     }
   };
 
-  const openLocalSite = async (
-    targetSite: SiteInfo,
+  const openSite = async (
+    targetSite: SiteInfo | URL,
     initialPath = "/",
     openOpts?: { preserveHistory?: boolean },
   ) => {
@@ -402,21 +415,26 @@ export function openSiteTab(
     const seq = ++openSeq;
     const run = async () => {
       const cleanPath = normalizeSitePath(initialPath);
-      selectedSiteId = targetSite.id;
-      activeSite = targetSite;
+      activeSite = targetSite instanceof URL ? null : targetSite;
+      publicOrigin = targetSite instanceof URL ? targetSite.origin : "";
+      selectedSiteId = activeSite?.id ?? "";
       activeSiteStopped = false;
+      opts.onSiteChanged?.(targetSite instanceof URL ? targetSite.host : null);
       const openAct = openOpts?.preserveHistory
         ? siteHistory.resetForNewProxy()
         : siteHistory.open(cleanPath);
       const targetPath = openAct.action === "proxy" ? openAct.path : cleanPath;
-      addrInput.value = `${targetSite.host_label}${targetPath === "/" ? "" : targetPath}`;
-      showStatus("Connecting…", `Opening ${targetSite.host_label}`);
+      addrInput.value = displayAddress(targetPath);
+      showStatus("Connecting…", `Opening ${publicOrigin || activeSite?.host_label}`);
+      renderSiteSelect();
 
       await closeActiveProxy();
       if (disposed || openSeq !== seq) return;
 
       try {
-        const handle = await backend.openTab(paneId, targetSite.id, appOrigin);
+        const handle = targetSite instanceof URL
+          ? await backend.openPublicTab!(paneId, targetSite.origin, appOrigin)
+          : await backend.openTab(paneId, targetSite.id, appOrigin);
         if (disposed || openSeq !== seq || activeSiteStopped) {
           if (openSeq === seq) openingSite = null;
           try {
@@ -430,7 +448,7 @@ export function openSiteTab(
         unsubTabNav =
           backend.onTabNavigated?.(handle.tabId, (navPath, loadId) => {
             if (disposed || activeHandle?.tabId !== handle.tabId) return;
-            if (pendingRenewCount > 0) return;
+            if (renewing) return;
             if (siteHistory.onDocLoad(navPath, loadId)) historyChanged();
           }) ?? null;
         const startUrl =
@@ -445,14 +463,14 @@ export function openSiteTab(
         const msg = err instanceof Error ? err.message : "Could not open site.";
         showStatus("Couldn't open site", msg, {
           label: "Try again",
-          run: () => void openLocalSite(targetSite, cleanPath, openOpts),
-        });
+          run: () => void openSite(targetSite, cleanPath, openOpts),
+        }, targetSite instanceof URL ? outsideAction() : undefined);
       }
     };
     const promise = run().finally(() => {
       if (openingSite?.promise === promise) openingSite = null;
     });
-    openingSite = { siteId: targetSite.id, promise };
+    openingSite = targetSite instanceof URL ? null : { siteId: targetSite.id, promise };
     await promise;
   };
 
@@ -477,7 +495,7 @@ export function openSiteTab(
     const clean = normalizeSitePath(targetPath);
     const seq = ++navSeq;
     const current = () => !disposed && activeHandle?.tabId === handle.tabId && navSeq === seq;
-    pendingRenewCount++;
+    renewing = seq;
     try {
       const freshUrl = await backend.navigateTab(handle.tabId, clean);
       if (!current()) return;
@@ -491,7 +509,7 @@ export function openSiteTab(
         run: reload,
       });
     } finally {
-      pendingRenewCount--;
+      if (renewing === seq) renewing = 0;
     }
   };
 
@@ -515,10 +533,7 @@ export function openSiteTab(
     const raw = relPath.startsWith("/") ? relPath : `/${relPath}`;
     const act = siteHistory.navigateTyped(raw);
     if (act.action !== "proxy") return;
-    const currentSite = sites.find((s) => s.id === selectedSiteId) ?? activeSite;
-    if (currentSite) {
-      addrInput.value = `${currentSite.host_label}${act.path === "/" ? "" : act.path}`;
-    }
+    addrInput.value = displayAddress(act.path);
     void navigateViaProxy(act.path);
     notifyControls();
   };
@@ -527,10 +542,7 @@ export function openSiteTab(
     if (!activeHandle || !iframe) return;
     const act = siteHistory.back();
     if (act.action === "none") return;
-    const currentSite = sites.find((s) => s.id === selectedSiteId) ?? activeSite;
-    if (currentSite) {
-      addrInput.value = `${currentSite.host_label}${act.path === "/" ? "" : act.path}`;
-    }
+    addrInput.value = displayAddress(act.path);
     notifyControls();
     if (act.action === "helper_back") {
       sendNavWithFallback({ type: "herdrup-nav-back" }, () => {
@@ -622,24 +634,34 @@ export function openSiteTab(
     notifyControls();
   };
 
+  const outsideAction = () => ({
+    label: "Open in separate window",
+    run: () => {
+      const url = displayAddress(currentVisitedPath());
+      void backend.openPublicSite(url).catch(() => {
+        if (!disposed && displayAddress(currentVisitedPath()) === url) {
+          showStatus("Couldn't open window", "Try loading the site again.", { label: "Reload", run: reload });
+        }
+      });
+    },
+  });
+
   const handlePublicUrl = async (url: string) => {
     addrInput.value = url;
-    const plat = backend.platform();
-    if (plat === "desktop") {
-      try {
-        await backend.openPublicSite(url);
-        showStatus(
-          "Opened in a clean window",
-          `${url} opened in a separate window with no cookies or app access.`,
-          {
-            label: "Open again",
-            run: () => void backend.openPublicSite(url),
-          },
-        );
+    if (backend.platform() === "desktop" && backend.openPublicTab) {
+      if (!URL.canParse(url)) {
+        showStatus("Invalid address", "Enter an http or https website address.");
         return;
-      } catch {
-        // Fall through to honest external browser fallback.
       }
+      const target = new URL(url);
+      if (target.username || target.password) {
+        showStatus("Invalid address", "Enter a website address without a username or password.");
+        return;
+      }
+      const path = target.pathname + target.search + target.hash;
+      if (target.origin === publicOrigin && activeHandle) navigateRelative(path);
+      else await openSite(target, path);
+      return;
     }
     showStatus(
       "This site can't open inside the page",
@@ -676,14 +698,17 @@ export function openSiteTab(
       navigateRelative(parsed.path);
       return;
     }
+    const seq = ++openSeq;
     try {
       const opened = await backend.openPort(paneId, parsed.port);
+      if (disposed || seq !== openSeq) return;
       if (!sites.some((s) => s.id === opened.site.id)) {
         sites = [...sites, opened.site];
         renderSiteSelect();
       }
-      await openLocalSite(opened.site, parsed.path);
+      await openSite(opened.site, parsed.path);
     } catch (err) {
+      if (disposed || seq !== openSeq) return;
       const msg = err instanceof Error ? err.message : "Port could not be opened.";
       showStatus("Port unavailable", msg);
     }
@@ -699,13 +724,20 @@ export function openSiteTab(
       displayed.unshift({ site: activeSite, stopped: true });
     }
     // With 0 or 1 site, hide the site picker so the address bar is not duplicated.
-    if (displayed.length < 2) {
+    if (displayed.length < (publicOrigin ? 1 : 2)) {
       siteSelect.hidden = true;
       siteSelect.disabled = true;
       return;
     }
     siteSelect.hidden = false;
     siteSelect.disabled = false;
+    if (publicOrigin) {
+      const current = el("option", "", "Running locally");
+      current.value = "";
+      current.disabled = true;
+      current.selected = true;
+      siteSelect.append(current);
+    }
     const hostCounts = new Map<string, number>();
     for (const { site: s } of displayed) {
       hostCounts.set(s.host_label, (hostCounts.get(s.host_label) ?? 0) + 1);
@@ -745,7 +777,7 @@ export function openSiteTab(
       }
       return;
     }
-    await openLocalSite(
+    await openSite(
       exact,
       preserveHistory ? targetPath : "/",
       preserveHistory ? { preserveHistory: true } : undefined,
@@ -772,7 +804,7 @@ export function openSiteTab(
       }
       const samePort = sites.find((s) => s.port === target.port);
       if (samePort) {
-        await openLocalSite(samePort, targetPath, { preserveHistory: true });
+        await openSite(samePort, targetPath, { preserveHistory: true });
         return;
       }
       renderSiteSelect();
@@ -820,6 +852,7 @@ export function openSiteTab(
   };
 
   const showIdleOrOpenSite = async () => {
+    if (publicOrigin) return;
     if (activeSite) {
       const exact = sites.find((s) => s.id === activeSite!.id);
       if (exact) {
@@ -839,7 +872,7 @@ export function openSiteTab(
       return;
     }
     const chosen = sites.find((s) => s.id === selectedSiteId) ?? sites[0]!;
-    await openLocalSite(chosen);
+    await openSite(chosen);
   };
 
   const refreshSites = async () => {
@@ -861,11 +894,11 @@ export function openSiteTab(
           }
           // Only a site already in the agent's own site list opens at once.
           const matched =
-            (selectedSiteId ? sites.find((s) => s.id === selectedSiteId) : undefined) ??
+            (parsed.kind !== "public" && selectedSiteId ? sites.find((s) => s.id === selectedSiteId) : undefined) ??
             (parsed.kind === "localhost_port" ? sites.find((s) => s.port === parsed.port) : undefined);
           if (matched) {
             showAgentBanner(opts.agentOpened);
-            await openLocalSite(matched, parsed.kind === "localhost_port" ? parsed.path : "/");
+            await openSite(matched, parsed.kind === "localhost_port" ? parsed.path : "/");
             return;
           }
           // Anything else requires explicit user consent via a quiet card (once).
@@ -876,7 +909,9 @@ export function openSiteTab(
           const displayHost = formatHostForConsent(reqUrl, parsed);
           const detail =
             parsed.kind === "public"
-              ? "Public websites open outside Herdrup in a separate window."
+              ? backend.platform() === "desktop"
+                ? "This website will open in the side panel and receive a request from your computer."
+                : "This website opens in your browser."
               : "This address is not in this agent's running sites. Allow it only if you expect it.";
           showStatus(
             `${agentName} wants to open ${displayHost}`,
@@ -906,7 +941,7 @@ export function openSiteTab(
       }
       await showIdleOrOpenSite();
     } catch (err) {
-      if (disposed || listSeq !== seq) return;
+      if (disposed || listSeq !== seq || publicOrigin) return;
       const msg = err instanceof Error ? err.message : "Could not list sites.";
       showStatus("Sites unavailable", msg, {
         label: "Retry",
@@ -939,6 +974,9 @@ export function openSiteTab(
         value: phoneWidth ? "phone" : "desktop",
         run: togglePhoneWidth,
       });
+    }
+    if (publicOrigin) {
+      list.push({ id: "outside", icon: "arrow.up.right", ...outsideAction() });
     }
     list.push({
       id: "comment",
@@ -984,12 +1022,14 @@ export function openSiteTab(
 
   siteSelect.addEventListener("change", () => {
     const target = sites.find((s) => s.id === siteSelect.value);
-    if (target) void openLocalSite(target);
+    if (target) void openSite(target);
   });
 
   addrForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
     addrInput.blur();
+    pendingInitialUrl = "";
+    awaitingAgentConsent = false;
     void submitAddress(addrInput.value);
   });
 

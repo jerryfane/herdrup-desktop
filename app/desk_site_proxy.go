@@ -381,6 +381,23 @@ var (
 	}
 )
 
+// SiteOpenPublicTab opens one public origin in the desktop side panel.
+func (d *Desk) SiteOpenPublicTab(token, origin, appOrigin string) (siteproxy.TabHandle, error) {
+	if runtime.GOOS == "android" {
+		return siteproxy.TabHandle{}, errors.New("open public sites in your browser on Android")
+	}
+	if _, _, err := d.siteView(token); err != nil {
+		return siteproxy.TabHandle{}, err
+	}
+	return d.siteState().mgr.OpenPublicTab(origin, siteproxy.TabOptions{
+		PaneID:    token,
+		AppOrigin: appOrigin,
+		OnNavigate: func(tabID, path string, loadID uint64) {
+			broadcastSiteTabNavigated(SiteTabNavigation{TabID: tabID, Path: path, LoadID: loadID})
+		},
+	})
+}
+
 // SiteOpenPublic opens a public http(s) website in its own clean untrusted
 // ephemeral window on desktop (SPEC-step3-4 §8.5). Android returns an explicit
 // fallback error so the UI offers the system browser.
