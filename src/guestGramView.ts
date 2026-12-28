@@ -18,6 +18,9 @@ function feedStatus(snaps: GramSnapshot[], posting: GramSnapshot | undefined, di
   if (g.status && g.statusKind !== "ack" && g.statusKind !== "refresh") {
    if (g === posting) return g.status;
    action ??= g.status;
+  } else if (g.phase === "unavailable" && g.unavailable) {
+   // A loaded sibling hides the unavailable panel, not the failed read.
+   if (snaps.length > 1 && (!refresh || g === posting)) refresh = g.unavailable;
   } else if (g.statusKind === "refresh") {
    if (!refresh || g === posting) refresh = g.status;
   } else if (g.status && (!ack || g === posting)) {
