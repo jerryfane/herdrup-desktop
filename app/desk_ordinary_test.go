@@ -208,3 +208,70 @@ func TestOrdinaryHerdrConnectsAndPollsTerminal(t *testing.T) {
 
 	d.StopTerminal("tok1", "stream1")
 }
+
+func TestOrdinaryHerdrUpgradeWhileConnected(t *testing.T) {
+	var upgraded atomic.Bool
+	d, srv := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				if upgraded.Load() {
+					return map[string]any{
+						"type": "pong", "version": "0.9.6", "protocol": 22,
+						"capabilities": map[string]any{
+							"api_bridge_multi": true,
+							"server_update":    false,
+						},
+					}, nil
+				}
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{
+						"live_handoff": true,
+					},
+				}, nil
+			case "agent.list":
+				return map[string]any{"type": "agent_list", "agents": []map[string]any{}}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	b := d.Board()
+	if b == nil {
+		t.Fatal("expected board")
+	}
+	if !d.State().OrdinaryHerdr {
+		t.Fatalf("initial state = %+v, want OrdinaryHerdr=true", d.State())
+	}
+	if err := d.OpenSettings(b.MachineID, b.Session, "set-upg"); err != nil {
+		t.Fatalf("OpenSettings: %v", err)
+	}
+
+	// Host upgrades to our fork while the app stays connected.
+	srv.UpgradeToFork()
+	upgraded.Store(true)
+
+	raw, err := d.SettingsServerUpdate(context.Background(), "set-upg", true)
+	if err != nil {
+		t.Fatalf("SettingsServerUpdate: %v", err)
+	}
+	var upd serverUpdateState
+	if err := json.Unmarshal([]byte(raw), &upd); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if upd.Version != "0.9.6" {
+		t.Fatalf("version = %q, want 0.9.6", upd.Version)
+	}
+	if upd.OrdinaryHerdr {
+		t.Fatalf("first refresh after upgrade still reported OrdinaryHerdr=true: %+v", upd)
+	}
+	if st := d.State(); st.OrdinaryHerdr {
+		t.Fatalf("ConnState still has OrdinaryHerdr=true after upgrade refresh: %+v", st)
+	}
+}

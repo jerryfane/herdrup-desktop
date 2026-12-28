@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -107,14 +108,16 @@ func updateOffer(s serverUpdateState) bool {
 
 // refresh must be called under op. It never erases a running attempt; a
 // finished one stays until a newer build than it installed is offered.
-func (d *Desk) refreshUpdate(ctx context.Context, u *serverUpdate, client *engine.Client, ordinary bool) error {
+func (d *Desk) refreshUpdate(ctx context.Context, u *serverUpdate, client *engine.Client, bc *bridge.Client) error {
 	pong, err := client.Ping(ctx)
 	if err != nil {
 		return err
 	}
+	ordinary := bc != nil && bc.UsingRemoteBridge()
 	u.mu.Lock()
 	u.state.Known, u.state.Capabilities, u.state.Version, u.state.OrdinaryHerdr = true, pong.Capabilities, pong.Version, ordinary
 	u.mu.Unlock()
+	d.syncOrdinaryHerdr(u.machine, u.session, bc, pong, ordinary)
 	if pong.Capabilities == nil || !pong.Capabilities.ServerUpdate {
 		return nil
 	}
@@ -164,8 +167,7 @@ func (d *Desk) SettingsServerUpdate(ctx context.Context, token string, refresh b
 	if refresh {
 		u.op.Lock()
 		ctx, cancel := viewRequest(ctx, view.ctx)
-		ordinary := view.at.client != nil && view.at.client.UsingRemoteBridge()
-		err = d.refreshUpdate(ctx, u, view.client, ordinary)
+		err = d.refreshUpdate(ctx, u, view.client, view.at.client)
 		cancel()
 		u.op.Unlock()
 		if err != nil {
@@ -265,8 +267,7 @@ func (d *Desk) RecheckSettingsServerUpdate(ctx context.Context, token string, lo
 	u.mu.Unlock()
 	ctx, cancel := viewRequest(ctx, view.ctx)
 	defer cancel()
-	ordinary := view.at.client != nil && view.at.client.UsingRemoteBridge()
-	if err = d.refreshUpdate(ctx, u, view.client, ordinary); err != nil {
+	if err = d.refreshUpdate(ctx, u, view.client, view.at.client); err != nil {
 		u.mu.Lock()
 		u.state.Flow, u.state.Attempt = old.Flow, old.Attempt
 		u.mu.Unlock()
@@ -284,18 +285,41 @@ func (d *Desk) RecheckSettingsServerUpdate(ctx context.Context, token string, lo
 	return nil
 }
 
-func (d *Desk) updateClient(u *serverUpdate) *engine.Client {
+func (d *Desk) syncOrdinaryHerdr(machine, session string, bc *bridge.Client, pong herdrapi.ResponseResultPong, ordinary bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l := d.link
+	if l == nil || l.guest != nil || l.id != machine || sessionKey(l.session) != session {
+		return
+	}
+	if bc != nil && l.client != bc {
+		return
+	}
+	if d.state.Phase != "connected" || d.state.OrdinaryHerdr == ordinary {
+		return
+	}
+	if pong.Capabilities != nil {
+		l.caps = pong.Capabilities
+	}
+	s := d.state
+	s.OrdinaryHerdr = ordinary
+	s.Herdr = fmt.Sprintf("herdr %s · protocol %d", pong.Version, pong.Protocol)
+	d.state = s
+	StateChanged.Broadcast(s)
+}
+
+func (d *Desk) updateClient(u *serverUpdate) (*engine.Client, *bridge.Client) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
 	if l == nil || l.guest != nil || l.id != u.machine || sessionKey(l.session) != u.session {
-		return nil
+		return nil, nil
 	}
 	client, err := l.engineLocked()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return client
+	return client, l.client
 }
 
 func (d *Desk) followUpdate(u *serverUpdate) {
@@ -303,7 +327,7 @@ func (d *Desk) followUpdate(u *serverUpdate) {
 	for {
 		answered, other := false, false
 		var attempt *herdrapi.UpdateAttempt
-		if client := d.updateClient(u); client != nil {
+		if client, _ := d.updateClient(u); client != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			status, err := client.UpdateStatus(ctx)
 			cancel()
@@ -320,10 +344,10 @@ func (d *Desk) followUpdate(u *serverUpdate) {
 				u.mu.Unlock()
 				// Refresh the running build/capabilities after the handoff. The
 				// old connection is never reused and a different host is ignored.
-				if client := d.updateClient(u); client != nil {
+				if client, bc := d.updateClient(u); client != nil {
 					u.op.Lock()
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					_ = d.refreshUpdate(ctx, u, client, false)
+					_ = d.refreshUpdate(ctx, u, client, bc)
 					cancel()
 					u.op.Unlock()
 				}
