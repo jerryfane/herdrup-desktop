@@ -32,7 +32,7 @@ export interface CommentSurfaceDescriptor {
   /** Resolve the actual file surface under the pointer, not the toolbar's current page. */
   filePath?: string;
   getMediaAt?: (clientX: number, clientY: number) =>
-    { element: HTMLImageElement | HTMLCanvasElement; page?: number } | null;
+    { element: HTMLImageElement | HTMLCanvasElement; page?: number; viewport?: HTMLElement } | null;
   /** Preferred native screenshot cropper (Desk.SiteCaptureCrop -> Page.CapturePage). */
   captureCrop?: (rect: { x: number; y: number; width: number; height: number }) => Promise<Blob | null>;
   /** Called when the user confirms sending the previewed comment batch. */
@@ -421,10 +421,14 @@ export class CommentOverlay {
       const box = media.element.getBoundingClientRect();
       const left = box.left - bounds.left;
       const top = box.top - bounds.top;
-      const x = Math.max(localRect.x, left);
-      const y = Math.max(localRect.y, top);
-      const w = Math.min(localRect.x + localRect.w, left + box.width) - x;
-      const h = Math.min(localRect.y + localRect.h, top + box.height) - y;
+      const viewport = media.viewport;
+      const clip = viewport?.getBoundingClientRect();
+      const clipX = viewport && clip ? clip.left + viewport.clientLeft - bounds.left : left;
+      const clipY = viewport && clip ? clip.top + viewport.clientTop - bounds.top : top;
+      const x = Math.max(localRect.x, left, clipX);
+      const y = Math.max(localRect.y, top, clipY);
+      const w = Math.min(localRect.x + localRect.w, left + box.width, clipX + (viewport?.clientWidth ?? box.width)) - x;
+      const h = Math.min(localRect.y + localRect.h, top + box.height, clipY + (viewport?.clientHeight ?? box.height)) - y;
       if (w <= 0 || h <= 0) return this.hidePopover();
       localRect = { x, y, w, h };
       const normalizedRect = {

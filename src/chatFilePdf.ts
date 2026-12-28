@@ -449,7 +449,7 @@ export function createPdfViewer(
     getMediaAt: (x, y) => {
       for (const element of document.elementsFromPoint(x, y)) {
         if (element instanceof HTMLCanvasElement && scroller.contains(element)) {
-          return { element, page: Number(element.parentElement?.dataset.page) };
+          return { element, page: Number(element.dataset.page), viewport: scroller };
         }
       }
       return null;
@@ -493,6 +493,7 @@ export function createPdfViewer(
 
       const canvas = document.createElement("canvas");
       canvas.className = "cf-pdf-canvas";
+      canvas.dataset.page = String(pageNum);
       canvas.width = metrics.canvasWidth;
       canvas.height = metrics.canvasHeight;
       canvas.style.width = `${metrics.cssWidth}px`;

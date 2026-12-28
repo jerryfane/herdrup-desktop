@@ -430,6 +430,26 @@ describe("SiteHistory table tests", () => {
     expect(h.back()).toEqual({ action: "proxy", path: "/old" });
   });
 
+  test("Back retains a finished helperless page despite an unresolved older iframe", () => {
+    for (const helper of ["before response", "before load", "after load", "none"]) {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 1);
+      h.onHelperAlive(1, "/old");
+      h.onDocLoad("/slow-frame", 2);
+      h.onDocLoad("/plain", 3);
+      h.onLeaving(1);
+      h.onFrameLoad();
+      if (helper === "before response") h.onHelperAlive(4, "/next");
+      h.onDocLoad("/next", 4);
+      if (helper === "before load") h.onHelperAlive(4, "/next");
+      h.onFrameLoad();
+      if (helper === "after load") h.onHelperAlive(4, "/next");
+      expect(h.entries.map(e => e.path)).toEqual(["/old", "/plain", "/next"]);
+      expect(h.back()).toEqual({ action: "proxy", path: "/plain" });
+    }
+  });
+
   test("#1524 variant C: outer frame load between child responses does not seal top navigation", () => {
     for (const childrenFirst of [false, true]) {
       const h = new SiteHistory();
