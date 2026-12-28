@@ -368,6 +368,13 @@ export class SiteHistory {
   /** A finished outer frame can navigate again without any helper (e.g. plain HTML). */
   onFrameLoad(): void {
     if (this.activeLoadId === null || this.leftLoads.has(this.activeLoadId)) return;
+    // A second outer completion can precede its own helper. The previous
+    // visit is now part of the base, not something that helper can undo.
+    if (this.provisionalSlot && this.finishedLoadId !== null && this.activeLoadId > this.finishedLoadId) {
+      this.priorFinishedLoadId = this.finishedLoadId;
+      this.provisionalSlot = null;
+      this.awaitingReplacement = false;
+    }
     if (this.priorFinishedLoadId !== null && this.activeLoadId > this.priorFinishedLoadId) {
       this.minValidLoadId = Math.max(this.minValidLoadId, this.priorFinishedLoadId + 1);
       this.priorFinishedLoadId = null;

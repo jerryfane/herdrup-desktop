@@ -431,7 +431,7 @@ describe("SiteHistory table tests", () => {
   });
 
   test("Back retains a finished helperless page despite an unresolved older iframe", () => {
-    for (const helperFirst of [true, false]) {
+    for (const helper of ["before response", "before load", "after load", "none"]) {
       const h = new SiteHistory();
       h.open("/old");
       h.onDocLoad("/old", 1);
@@ -440,10 +440,11 @@ describe("SiteHistory table tests", () => {
       h.onDocLoad("/plain", 3);
       h.onLeaving(1);
       h.onFrameLoad();
-      if (helperFirst) h.onHelperAlive(4, "/next");
+      if (helper === "before response") h.onHelperAlive(4, "/next");
       h.onDocLoad("/next", 4);
-      if (!helperFirst) h.onHelperAlive(4, "/next");
+      if (helper === "before load") h.onHelperAlive(4, "/next");
       h.onFrameLoad();
+      if (helper === "after load") h.onHelperAlive(4, "/next");
       expect(h.entries.map(e => e.path)).toEqual(["/old", "/plain", "/next"]);
       expect(h.back()).toEqual({ action: "proxy", path: "/plain" });
     }
