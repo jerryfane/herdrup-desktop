@@ -284,7 +284,8 @@ func (p *TabProxy) RenewStartURL(nextPath string) string {
 	p.startExpiresAt = time.Now().Add(defaultStartLinkTTL)
 	p.startUsed = false
 	p.startMu.Unlock()
-	return p.origin + bootstrapPath + "?t=" + tok + "&next=" + url.QueryEscape(clean)
+	minLoadID := p.docLoadSeq.Load() + 1
+	return p.origin + bootstrapPath + "?t=" + tok + "&next=" + url.QueryEscape(clean) + "&gen=" + strconv.FormatUint(minLoadID, 10)
 }
 
 // Close shuts down the loopback listener, drops all active HTTP/WS tunnels,
@@ -1658,11 +1659,24 @@ function buildSelector(el){
 function ackNav(ev){
  try{window.parent.postMessage({type:"herdrup-nav-ack",loadId:LOAD_ID},ev.origin);}catch(_){}
 }
+var pingTimers=[];
+window.addEventListener("pagehide",function(){
+ for(var i=0;i<pingTimers.length;i++)clearTimeout(pingTimers[i]);
+ pingTimers.length=0;
+});
 window.addEventListener("message",function(ev){
  if(ev.source!==window.parent)return;
  if(APP_ORIGIN!=="*"&&ev.origin!==APP_ORIGIN)return;
  const d=ev.data;
  if(!d)return;
+ if(d.type==="herdrup-ping"&&typeof d.probeLoadId==="number"&&d.probeLoadId!==LOAD_ID){
+  var pid=d.probeLoadId;
+  var orig=ev.origin;
+  pingTimers.push(setTimeout(function(){
+   try{window.parent.postMessage({type:"herdrup-still-alive",loadId:LOAD_ID,ignoredLoadId:pid},orig);}catch(_){}
+  },80));
+  return;
+ }
  if(d.type==="herdrup-phone-width"){
   let st=document.getElementById("__herdrup_phone_sb");
   if(d.enabled){

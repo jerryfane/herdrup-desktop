@@ -164,7 +164,12 @@ export class SiteHistory {
     return this.startProxyLoad(targetIndex, this.entries[targetIndex]!.path);
   }
 
-  /** Called if a helper_back command did not receive an ack and falls back to proxy navigation. */
+  /** Advances the minimum accepted loadId (e.g. from RenewStartURL's gen param) to drop stale in-flight reports. */
+  setMinValidLoadId(minLoadId: number): void {
+    if (Number.isInteger(minLoadId) && minLoadId > this.minValidLoadId) {
+      this.minValidLoadId = minLoadId;
+    }
+  }
   fallbackToProxy(): NavigationAction {
     if (this.index < 0 || this.index >= this.entries.length) {
       return { action: "none" };

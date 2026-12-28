@@ -425,9 +425,14 @@ export function openSiteTab(
       unsubTabNav =
         backend.onTabNavigated?.(handle.tabId, (navPath, loadId) => {
           if (disposed || activeHandle?.tabId !== handle.tabId) return;
+          const wasPending = siteHistory.pending !== null;
+          const prevLoadId = siteHistory.activeLoadId;
           if (siteHistory.onDocLoad(navPath, loadId)) {
             syncAddressBar(siteHistory.currentPath());
             notifyControls();
+            if (!wasPending && prevLoadId !== null && prevLoadId !== loadId) {
+              postToSiteFrame({ type: "herdrup-ping", probeLoadId: loadId });
+            }
           }
         }) ?? null;
       const startUrl =
@@ -470,6 +475,12 @@ export function openSiteTab(
       try {
         const freshUrl = await backend.navigateTab(handle.tabId, clean);
         if (disposed || activeHandle?.tabId !== handle.tabId || navSeq !== seq) return;
+        try {
+          const gen = Number(new URL(freshUrl).searchParams.get("gen") || 0);
+          if (gen > 0) siteHistory.setMinValidLoadId(gen);
+        } catch {
+          // Ignore non-URL mock strings.
+        }
         mountIframe(freshUrl);
         return;
       } catch {
@@ -560,6 +571,17 @@ export function openSiteTab(
       return;
     }
     if (ev.source !== iframe.contentWindow) return;
+    if (
+      d.type === "herdrup-still-alive" &&
+      typeof (d as { ignoredLoadId?: unknown }).ignoredLoadId === "number" &&
+      loadId > 0
+    ) {
+      if (siteHistory.onNestedLoad((d as { ignoredLoadId: number }).ignoredLoadId)) {
+        syncAddressBar(siteHistory.currentPath());
+        notifyControls();
+      }
+      return;
+    }
     if (d.type === "herdrup-nav-ack") {
       clearPendingNavFallback();
       siteHistory.onHelperAlive(loadId);
