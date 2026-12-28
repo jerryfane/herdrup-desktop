@@ -1648,9 +1648,7 @@ func (d *Desk) retireDetached(prev *link, x detached) {
 	x.remove()
 }
 
-// start connects to m, replacing any current connection. The link knows
-// its profile by m's local id, and names the machine to guests by m until
-// its connection reads the profile as saved then (desk_guest_relabel.go).
+// setOrdinaryLocked records whether machine is running ordinary herdr.
 func (d *Desk) setOrdinaryLocked(machine string, ordinary bool) {
 	if machine == "" {
 		return
@@ -1661,6 +1659,9 @@ func (d *Desk) setOrdinaryLocked(machine string, ordinary bool) {
 	d.ordinaryByMachine[machine] = ordinary
 }
 
+// start connects to m, replacing any current connection. The link knows
+// its profile by m's local id, and names the machine to guests by m until
+// its connection reads the profile as saved then (desk_guest_relabel.go).
 func (d *Desk) start(m Machine, password string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: machineID(m), profile: m.LocalID, session: m.Session, shareLabel: inviteLabel(m)}
