@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { ServerUpdateSettings, updateSuggestion } from "../src/settingsUpdates";
+import { settingsHostOffers } from "../src/shellModel";
 import { Desk } from "../src/mygo";
 import { NotSentError } from "../src/webguest/errors";
 
@@ -129,5 +130,25 @@ test("ordinary herdr shows no sidebar suggestion and one quiet line in machine s
     expect(root.hidden).toBe(false);
     expect(root.className).toContain("settings-ordinary-extra");
     expect(button(root, "server-ordinary-herdr-link")).toEqual(["Learn more", false]);
+  });
+});
+
+test("settingsHostOffers gates fork-only sections consistently in one place", () => {
+  const servedAll = { accounts: true, sharedAccess: true, serverUpdate: true };
+  expect(settingsHostOffers({ ordinaryHerdr: true }, servedAll, true, false, true, false)).toEqual({
+    accounts: false,
+    sharedAccess: false,
+    serverUpdate: true,
+    federation: false,
+    chatPreferences: false,
+    guestPrompts: false,
+  });
+  expect(settingsHostOffers({ ordinaryHerdr: false }, servedAll, true, false, true, false)).toEqual({
+    accounts: true,
+    sharedAccess: true,
+    serverUpdate: true,
+    federation: true,
+    chatPreferences: true,
+    guestPrompts: true,
   });
 });
