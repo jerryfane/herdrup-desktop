@@ -223,6 +223,12 @@ func newTabProxy(backend Backend, public *http.Transport, opts TabOptions) (*Tab
 		wsConns:        make(map[*websocket.Conn]struct{}),
 	}
 
+	if public != nil {
+		// OpenPublicTab has already validated the origin.
+		u, _ := url.Parse(upstreamOrigin)
+		p.jar.publicHost = strings.ToLower(u.Hostname())
+	}
+
 	limitedLn := newLimitListener(ln, maxConcurrentConns)
 	p.ln = limitedLn
 	p.srv = &http.Server{

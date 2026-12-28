@@ -85,7 +85,7 @@ type PreviewTab = {
 
 type PanelTab =
  | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer | null; slot: HTMLElement }
- | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string }
+ | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string; showingPublicSite?: boolean }
  | PreviewTab
  | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
 
@@ -609,6 +609,7 @@ export class ChatTools {
  private updateSiteTitle(id: string, host: string | null) {
   const tab = this.openTabs.find(t => t.id === id);
   if (tab?.kind !== "site") return;
+  tab.showingPublicSite = host !== null;
   tab.title = host || tab.label || (tab.port ? `localhost:${tab.port}` : "Website");
   this.renderHeader();
  }
@@ -684,7 +685,7 @@ export class ChatTools {
   setActiveCommentSender(this.actions.sendComment ?? null);
   const id = opts.port ? `site:port:${opts.port}` : opts.siteId ? `site:${opts.siteId}` : "site:browser";
   let existing = this.openTabs.find(t => t.id === id);
-  if (existing && (opts.initialUrl || opts.agentOpened)) {
+  if (existing && (opts.initialUrl || opts.agentOpened || (opts.siteId && existing.kind === "site" && existing.showingPublicSite))) {
    this.closeTab(existing.id);
    existing = undefined;
   }
