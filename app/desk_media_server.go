@@ -298,7 +298,7 @@ func (d *Desk) clearMediaRegistry() {
 	d.media.mu.Unlock()
 }
 
-func (d *Desk) newMediaHandler(secret string) http.Handler {
+func (d *Desk) newMediaHandler(loopbackSecret *string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -310,9 +310,9 @@ func (d *Desk) newMediaHandler(secret string) http.Handler {
 			return
 		}
 		token := rest
-		if secret != "" {
+		if loopbackSecret != nil {
 			gotSecret, tok, hasSlash := strings.Cut(rest, "/")
-			if !hasSlash || subtle.ConstantTimeCompare([]byte(gotSecret), []byte(secret)) != 1 {
+			if !hasSlash || *loopbackSecret == "" || subtle.ConstantTimeCompare([]byte(gotSecret), []byte(*loopbackSecret)) != 1 {
 				http.NotFound(w, r)
 				return
 			}
@@ -327,11 +327,11 @@ func (d *Desk) newMediaHandler(secret string) http.Handler {
 }
 
 func (d *Desk) mediaLoopbackHandler(secret string) http.Handler {
-	return d.newMediaHandler(secret)
+	return d.newMediaHandler(&secret)
 }
 
 func (d *Desk) mediaHandler() http.Handler {
-	return d.newMediaHandler("")
+	return d.newMediaHandler(nil)
 }
 
 func (d *Desk) serveMediaToken(w http.ResponseWriter, r *http.Request, token string) {

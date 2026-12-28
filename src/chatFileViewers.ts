@@ -30,7 +30,7 @@ import { createPdfViewer, renderPdfThumbnail } from "./chatFilePdf";
 import { parseCsv, type ParsedSheet } from "./chatFileCsv";
 import { openXlsxWorkbook, parseDocx, parsePptx, parseXlsx, type DocRun, type LazyXlsxWorkbook } from "./chatFileOffice";
 import { openZip } from "./chatFileZip";
-import { ChatFilePreview, decodeTextBytes } from "./chatFilePreview";
+import { ChatFilePreview, decodeTextBytes, mediaErrorMessage } from "./chatFilePreview";
 import { errorText } from "./errors";
 import { highlighted } from "./codeBlock";
 import { codeLanguage } from "./codeHighlighter";
@@ -516,29 +516,14 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
       // show their beginning cleanly instead of failing.
       if (!isXlsx) {
         const source = getChatFileSource();
-        const isFileChanged = (err: unknown) => err instanceof Error && err.message === "file_changed";
-        const loadCsvViaRanges = async (retried: boolean): Promise<boolean> => {
-          let st: { size: number; mime: string; version: string } | null = null;
-          try {
-            st = await source.stat(file, abort.signal);
-          } catch (err) {
-            if (abort.signal.aborted) return true;
-            if (!isRangeUnsupportedError(err)) throw err;
-            return false;
-          }
-          if (disposed || seq !== loadSeq) return true;
-          if (!st || st.size <= CSV_PREVIEW_BYTES) return false;
+        const { signal } = abort;
+        const loadCsvSnapshot = async (): Promise<boolean> => {
+          const st = await source.stat(file, signal);
+          if (signal.aborted) return true;
+          if (st.size <= CSV_PREVIEW_BYTES) return false;
 
-          let firstChunk: Awaited<ReturnType<typeof source.readRange>>;
-          try {
-            firstChunk = await source.readRange(file, 0, CSV_PREVIEW_BYTES, st.version, abort.signal);
-          } catch (err) {
-            if (abort.signal.aborted) return true;
-            if (isRangeUnsupportedError(err)) return false;
-            if (!retried && isFileChanged(err)) return loadCsvViaRanges(true);
-            throw err;
-          }
-          if (disposed || seq !== loadSeq) return true;
+          const firstChunk = await source.readRange(file, 0, CSV_PREVIEW_BYTES, st.version, signal);
+          if (signal.aborted) return true;
 
           const previewText = decodeTextBytes(firstChunk.bytes);
           const previewSheet = parseCsv(previewText, file.title || "Table", file.mime, {
@@ -553,33 +538,24 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
           notify();
 
           // Read remaining ranges up to CSV_MAX_VIEW_BYTES with live progress, then swap seamlessly.
-          // Pass isRetry = true so stat, the preview range, and remaining ranges share one retry boundary.
-          let prefix: Awaited<ReturnType<typeof readRangePrefix>>;
-          try {
-            prefix = await readRangePrefix(
-              source,
-              file,
-              CSV_MAX_VIEW_BYTES,
-              firstChunk.version || st.version,
-              st.size,
-              firstChunk.bytes,
-              abort.signal,
-              (done, total) => {
-                if (disposed || seq !== loadSeq) return;
-                const pct = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 0;
-                loadingProgressSuffix = ` · loading (${pct}%)…`;
-                const rowCount = Math.max(0, previewSheet.rows.length - 1);
-                const colCount = Math.max(1, previewSheet.rows[0]?.length ?? 1);
-                updateStatusBar(previewSheet, colCount, rowCount);
-              },
-              true,
-            );
-          } catch (err) {
-            if (abort.signal.aborted) return true;
-            if (!retried && isFileChanged(err)) return loadCsvViaRanges(true);
-            throw err;
-          }
-          if (disposed || seq !== loadSeq) return true;
+          const prefix = await readRangePrefix(
+            source,
+            file,
+            CSV_MAX_VIEW_BYTES,
+            firstChunk.version || st.version,
+            st.size,
+            firstChunk.bytes,
+            signal,
+            (done, total) => {
+              if (signal.aborted) return;
+              const pct = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 0;
+              loadingProgressSuffix = ` · loading (${pct}%)…`;
+              const rowCount = Math.max(0, previewSheet.rows.length - 1);
+              const colCount = Math.max(1, previewSheet.rows[0]?.length ?? 1);
+              updateStatusBar(previewSheet, colCount, rowCount);
+            },
+          );
+          if (signal.aborted) return true;
           loadedBytes = prefix.truncated ? undefined : prefix.bytes;
           loadingProgressSuffix = "";
           const fullText = decodeTextBytes(prefix.bytes);
@@ -592,7 +568,19 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
           notify();
           return true;
         };
-        if (await loadCsvViaRanges(false)) return;
+        // Retry the whole snapshot once, never join ranges from different versions.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            if (await loadCsvSnapshot()) return;
+            break;
+          } catch (err) {
+            if (signal.aborted) return;
+            loadingProgressSuffix = "";
+            if (isRangeUnsupportedError(err)) break;
+            if (attempt > 0 || !(err instanceof Error) || err.message !== "file_changed") throw err;
+          }
+        }
+        if (signal.aborted) return;
       }
 
       const loaded = await loadFileBytes(file, abort.signal, updateLoadingProgress);
@@ -758,13 +746,7 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
       media.addEventListener("error", () => {
         if (!disposed && seq === loadSeq) {
           broken = true;
-          const code = media.error?.code;
-          const reason = code === 4
-            ? new Error("Media format or codec is not supported by this browser.")
-            : code === 3
-              ? new Error("Media decoding failed.")
-              : null;
-          renderViewerError(root, `This ${isVideo ? "video" : "audio"} file could not be played. You can still save it.`, reason, { onRetry: () => { void loadMedia(); }, onSave, onShare });
+          renderViewerError(root, `${mediaErrorMessage(media.error?.code)} You can still save it.`, null, { onRetry: () => { void loadMedia(); }, onSave, onShare });
           notify();
         }
       });

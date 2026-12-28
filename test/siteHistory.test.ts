@@ -378,6 +378,91 @@ describe("SiteHistory table tests", () => {
     expect(internal.truncatedByLoad.size).toBeLessThanOrEqual(64);
     expect(internal.earlySpaEvents.size).toBeLessThanOrEqual(64);
   });
+
+  test("#1524 variant A: new page child before new top helper does not erase pending top navigation", () => {
+    for (const nestedFirst of [false, true]) {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 28);
+      h.onHelperAlive(28, "/old");
+
+      // New top page (29) and old page's late child (30) both arrive before pagehide.
+      expect(h.onDocLoad("/new-page", 29)).toBe(false);
+      expect(h.onDocLoad("/old-child", 30)).toBe(false);
+      h.onLeaving(28);
+      // New page's own child (31) reports before new page's top helper (29).
+      h.onDocLoad("/new-child", 31);
+      if (nestedFirst) h.onFrameLoad();
+
+      const reconcile = nestedFirst
+        ? [() => h.onNestedLoad(31), () => h.onHelperAlive(29, "/new-page")]
+        : [() => h.onHelperAlive(29, "/new-page"), () => h.onNestedLoad(31)];
+      for (const step of reconcile) step();
+
+      expect(h.entries.map((e) => e.path)).toEqual(["/old", "/new-page"]);
+      expect(h.currentPath()).toBe("/new-page");
+      expect(h.activeLoadId).toBe(29);
+      expect(h.isHelperAlive()).toBe(true);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/new-page" });
+    }
+  });
+
+  test("#1524 variant B: single old-frame candidate at pagehide does not become a bogus Back entry", () => {
+    const h = new SiteHistory();
+    h.open("/old");
+    h.onDocLoad("/old", 28);
+    h.onHelperAlive(28, "/old");
+
+    // Only one old-frame candidate is waiting when old page leaves.
+    expect(h.onDocLoad("/old-child", 29)).toBe(false);
+    h.onLeaving(28);
+    // Real new top page arrives and confirms afterwards (old frame never reports nested).
+    h.onDocLoad("/new-page", 30);
+    expect(h.onHelperAlive(30, "/new-page")).toBe(true);
+
+    expect(h.entries.map((e) => e.path)).toEqual(["/old", "/new-page"]);
+    expect(h.index).toBe(1);
+    expect(h.currentPath()).toBe("/new-page");
+    expect(h.activeLoadId).toBe(30);
+    expect(h.isHelperAlive()).toBe(true);
+    expect(h.reload()).toEqual({ action: "proxy", path: "/new-page" });
+    // Back returns directly to /old, not /old-child.
+    expect(h.back()).toEqual({ action: "proxy", path: "/old" });
+  });
+
+  test("#1525: confirmed parent initial pushState behind fast JSON child is preserved", () => {
+    for (const spaFirst of [false, true]) {
+      const h = new SiteHistory();
+      h.open("/");
+      h.onDocLoad("/", 1);
+      h.onHelperAlive(1, "/");
+
+      h.navigateTyped("/parent");
+      expect(h.onDocLoad("/parent", 2)).toBe(true);
+      // Fast JSON child arrives before parent's helper.
+      h.onDocLoad("/data.json", 3);
+
+      if (spaFirst) {
+        expect(h.onSpaEvent("push", "/parent/ready", 2)).toBe(true);
+        h.onHelperAlive(2, "/parent");
+      } else {
+        expect(h.onHelperAlive(2, "/parent")).toBe(true);
+        expect(h.onSpaEvent("push", "/parent/ready", 2)).toBe(true);
+      }
+      // Removing the JSON child afterwards keeps the parent's updated SPA route.
+      h.onNestedPath("/data.json");
+
+      expect(h.entries.map((e) => e.path)).toEqual(["/", "/parent", "/parent/ready"]);
+      expect(h.currentPath()).toBe("/parent/ready");
+      expect(h.activeLoadId).toBe(2);
+      expect(h.isHelperAlive()).toBe(true);
+      expect(h.back()).toEqual({ action: "helper_back", path: "/parent", loadId: 2 });
+      expect(h.onSpaEvent("pop", "/parent", 2)).toBe(false);
+      // Forward again via pushState and verify Reload targets /parent/ready.
+      expect(h.onSpaEvent("push", "/parent/ready", 2)).toBe(true);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/parent/ready" });
+    }
+  });
 });
 
 // Deterministic PRNG (Mulberry32) for reproducible property testing.
@@ -440,6 +525,7 @@ describe("SiteHistory randomized model check (3000 seeded sequences)", () => {
           [events[i], events[j]] = [events[j]!, events[i]!];
         }
         for (const fn of events) fn();
+        hist.onFrameLoad();
         return loadId;
       };
 

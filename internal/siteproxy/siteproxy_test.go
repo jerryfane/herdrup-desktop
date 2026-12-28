@@ -1170,6 +1170,21 @@ func TestHTTP205AndProxyErrorDocumentReporting(t *testing.T) {
 		case "/reset":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusResetContent)
+		case "/choices", "/found", "/redirect", "/cached":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if r.URL.Path == "/cached" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if r.URL.Path != "/found" {
+				w.Header().Set("Location", "/next")
+			}
+			if r.URL.Path == "/choices" {
+				w.WriteHeader(http.StatusMultipleChoices)
+			} else {
+				w.WriteHeader(http.StatusFound)
+			}
+			_, _ = io.WriteString(w, "<!doctype html><head></head><body>choose</body>")
 		case "/elsewhere":
 			w.Header().Set("Location", "https://example.org/away")
 			w.WriteHeader(http.StatusFound)
@@ -1208,7 +1223,10 @@ func TestHTTP205AndProxyErrorDocumentReporting(t *testing.T) {
 	defer proxy.Close()
 	h := proxy.Handle()
 
-	raw := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	raw := &http.Client{
+		Transport:     &http.Transport{DisableCompression: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	doDoc := func(method, path string, body io.Reader, contentLength int64) (*http.Response, string) {
 		req, err := http.NewRequest(method, h.Origin+path, body)
 		if err != nil {
@@ -1243,6 +1261,25 @@ func TestHTTP205AndProxyErrorDocumentReporting(t *testing.T) {
 	}
 	navMu.Unlock()
 
+	// Only a redirect the browser follows skips the page. A 300 can suggest a
+	// Location without redirecting; a 302 can have no target at all.
+	for _, tc := range []struct {
+		path   string
+		status int
+		helper bool
+	}{
+		{"/choices", 300, true},
+		{"/found", 302, true},
+		{"/redirect", 302, false},
+		{"/cached", 304, false},
+		{"/found?_herdrup_download=1", 302, false},
+	} {
+		resp, body := doDoc(http.MethodGet, tc.path, nil, 0)
+		if resp.StatusCode != tc.status || strings.Contains(body, "__herdrupHelperInstalled") != tc.helper {
+			t.Errorf("GET %s: got status %d, body %q; want %d, helper=%v", tc.path, resp.StatusCode, body, tc.status, tc.helper)
+		}
+	}
+
 	// 2. External redirect notice (proxy-generated error page) reports a load number.
 	respExt, _ := doDoc(http.MethodGet, "/elsewhere", nil, 0)
 	if respExt.StatusCode != http.StatusConflict {
@@ -1274,7 +1311,7 @@ func TestHTTP205AndProxyErrorDocumentReporting(t *testing.T) {
 	navMu.Lock()
 	got := append([]navEv(nil), navs...)
 	navMu.Unlock()
-	wantPaths := []string{"/elsewhere", "/upload", "/down"}
+	wantPaths := []string{"/choices", "/found", "/elsewhere", "/upload", "/down"}
 	if len(got) != len(wantPaths) {
 		t.Fatalf("OnNavigate events = %+v, want paths %v", got, wantPaths)
 	}

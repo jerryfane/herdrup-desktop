@@ -2,6 +2,7 @@
  *  Untrusted-file guardrails: CSP script-src 'self' (no unsafe-eval), no external network loads,
  *  no embedded JS execution, bounded page count, bounded canvas dimensions, and range-based loading. */
 
+import type * as PdfJs from "pdfjs-dist";
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
@@ -11,8 +12,7 @@ import {
   getChatFileSource,
   isRangeUnsupportedError,
   loadFileBytes,
-  saveChatFile,
-  shareChatFile,
+  readExactRange,
   type ChatFileByteSource,
 } from "./chatFileReader";
 
@@ -83,9 +83,9 @@ export function computePdfCanvasMetrics(
   };
 }
 
-type PdfJsModule = typeof import("pdfjs-dist");
-type PdfDoc = import("pdfjs-dist").PDFDocumentProxy;
-type PdfTask = import("pdfjs-dist").PDFDocumentLoadingTask;
+type PdfJsModule = typeof PdfJs;
+type PdfDoc = PdfJs.PDFDocumentProxy;
+type PdfTask = PdfJs.PDFDocumentLoadingTask;
 
 let pdfjsPromise: Promise<PdfJsModule> | null = null;
 let workerConfigured = false;
@@ -187,60 +187,37 @@ export function attachPdfRangeTransport(
         throw new Error(`Requested PDF range (${expectedLen} bytes) exceeds the viewer limit.`);
       }
       const numSub = Math.ceil(expectedLen / MAX_PDF_RANGE_CHUNK_BYTES);
-      const pieces = new Array<Uint8Array>(numSub);
-      let totalRead = 0;
 
       if (numSub === 1) {
-        const res = await source.readRange(file, start, expectedLen, version, signal);
+        const res = await readExactRange(source, file, start, expectedLen, version, signal);
         if (signal.aborted || failed) return;
-        if (res.version) version = res.version;
-        if (res.bytes.length < expectedLen) {
-          throw new Error(`Short PDF range read at offset ${start}: got ${res.bytes.length} of ${expectedLen} bytes.`);
-        }
-        pieces[0] = res.bytes.length === expectedLen ? res.bytes : res.bytes.subarray(0, expectedLen);
-        totalRead = expectedLen;
+        version = res.version;
         cumulativeRead += expectedLen;
         onProgress?.(cumulativeRead, totalSize);
-      } else {
-        let nextIdx = 0;
-        const worker = async () => {
-          while (true) {
-            if (signal.aborted || failed) return;
-            const idx = nextIdx++;
-            if (idx >= numSub) return;
-            const subStart = start + idx * MAX_PDF_RANGE_CHUNK_BYTES;
-            const want = Math.min(MAX_PDF_RANGE_CHUNK_BYTES, targetEnd - subStart);
-            const res = await source.readRange(file, subStart, want, version, signal);
-            if (signal.aborted || failed) return;
-            if (res.version) version = res.version;
-            if (res.bytes.length < want) {
-              throw new Error(`Short PDF range read at offset ${subStart}: got ${res.bytes.length} of ${want} bytes.`);
-            }
-            pieces[idx] = res.bytes.length === want ? res.bytes : res.bytes.subarray(0, want);
-            totalRead += want;
-            cumulativeRead += want;
-            onProgress?.(cumulativeRead, totalSize);
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(PDF_RANGE_CONCURRENCY, numSub) }, () => worker()));
-        if (signal.aborted || failed) return;
+        transport.onDataRange(start, res.bytes);
+        return;
       }
 
-      if (totalRead === 0) {
-        throw new Error("Unexpected empty range read.");
-      }
-      let joined: Uint8Array;
-      if (pieces.length === 1 && pieces[0]) {
-        joined = pieces[0];
-      } else {
-        joined = new Uint8Array(totalRead);
-        let pos = 0;
-        for (const p of pieces) {
-          if (!p) continue;
-          joined.set(p, pos);
-          pos += p.length;
+      const joined = new Uint8Array(expectedLen);
+      let nextIdx = 0;
+      const worker = async () => {
+        while (true) {
+          if (signal.aborted || failed) return;
+          const idx = nextIdx++;
+          if (idx >= numSub) return;
+          const relOffset = idx * MAX_PDF_RANGE_CHUNK_BYTES;
+          const subStart = start + relOffset;
+          const want = Math.min(MAX_PDF_RANGE_CHUNK_BYTES, targetEnd - subStart);
+          const res = await readExactRange(source, file, subStart, want, version, signal);
+          if (signal.aborted || failed) return;
+          version = res.version;
+          joined.set(res.bytes, relOffset);
+          cumulativeRead += want;
+          onProgress?.(cumulativeRead, totalSize);
         }
-      }
+      };
+      await Promise.all(Array.from({ length: Math.min(PDF_RANGE_CONCURRENCY, numSub) }, () => worker()));
+      if (signal.aborted || failed) return;
       transport.onDataRange(start, joined);
     })().catch(err => {
       if (signal.aborted || failed) return;
@@ -251,34 +228,41 @@ export function attachPdfRangeTransport(
   };
 }
 
+interface OpenPdf {
+  doc: PdfDoc;
+  destroy: () => Promise<void>;
+  cachedBytes?: Uint8Array;
+}
+
+// PDF.js can leave its loading promise pending after destroy(). Own the worker
+// so a cancelled open can stop it directly, without sending Terminate to a
+// document that is still waiting for its bytes.
 async function awaitPdfTask(
-  task: PdfTask,
+  pdfjs: PdfJsModule,
+  params: Parameters<PdfJsModule["getDocument"]>[0],
   signal: AbortSignal,
-  raceError?: Promise<never>,
-): Promise<PdfDoc> {
-  let destroyed = false;
-  const destroyTask = () => {
-    if (destroyed) return;
-    destroyed = true;
-    void task.destroy();
-  };
-  if (signal.aborted) {
-    destroyTask();
-    throw new DOMException("Aborted", "AbortError");
-  }
-  signal.addEventListener("abort", destroyTask, { once: true });
+  rangeError?: Promise<never>,
+): Promise<OpenPdf> {
+  signal.throwIfAborted();
+  const worker = new pdfjs.PDFWorker();
+  const cancelled = Promise.withResolvers<never>();
+  const onAbort = () => cancelled.reject(signal.reason);
+  let task: PdfTask;
   try {
-    const doc = raceError ? await Promise.race([task.promise, raceError]) : await task.promise;
-    if (signal.aborted) {
-      destroyTask();
-      throw new DOMException("Aborted", "AbortError");
-    }
-    return doc;
+    task = pdfjs.getDocument({ ...params, worker });
+    signal.addEventListener("abort", onAbort, { once: true });
+    const ready = [task.promise, cancelled.promise];
+    if (rangeError) ready.push(rangeError);
+    const doc = await Promise.race(ready);
+    signal.throwIfAborted();
+    let teardown: Promise<void> | undefined;
+    const destroy = () => teardown ??= task.destroy().finally(() => worker.destroy());
+    return { doc, destroy };
   } catch (err) {
-    destroyTask();
+    worker.destroy();
     throw err;
   } finally {
-    signal.removeEventListener("abort", destroyTask);
+    signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -288,28 +272,26 @@ export async function openPdfDocument(
   signal: AbortSignal,
   onRangeError?: (err: unknown) => void,
   onProgress?: (loadedBytes: number, totalSize: number) => void,
-): Promise<{ doc: PdfDoc; task: PdfTask; cachedBytes?: Uint8Array }> {
+): Promise<OpenPdf> {
   const source = getChatFileSource();
   const assetOpts = pdfjsAssetUrls();
   const maxBytes = FILE_SIZE_LIMITS.pdf;
   // Try stat first so large PDFs can use PDFDataRangeTransport without downloading the whole file.
-  let statSize = file.size ?? 0;
+  // Only enforce the early size check against current stat metadata, never a stale card hint.
+  let statSize = 0;
   let version = "";
-  let canRange = true;
+  let canRange = false;
   try {
     const st = await source.stat(file, signal);
     statSize = st.size;
     version = st.version;
+    canRange = true;
   } catch (err) {
     if (signal.aborted) throw err;
-    if (isRangeUnsupportedError(err)) {
-      canRange = false;
-    } else {
-      throw err;
-    }
+    if (!isRangeUnsupportedError(err)) throw err;
   }
 
-  if (statSize > maxBytes) {
+  if (canRange && statSize > maxBytes) {
     throw new Error(`This file (${formatFileSize(statSize)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
   }
 
@@ -318,15 +300,9 @@ export async function openPdfDocument(
     let initialData: Uint8Array | null = null;
     const wantFirst = Math.min(PDF_RANGE_CHUNK_SIZE, statSize);
     try {
-      const first = await source.readRange(file, 0, wantFirst, version, signal);
-      if (first.size > maxBytes) {
-        throw new Error(`This file (${formatFileSize(first.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
-      }
-      if (first.bytes.length < wantFirst) {
-        throw new Error(`Short PDF range read at offset 0: got ${first.bytes.length} of ${wantFirst} bytes.`);
-      }
-      if (first.version) version = first.version;
-      initialData = first.bytes.length === wantFirst ? first.bytes : first.bytes.subarray(0, wantFirst);
+      const first = await readExactRange(source, file, 0, wantFirst, version, signal, maxBytes);
+      version = first.version;
+      initialData = first.bytes;
       onProgress?.(initialData.length, statSize);
     } catch (err) {
       if (signal.aborted) throw err;
@@ -339,42 +315,38 @@ export async function openPdfDocument(
 
     if (canRange) {
       const rangeTransport = new pdfjs.PDFDataRangeTransport(statSize, initialData);
-      let task: PdfTask | null = null;
-      let rejectOpen: ((err: unknown) => void) | null = null;
-      const rangeErrorPromise = new Promise<never>((_resolve, reject) => {
-        rejectOpen = reject;
-      });
-      // Prevent unhandled rejection if the error fires after openPdfDocument resolves.
-      rangeErrorPromise.catch(() => {});
-
+      let opened: OpenPdf | undefined;
+      const failure = Promise.withResolvers<never>();
       attachPdfRangeTransport(rangeTransport, source, file, statSize, version, signal, err => {
-        if (task) void task.destroy();
-        rejectOpen?.(err);
-        onRangeError?.(err);
+        if (!opened) failure.reject(err);
+        else if (onRangeError) onRangeError(err);
+        else void opened.destroy();
       }, onProgress);
-      task = pdfjs.getDocument({
+      opened = await awaitPdfTask(pdfjs, {
         range: rangeTransport,
         rangeChunkSize: PDF_RANGE_CHUNK_SIZE,
         useSystemFonts: true,
         disableAutoFetch: true,
         disableStream: true,
         ...assetOpts,
-      });
-      const doc = await awaitPdfTask(task, signal, rangeErrorPromise);
-      return { doc, task };
+      }, signal, failure.promise);
+      return opened;
     }
   }
 
   const loaded = await loadFileBytes(file, signal, onProgress);
+  if (loaded.bytes.length > maxBytes || loaded.size > maxBytes) {
+    throw new Error(`This file (${formatFileSize(Math.max(loaded.bytes.length, loaded.size))}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+  }
   const copy = new Uint8Array(loaded.bytes.length);
   copy.set(loaded.bytes);
-  const task = pdfjs.getDocument({
+  const opened = await awaitPdfTask(pdfjs, {
     data: copy,
     useSystemFonts: true,
     ...assetOpts,
-  });
-  const doc = await awaitPdfTask(task, signal);
-  return { doc, task, cachedBytes: loaded.bytes };
+  }, signal);
+  opened.cachedBytes = loaded.bytes;
+  return opened;
 }
 
 export interface PdfErrorActions {
@@ -420,7 +392,7 @@ export function createPdfViewer(
   let broken = false;
   let loadSeq = 0;
   let pdfDoc: PdfDoc | null = null;
-  let pdfTask: PdfTask | null = null;
+  let pdfDestroy: (() => Promise<void>) | null = null;
   let loadedBytes: Uint8Array | undefined;
   let totalPages = 0;
   let currentPage = 1;
@@ -663,15 +635,19 @@ export function createPdfViewer(
     return list;
   };
 
+  const destroyCurrentPdf = () => {
+    if (!pdfDestroy) return;
+    const destroy = pdfDestroy;
+    pdfDestroy = null;
+    void destroy();
+  };
+
   const showBroken = (err?: unknown) => {
     if (disposed || broken) return;
     broken = true;
     searchSeq++;
     abort.abort();
-    if (pdfTask) {
-      void pdfTask.destroy();
-      pdfTask = null;
-    }
+    destroyCurrentPdf();
     pdfDoc = null;
     renderError(
       root,
@@ -690,10 +666,7 @@ export function createPdfViewer(
     abort = new AbortController();
     io?.disconnect();
     io = null;
-    if (pdfTask) {
-      void pdfTask.destroy();
-      pdfTask = null;
-    }
+    destroyCurrentPdf();
     pdfDoc = null;
     broken = false;
     totalPages = 0;
@@ -725,11 +698,11 @@ export function createPdfViewer(
         },
       );
       if (disposed || seq !== loadSeq) {
-        void opened.task.destroy();
+        void opened.destroy();
         return;
       }
       pdfDoc = opened.doc;
-      pdfTask = opened.task;
+      pdfDestroy = opened.destroy;
       loadedBytes = opened.cachedBytes;
       totalPages = Math.min(pdfDoc.numPages, MAX_PDF_PAGES);
       if (totalPages === 0) {
@@ -798,10 +771,7 @@ export function createPdfViewer(
       if (searchTimer) clearTimeout(searchTimer);
       io?.disconnect();
       io = null;
-      if (pdfTask) {
-        void pdfTask.destroy();
-        pdfTask = null;
-      }
+      destroyCurrentPdf();
       pdfDoc = null;
       listeners.clear();
       root.replaceChildren();
@@ -814,7 +784,7 @@ export async function renderPdfThumbnail(file: ChatFile, targetCanvas: HTMLCanva
   try {
     const pdfjs = await loadPdfJs();
     const ctrl = new AbortController();
-    const { doc, task } = await openPdfDocument(pdfjs, file, ctrl.signal);
+    const { doc, destroy } = await openPdfDocument(pdfjs, file, ctrl.signal);
     try {
       const page = await doc.getPage(1);
       const base = page.getViewport({ scale: 1 });
@@ -827,7 +797,7 @@ export async function renderPdfThumbnail(file: ChatFile, targetCanvas: HTMLCanva
       await page.render({ canvasContext: ctx, viewport, canvas: targetCanvas }).promise;
       return true;
     } finally {
-      void task.destroy();
+      void destroy();
     }
   } catch {
     return false;

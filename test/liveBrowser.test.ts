@@ -662,7 +662,7 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     viewer.dispose();
   });
 
-  test("submitting a redirect updates the address field even while input retains focus, while keeping unsent edits", async () => {
+  test("submitting a redirect blurs the address field and updates it, while keeping unsent edits", async () => {
     const site: SiteInfo = {
       id: "site_5173",
       pane_id: "w1:p1",
@@ -719,6 +719,7 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     expect(doc.activeElement).toBe(addrInput);
     addrInput.value = "/typed-redirect";
     addrForm.dispatchEvent(new Event("submit"));
+    expect(doc.activeElement).not.toBe(addrInput);
     await flushMicrotasks();
     emitProxyNav?.("/redirect-final", 2);
     expect(addrInput.value).toBe("localhost:5173/redirect-final");
@@ -733,74 +734,114 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     viewer.dispose();
   });
 
-  test("site-list refresh during in-flight openTab shares the open and never leaks a proxy", async () => {
+  function controlledSite() {
     const site: SiteInfo = {
-      id: "site_5173",
-      pane_id: "w1:p1",
-      port: 5173,
-      scheme: "http",
-      host_label: "localhost:5173",
-      started_unix_ms: Date.now(),
-      source: "process_tree",
+      id: "site_5173", pane_id: "w1:p1", port: 5173, scheme: "http",
+      host_label: "localhost:5173", started_unix_ms: 1, source: "process_tree",
     };
-    let onChanged: (() => void) | null = null;
+    let refresh!: () => void;
     const opened: string[] = [];
     const closed: string[] = [];
-    const pendingOpens: Array<() => void> = [];
-
+    type SiteList = Awaited<ReturnType<SiteBrowserBackend["listSites"]>>;
+    const lists: PromiseWithResolvers<SiteList>[] = [];
+    const opening = Promise.withResolvers<void>();
     const backend: SiteBrowserBackend = {
       platform: () => "desktop",
-      async listSites() {
-        return { type: "sites", sites: [site], revision: 1 };
+      listSites() {
+        const list = Promise.withResolvers<SiteList>();
+        lists.push(list);
+        return list.promise;
       },
-      async openPort() {
-        throw new Error("unused");
-      },
-      openTab(_paneId, siteId) {
+      async openPort() { throw new Error("unused"); },
+      async openTab(paneId, siteId) {
         const tabId = `tab_${opened.length + 1}`;
         opened.push(tabId);
-        return new Promise((resolve) => {
-          pendingOpens.push(() =>
-            resolve({
-              tabId,
-              paneId: "w1:p1",
-              siteId,
-              host: "127.0.0.1:45127",
-              port: 45127,
-              origin: "http://127.0.0.1:45127",
-              startUrl: "http://127.0.0.1:45127/_herdrup_start?t=a&next=/",
-            }),
-          );
-        });
+        await opening.promise;
+        return {
+          tabId, paneId, siteId, host: "127.0.0.1:45127", port: 45127,
+          origin: "http://127.0.0.1:45127",
+          startUrl: "http://127.0.0.1:45127/_herdrup_start?t=a&next=/",
+        };
       },
-      async closeTab(tabId) {
-        closed.push(tabId);
-      },
+      async closeTab(tabId) { closed.push(tabId); },
       async openPublicSite() {},
       openExternalBrowser() {},
-      onSiteListChanged(_paneId, cb) {
-        onChanged = cb;
-        return () => { onChanged = null; };
-      },
+      onSiteListChanged(_paneId, cb) { refresh = cb; return () => {}; },
     };
-
     const viewer = openSiteTab("w1:p1", "h1", undefined, { backend });
-    await flushMicrotasks();
-    expect(opened).toEqual(["tab_1"]);
-
-    // Site-list refresh arrives while tab_1's openTab is still in flight.
-    onChanged?.();
-    await flushMicrotasks();
-
-    // Resolve any pending opens.
-    while (pendingOpens.length > 0) {
-      pendingOpens.shift()!();
+    const root = viewer.element as unknown as FakeElement;
+    const status = root.querySelector(".lb-status-card") as FakeElement;
+    const respond = async (index: number, running: boolean) => {
+      lists[index]!.resolve({ type: "sites", sites: running ? [site] : [], revision: index + 1 });
       await flushMicrotasks();
-    }
+    };
+    const finish = async () => {
+      opening.resolve();
+      await flushMicrotasks();
+    };
+    return { viewer, root, status, opened, closed, lists, respond, finish, refresh: () => refresh() };
+  }
 
-    expect(opened).toEqual(["tab_1"]);
-    viewer.dispose();
+  test("out-of-order initial list response cannot undo a newer acknowledgement refresh", async () => {
+    const c = controlledSite();
+    c.refresh();
+    await c.respond(1, true);
+    await c.finish();
+    expect(c.status.hidden).toBe(true);
+    await c.respond(0, false);
+    expect(c.status.hidden).toBe(true);
+    c.refresh();
+    c.refresh();
+    await c.respond(3, true);
+    c.lists[2]!.reject(new Error("stale timeout"));
     await flushMicrotasks();
-    expect(closed).toEqual(["tab_1"]);
+    expect(c.status.hidden).toBe(true);
+    expect(c.opened).toEqual(["tab_1"]);
+    c.viewer.dispose();
+    expect(c.closed).toEqual(c.opened);
+  });
+
+  test("site-list refresh during in-flight openTab shares the open and never leaks a proxy", async () => {
+    const c = controlledSite();
+    await c.respond(0, true);
+    c.refresh();
+    await c.respond(1, true);
+    expect(c.opened).toEqual(["tab_1"]);
+    await c.finish();
+    expect(c.status.hidden).toBe(true);
+    c.viewer.dispose();
+    expect(c.closed).toEqual(c.opened);
+  });
+
+  test("site disappearing and reappearing while openTab is in flight does not open a duplicate proxy", async () => {
+    const c = controlledSite();
+    await c.respond(0, true);
+    c.refresh();
+    await c.respond(1, false);
+    expect(c.root.querySelector(".lb-status-title")?.textContent).toContain("not running");
+    c.refresh();
+    await c.respond(2, true);
+    expect(c.opened).toEqual(["tab_1"]);
+    c.refresh();
+    await c.respond(3, false);
+    c.root.all().find(n => n.tagName === "button" && n.textContent === "Try again")!.click();
+    await c.respond(4, true);
+    await c.finish();
+    expect(c.status.hidden).toBe(true);
+    expect(c.opened).toEqual(["tab_1"]);
+    c.viewer.dispose();
+    expect(c.closed).toEqual(c.opened);
+  });
+
+  test("a late open cannot bring a stopped site back", async () => {
+    const c = controlledSite();
+    await c.respond(0, true);
+    c.refresh();
+    await c.respond(1, false);
+    await c.finish();
+    expect(c.status.hidden).toBe(false);
+    expect(c.root.querySelector(".lb-status-title")?.textContent).toContain("not running");
+    expect(c.closed).toEqual(["tab_1"]);
+    c.viewer.dispose();
   });
 });

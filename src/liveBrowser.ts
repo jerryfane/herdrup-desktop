@@ -260,8 +260,8 @@ export function openSiteTab(
   const siteHistory = new SiteHistory();
   let unsubTabNav: (() => void) | null = null;
   let openSeq = 0;
+  let listSeq = 0;
   let openingSite: { siteId: string; promise: Promise<void> } | null = null;
-  let addrSubmitted = false;
   let navSeq = 0;
   let pendingRenewCount = 0;
   let pendingNavFallback: { nonce: string; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -279,12 +279,13 @@ export function openSiteTab(
 
   const syncAddressBar = (relPath: string) => {
     const currentSite = sites.find((s) => s.id === selectedSiteId) ?? activeSite;
-    if (currentSite && (document.activeElement !== addrInput || addrSubmitted)) {
+    if (currentSite && document.activeElement !== addrInput) {
       addrInput.value = `${currentSite.host_label}${relPath === "/" ? "" : relPath}`;
     }
   };
 
   const onIframeLoad = () => {
+    siteHistory.onFrameLoad();
     syncPhoneScrollbar();
   };
 
@@ -416,24 +417,14 @@ export function openSiteTab(
 
       try {
         const handle = await backend.openTab(paneId, targetSite.id, appOrigin);
-        if (disposed || openSeq !== seq) {
+        if (disposed || openSeq !== seq || activeSiteStopped) {
+          if (openSeq === seq) openingSite = null;
           try {
             await backend.closeTab(handle.tabId);
           } catch {
             // Ignore close errors for superseded/disposed open.
           }
           return;
-        }
-        if (activeHandle) {
-          await closeActiveProxy();
-          if (disposed || openSeq !== seq) {
-            try {
-              await backend.closeTab(handle.tabId);
-            } catch {
-              // Ignore close errors for superseded/disposed open.
-            }
-            return;
-          }
         }
         activeHandle = handle;
         unsubTabNav =
@@ -450,7 +441,7 @@ export function openSiteTab(
         renderSiteSelect();
         notifyControls();
       } catch (err) {
-        if (disposed || openSeq !== seq) return;
+        if (disposed || openSeq !== seq || activeSiteStopped) return;
         const msg = err instanceof Error ? err.message : "Could not open site.";
         showStatus("Couldn't open site", msg, {
           label: "Try again",
@@ -730,26 +721,53 @@ export function openSiteTab(
     }
   };
 
+  const resumeOrOpenSite = async (
+    exact: SiteInfo,
+    preserveHistory: boolean,
+    targetPath: string,
+  ) => {
+    activeSite = exact;
+    const wasStopped = activeSiteStopped;
+    if (wasStopped) {
+      activeSiteStopped = false;
+      renderSiteSelect();
+    }
+    if (openingSite?.siteId === exact.id) {
+      if (wasStopped) showStatus("Connecting…", `Opening ${exact.host_label}`);
+      await openingSite.promise;
+      return;
+    }
+    if (activeHandle && activeHandle.siteId === exact.id) {
+      hideStatus();
+      if (wasStopped && iframe) {
+        // Same site ID is back: keep the TabProxy (and its cookies/login) and reload.
+        void navigateViaProxy(targetPath);
+      }
+      return;
+    }
+    await openLocalSite(
+      exact,
+      preserveHistory ? targetPath : "/",
+      preserveHistory ? { preserveHistory: true } : undefined,
+    );
+  };
+
   const retryStoppedSite = async () => {
     if (disposed || !activeSite) return;
     const target = activeSite;
     const targetPath = currentVisitedPath();
+    const seq = ++listSeq;
     try {
       const res = await backend.listSites(paneId);
-      if (disposed) return;
+      if (disposed || listSeq !== seq) return;
       sites = res.sites ?? [];
+      if (activeSite?.id !== target.id) {
+        renderSiteSelect();
+        return;
+      }
       const exact = sites.find((s) => s.id === target.id);
       if (exact) {
-        activeSite = exact;
-        activeSiteStopped = false;
-        renderSiteSelect();
-        if (activeHandle && activeHandle.siteId === exact.id && iframe) {
-          // Same site ID is back: keep the TabProxy (and its cookies/login) and reload.
-          hideStatus();
-          void navigateViaProxy(targetPath);
-          return;
-        }
-        await openLocalSite(exact, targetPath, { preserveHistory: true });
+        await resumeOrOpenSite(exact, true, targetPath);
         return;
       }
       const samePort = sites.find((s) => s.port === target.port);
@@ -760,6 +778,7 @@ export function openSiteTab(
       renderSiteSelect();
       showStoppedSiteStatus(target);
     } catch {
+      if (disposed || listSeq !== seq || activeSite?.id !== target.id) return;
       showStoppedSiteStatus(target);
     }
   };
@@ -804,27 +823,7 @@ export function openSiteTab(
     if (activeSite) {
       const exact = sites.find((s) => s.id === activeSite!.id);
       if (exact) {
-        activeSite = exact;
-        if (activeSiteStopped) {
-          activeSiteStopped = false;
-          renderSiteSelect();
-          if (activeHandle && activeHandle.siteId === exact.id && iframe) {
-            hideStatus();
-            void navigateViaProxy(currentVisitedPath());
-            return;
-          }
-          await openLocalSite(exact, currentVisitedPath(), { preserveHistory: true });
-          return;
-        }
-        if (openingSite?.siteId === exact.id) {
-          await openingSite.promise;
-          return;
-        }
-        if (!activeHandle || activeHandle.siteId !== exact.id) {
-          await openLocalSite(exact);
-        } else {
-          hideStatus();
-        }
+        await resumeOrOpenSite(exact, activeSiteStopped, currentVisitedPath());
         return;
       }
       // The currently open site stopped (even if other sites still run):
@@ -840,22 +839,15 @@ export function openSiteTab(
       return;
     }
     const chosen = sites.find((s) => s.id === selectedSiteId) ?? sites[0]!;
-    if (openingSite?.siteId === chosen.id) {
-      await openingSite.promise;
-      return;
-    }
-    if (!activeHandle || activeHandle.siteId !== chosen.id) {
-      await openLocalSite(chosen);
-    } else {
-      hideStatus();
-    }
+    await openLocalSite(chosen);
   };
 
   const refreshSites = async () => {
     if (disposed) return;
+    const seq = ++listSeq;
     try {
       const res = await backend.listSites(paneId);
-      if (disposed) return;
+      if (disposed || listSeq !== seq) return;
       sites = res.sites ?? [];
       renderSiteSelect();
       if (pendingInitialUrl) {
@@ -914,6 +906,7 @@ export function openSiteTab(
       }
       await showIdleOrOpenSite();
     } catch (err) {
+      if (disposed || listSeq !== seq) return;
       const msg = err instanceof Error ? err.message : "Could not list sites.";
       showStatus("Sites unavailable", msg, {
         label: "Retry",
@@ -994,20 +987,9 @@ export function openSiteTab(
     if (target) void openLocalSite(target);
   });
 
-  addrInput.addEventListener("input", () => {
-    addrSubmitted = false;
-  });
-  addrInput.addEventListener("focus", () => {
-    addrSubmitted = false;
-  });
-  addrInput.addEventListener("blur", () => {
-    addrSubmitted = false;
-  });
-
   addrForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    addrSubmitted = true;
-    addrInput.blur?.();
+    addrInput.blur();
     void submitAddress(addrInput.value);
   });
 
@@ -1064,6 +1046,7 @@ export function openSiteTab(
       if (disposed) return;
       disposed = true;
       openSeq++;
+      listSeq++;
       openingSite = null;
       clearPendingNavFallback();
       resizeObserver?.disconnect();

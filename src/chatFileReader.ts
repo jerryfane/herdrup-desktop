@@ -32,6 +32,37 @@ export interface FileRangeResult {
   version: string;
 }
 
+export interface FixedRangeResult {
+  bytes: Uint8Array;
+  size: number;
+  version: string;
+}
+
+/**
+ * Read an exact fixed-length range [offset, offset + length) from `source`.
+ * Rejects if `maxBytes` is exceeded or fewer than `length` bytes arrive,
+ * and slices any overlong response down to `length` bytes.
+ */
+export async function readExactRange(
+  source: ChatFileByteSource,
+  file: ChatFile,
+  offset: number,
+  length: number,
+  version: string,
+  signal?: AbortSignal,
+  maxBytes?: number,
+): Promise<FixedRangeResult> {
+  const res = await source.readRange(file, offset, length, version, signal);
+  if (maxBytes !== undefined && res.size > maxBytes) {
+    throw new Error(`This file (${formatFileSize(res.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+  }
+  if (res.bytes.length < length) {
+    throw new Error(`Short range read at offset ${offset}: got ${res.bytes.length} of ${length} bytes.`);
+  }
+  const bytes = res.bytes.length === length ? res.bytes : res.bytes.subarray(0, length);
+  return { bytes, size: res.size, version: res.version || version };
+}
+
 export interface FileFullResult {
   bytes: Uint8Array;
   mime: string;
@@ -139,7 +170,7 @@ const deskByteSource: ChatFileByteSource = {
     }
     const res = await Desk.chatFile(token, file.path);
     const bytes = decodeBase64(res.dataBase64);
-    if (bytes.length > maxBytes) {
+    if (bytes.length > maxBytes || res.size > maxBytes) {
       throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
     }
     return { bytes, mime: res.mime || file.mime, size: res.size, mediaUrl: res.mediaUrl };
@@ -220,16 +251,9 @@ export async function readFullViaRanges(
           const offset = idx * RANGE_CHUNK_BYTES;
           const want = Math.min(RANGE_CHUNK_BYTES, total - offset);
           try {
-            const res = await source.readRange(file, offset, want, version, signal);
-            if (res.size > maxBytes) {
-              throw new Error(`This file (${formatFileSize(res.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
-            }
-            if (res.bytes.length < want) {
-              throw new Error(`Short range read at offset ${offset}: got ${res.bytes.length} of ${want} bytes.`);
-            }
-            const slice = res.bytes.length === want ? res.bytes : res.bytes.subarray(0, want);
-            chunks[idx] = slice;
-            loadedBytes += slice.length;
+            const res = await readExactRange(source, file, offset, want, version, signal, maxBytes);
+            chunks[idx] = res.bytes;
+            loadedBytes += res.bytes.length;
             onProgress?.(Math.min(loadedBytes, total), total);
           } catch (err) {
             if (!retry && err instanceof Error && err.message === "file_changed") {
@@ -248,17 +272,9 @@ export async function readFullViaRanges(
       if (fileChanged) return attempt(true);
       if (firstError) throw firstError;
 
-      let totalLen = 0;
-      for (const c of chunks) if (c) totalLen += c.length;
-      if (totalLen > maxBytes) {
-        throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
-      }
-      const merged = new Uint8Array(totalLen);
-      let pos = 0;
-      for (const c of chunks) {
-        if (!c) continue;
-        merged.set(c, pos);
-        pos += c.length;
+      const merged = new Uint8Array(total);
+      for (let i = 0; i < numChunks; i++) {
+        merged.set(chunks[i]!, i * RANGE_CHUNK_BYTES);
       }
       return { bytes: merged, mime: st.mime || file.mime, size: merged.length, version };
     }
@@ -435,7 +451,7 @@ export async function loadFileBytes(
   return result;
 }
 
-/** Read up to `maxBytes` from the start of a file using range requests, stopping cleanly at `maxBytes`
+/** Read up to `maxBytes` from the start of a single file snapshot using range requests, stopping cleanly at `maxBytes`
  *  with `truncated: true` instead of failing on files larger than the viewer limit. */
 export async function readRangePrefix(
   source: ChatFileByteSource,
@@ -446,7 +462,6 @@ export async function readRangePrefix(
   initialChunk?: Uint8Array,
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
-  isRetry = false,
 ): Promise<{ bytes: Uint8Array; truncated: boolean; version: string }> {
   const targetBytes = totalSize > 0 ? Math.min(totalSize, maxBytes) : maxBytes;
   const parts: Uint8Array[] = [];
@@ -462,14 +477,7 @@ export async function readRangePrefix(
   while (offset < maxBytes) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const want = Math.min(RANGE_CHUNK_BYTES, maxBytes - offset);
-    let chunk: FileRangeResult;
-    try {
-      chunk = await source.readRange(file, offset, want, curVersion, signal);
-    } catch (err) {
-      if (isRetry || !(err instanceof Error) || err.message !== "file_changed") throw err;
-      const st = await source.stat(file, signal);
-      return readRangePrefix(source, file, maxBytes, st.version, st.size, undefined, signal, onProgress, true);
-    }
+    const chunk = await source.readRange(file, offset, want, curVersion, signal);
     if (chunk.version) curVersion = chunk.version;
     if (chunk.bytes.length > 0) {
       const take = offset + chunk.bytes.length > maxBytes ? chunk.bytes.subarray(0, maxBytes - offset) : chunk.bytes;

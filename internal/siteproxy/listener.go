@@ -662,8 +662,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Report committing document navigations (including helper-less JSON, plain
 	// text, image, 404, 500 pages) so the host's history stays accurate without
-	// relying on the helper script. Skip 204/205/3xx/downloads/attachments.
-	isCommittingDoc := !isAttachmentDisposition(contentDisposition) && isCommittingDocStatus(status)
+	// relying on the helper script. Skip actual redirects, not displayed 3xx pages.
+	isCommittingDoc := !isAttachmentDisposition(contentDisposition) && isCommittingDocStatus(status, w.Header())
 	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
 	canDecodeEnc := enc == "" || enc == "identity" || enc == "gzip" || enc == "deflate"
 	canInject := p.injectPick &&
@@ -1454,11 +1454,16 @@ func validateAppOrigin(raw string) (string, error) {
 	return scheme + "://" + u.Host, nil
 }
 
-func isCommittingDocStatus(status int) bool {
-	if status == http.StatusNoContent || status == http.StatusResetContent || status == http.StatusNotModified {
+func isCommittingDocStatus(status int, headers http.Header) bool {
+	switch status {
+	case http.StatusNoContent, http.StatusResetContent, http.StatusNotModified:
 		return false
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return headers.Get("Location") == ""
+	default:
+		return status >= 200
 	}
-	return (status >= 200 && status < 300) || status >= 400
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
