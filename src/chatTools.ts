@@ -206,6 +206,7 @@ export class ChatTools {
  private readonly body = part("div", "panel-body");
  private readonly startPane = part("section", "tool-pane panel-start-pane");
  private readonly shortcuts = part("div", "panel-other-list");
+ private shortcutsHaveBrowser?: boolean;
  private readonly startScroll = part("div", "panel-start-scroll");
  private readonly viewerPane = part("section", "tool-pane panel-viewer-pane");
  private readonly preview = part("section", "tool-pane");
@@ -604,6 +605,13 @@ export class ChatTools {
   }
  }
 
+ private updateSiteTitle(id: string, host: string | null) {
+  const tab = this.openTabs.find(t => t.id === id);
+  if (tab?.kind !== "site") return;
+  tab.title = host || tab.label || (tab.port ? `localhost:${tab.port}` : "Website");
+  this.renderHeader();
+ }
+
  private connectRememberedSiteTab(tab: Extract<PanelTab, { kind: "site" }>) {
   const port = tab.port;
   if (!port) return;
@@ -619,6 +627,7 @@ export class ChatTools {
     setActiveCommentSender(this.actions.sendComment ?? null);
     const factory = this.actions.openSiteViewer ?? openSiteTab;
     const viewer = factory(this.viewToken || this.paneId, this.hostId, match.id, {
+     onSiteChanged: host => this.updateSiteTitle(tab.id, host),
      embedControlsInHost: true,
      onSendComment: this.actions.sendComment,
     });
@@ -681,6 +690,7 @@ export class ChatTools {
   if (!existing) {
    const factory = this.actions.openSiteViewer ?? openSiteTab;
    const viewer = factory(this.viewToken || this.paneId, this.hostId, opts.siteId, {
+    onSiteChanged: host => this.updateSiteTitle(id, host),
     initialUrl: opts.initialUrl,
     agentOpened: opts.agentOpened,
     embedControlsInHost: true,
@@ -1375,10 +1385,13 @@ export class ChatTools {
   }
 
   this.startScroll.replaceChildren(wrap);
+  this.renderShortcuts();
+ }
 
+ private renderShortcuts() {
   // Keep keyboard focus on the shortcuts when the file or site list refreshes.
-  if (this.shortcuts.dataset.browser === String(this.siteProxySupported)) return;
-  this.shortcuts.dataset.browser = String(this.siteProxySupported);
+  if (this.shortcutsHaveBrowser === this.siteProxySupported) return;
+  this.shortcutsHaveBrowser = this.siteProxySupported;
   this.shortcuts.replaceChildren();
 
   const rows: Array<{ label: string; icon: string; run: () => void }> = [];

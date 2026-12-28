@@ -1613,6 +1613,10 @@ export function createGuestDesk(env: DeskEnv) {
 
   async siteCloseTab(_tabID: string): Promise<void> {},
 
+  async siteOpenPublicTab(_token: string, _origin: string, _appOrigin: string): Promise<TabHandle> {
+   throw new Error("Public websites open in your normal browser on the web.");
+  },
+
   async siteOpenPublic(_rawURL: string): Promise<void> {
    throw new Error("Public websites open in your normal browser on the web.");
   },

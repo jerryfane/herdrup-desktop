@@ -209,6 +209,56 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     viewer.dispose();
   });
 
+  test("desktop address replaces the local preview in the panel and stays there through a site refresh", async () => {
+    const windows: string[] = [];
+    const closed: string[] = [];
+    let refresh = () => {};
+    const site: SiteInfo = {
+      id: "local", pane_id: "p1", port: 42751, scheme: "http", host_label: "localhost:42751",
+      started_unix_ms: 1000, source: "process_tree",
+    };
+    const tab = (siteId: string, port: number) => ({
+      tabId: `tab-${port}`, paneId: "p1", siteId, port, host: `127.0.0.1:${port}`,
+      origin: `http://127.0.0.1:${port}`, startUrl: `http://127.0.0.1:${port}/_herdrup_start?t=one&next=/`,
+    });
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() { return { type: "sites", sites: [site], revision: 1 }; },
+      async openTab() { return tab(site.id, 45123); },
+      async openPublicTab(_, origin) { return tab(origin, 45124); },
+      async openPublicSite(url) { windows.push(url); },
+      openExternalBrowser(url) { windows.push(url); },
+      async closeTab(id) { closed.push(id); },
+      async openPort() { throw new Error("unexpected local port"); },
+      async navigateTab() { throw new Error("unexpected reload"); },
+      onSiteListChanged(_, cb) { refresh = cb; return () => {}; },
+    };
+    const viewer = openSiteTab("p1", "h1", site.id, { backend });
+    const root = viewer.element as unknown as FakeElement;
+    const frame = () => root.querySelector(".lb-iframe") as unknown as { src: string; hidden: boolean };
+    try {
+      await flushMicrotasks();
+      expect(new URL(frame().src).port).toBe("45123");
+      const address = root.querySelector(".lb-addr-input")!;
+      address.value = "https://example.org/docs?q=a%20b#part";
+      root.querySelector(".lb-addr-form")!.dispatchEvent(new Event("submit"));
+      await flushMicrotasks();
+      refresh();
+      await flushMicrotasks();
+      expect(windows).toEqual([]);
+      expect(closed).toEqual(["tab-45123"]);
+      expect(frame().hidden).toBe(false);
+      expect(new URL(frame().src).port).toBe("45124");
+      expect(new URL(frame().src).searchParams.get("next")).toBe("/docs?q=a%20b#part");
+      expect(address.value).toBe("https://example.org/docs?q=a%20b#part");
+      viewer.controls().find(c => c.id === "outside")!.run();
+      expect(windows).toEqual([address.value]);
+    } finally {
+      viewer.dispose();
+    }
+    expect(closed).toEqual(["tab-45123", "tab-45124"]);
+  });
+
   test("public URL from agent never auto-calls openPublicSite; shows consent card with Open and Not now", async () => {
     const publicCalls: string[] = [];
     const backend: SiteBrowserBackend = {
@@ -223,6 +273,10 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
         throw new Error("should not call openTab");
       },
       async closeTab() {},
+      async openPublicTab(_, origin) {
+        publicCalls.push(origin);
+        throw new Error("no consent");
+      },
       async openPublicSite(url) {
         publicCalls.push(url);
       },

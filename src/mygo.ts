@@ -3735,6 +3735,8 @@ export const Desk = {
    * fallback error so the UI offers the system browser.
    */
   siteOpenPublic: bind<[string], void>("Desk.SiteOpenPublic", (rawURL: string) => [rawURL]),
+  /** SiteOpenPublicTab opens one public origin in the desktop side panel. */
+  siteOpenPublicTab: bind<[string, string, string], TabHandle>("Desk.SiteOpenPublicTab", (token: string, origin: string, appOrigin: string) => [token, origin, appOrigin]),
   /**
    * SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
    * one-time start address, and in-memory per-tab cookie jar) bound to one
