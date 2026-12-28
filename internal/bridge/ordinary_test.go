@@ -74,24 +74,23 @@ func TestOrdinaryHerdrFallbackRememberAndRecover(t *testing.T) {
 		}
 	}
 
-	// 3. Reconnecting to the same host remembers remote-api-bridge per host (zero api-bridge calls).
+	// 3. Reconnecting starts fresh and learns remote-api-bridge on its first ping,
+	//    then uses it directly for subsequent calls.
 	_ = c.Close()
-	beforeReconnect := len(m.srv.Commands())
 	c2 := m.dial(t)
-	if !c2.UsingRemoteBridge() {
-		t.Fatal("expected reconnected client to remember remote-api-bridge per host")
-	}
-	// Ping first: any other first call probes with a ping in the background, which
-	// could still be on its way when the host is upgraded below.
 	if err := c2.Call(ctx, "ping", nil, &pong); err != nil {
 		t.Fatalf("ping after reconnect failed: %v", err)
 	}
+	if !c2.UsingRemoteBridge() {
+		t.Fatal("expected reconnected client to learn remote-api-bridge on first ping")
+	}
+	beforeReconnect := len(m.srv.Commands())
 	if err := c2.Call(ctx, "agent.list", nil, &res); err != nil {
 		t.Fatalf("agent.list after reconnect failed: %v", err)
 	}
 	for _, cmd := range m.srv.Commands()[beforeReconnect:] {
 		if strings.Contains(cmd, " api-bridge") {
-			t.Fatalf("reconnected client should remember remote-api-bridge, got %q", cmd)
+			t.Fatalf("reconnected client should use remote-api-bridge after ping, got %q", cmd)
 		}
 	}
 
@@ -165,6 +164,45 @@ func TestOtherErrorsAreNotMistakenForMissingAPIBridge(t *testing.T) {
 	for _, cmd := range m.srv.Commands() {
 		if strings.Contains(cmd, "remote-api-bridge") {
 			t.Fatalf("NotInstalled must not try remote-api-bridge: %q", cmd)
+		}
+	}
+}
+
+func TestTwoUsersSameHostDoNotShareRemoteBridge(t *testing.T) {
+	var upgraded atomic.Bool
+	m := startMachine(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			if method == "ping" {
+				return fakeherdr.Pong(upgraded.Load()), nil
+			}
+			return echoHandler(method, params)
+		}
+	})
+	ctx := context.Background()
+	c1 := m.dial(t)
+	if err := c1.Call(ctx, "ping", nil, nil); err != nil {
+		t.Fatalf("c1 ping: %v", err)
+	}
+	if !c1.UsingRemoteBridge() {
+		t.Fatal("c1 should use remote-api-bridge")
+	}
+	_ = c1.Close()
+
+	// Another user (or upgraded herdr) on the same host:port must not inherit c1's flag.
+	m.srv.UpgradeToFork()
+	upgraded.Store(true)
+	before := len(m.srv.Commands())
+	c2 := m.dial(t)
+	if c2.UsingRemoteBridge() {
+		t.Fatal("c2 inherited remote-api-bridge from another connection to the same host:port")
+	}
+	if err := c2.Call(ctx, "ping", nil, nil); err != nil {
+		t.Fatalf("c2 ping: %v", err)
+	}
+	for _, cmd := range m.srv.Commands()[before:] {
+		if strings.Contains(cmd, "remote-api-bridge") {
+			t.Fatalf("c2 unexpectedly used remote-api-bridge: %q", cmd)
 		}
 	}
 }

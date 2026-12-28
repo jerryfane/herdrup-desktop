@@ -235,7 +235,7 @@ func TestRealOrdinaryHerdrBinary(t *testing.T) {
 	err = c.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &paneID, Cols: 80, Rows: 24})
 	assertUnsupported("pane.set_pty_size", err)
 
-	// 7. Reconnect to the same host: remote-api-bridge is remembered per host.
+	// 7. Reconnect to the same host: first ping learns remote-api-bridge cleanly.
 	bc2, err := bridge.Dial(ctx, bridge.Config{
 		Host: host, Port: port, User: "tester", KeyPEM: clientKey, Pins: pins,
 	})
@@ -243,8 +243,12 @@ func TestRealOrdinaryHerdrBinary(t *testing.T) {
 		t.Fatalf("second bridge.Dial: %v", err)
 	}
 	defer bc2.Close()
+	c2 := engine.New(engine.Bridge(bc2))
+	if _, err := c2.Ping(ctx); err != nil {
+		t.Fatalf("second Ping: %v", err)
+	}
 	if !bc2.UsingRemoteBridge() {
-		t.Fatal("expected reconnected client to remember remote-api-bridge per host")
+		t.Fatal("expected reconnected client to learn remote-api-bridge on first ping")
 	}
 }
 

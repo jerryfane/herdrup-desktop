@@ -141,66 +141,6 @@ type conn struct {
 	hostAddr string
 }
 
-var (
-	remoteBridgeHostsMu sync.Mutex
-	// remoteBridgeHosts remembers hosts (by "host:port") whose herdr lacked
-	// `api-bridge`, storing the last ping version seen (or "" before ping).
-	// Cleared automatically when ping advertises api_bridge_multi or a
-	// different version after an update.
-	remoteBridgeHosts = map[string]string{}
-)
-
-func hostUsesRemoteBridge(addr string) bool {
-	if addr == "" {
-		return false
-	}
-	remoteBridgeHostsMu.Lock()
-	_, ok := remoteBridgeHosts[addr]
-	remoteBridgeHostsMu.Unlock()
-	return ok
-}
-
-func (c *Client) markRemoteBridge() {
-	c.remoteBridge.Store(true)
-	if c.hostAddr == "" {
-		return
-	}
-	remoteBridgeHostsMu.Lock()
-	if _, exists := remoteBridgeHosts[c.hostAddr]; !exists {
-		remoteBridgeHosts[c.hostAddr] = ""
-	}
-	remoteBridgeHostsMu.Unlock()
-}
-
-func (c *Client) clearRemoteBridge() {
-	c.remoteBridge.Store(false)
-	if c.hostAddr == "" {
-		return
-	}
-	remoteBridgeHostsMu.Lock()
-	delete(remoteBridgeHosts, c.hostAddr)
-	remoteBridgeHostsMu.Unlock()
-}
-
-func (c *Client) noteRemoteBridgeVersion(version string) {
-	if version == "" || c.hostAddr == "" {
-		return
-	}
-	remoteBridgeHostsMu.Lock()
-	prev, ok := remoteBridgeHosts[c.hostAddr]
-	if ok {
-		if prev == "" {
-			remoteBridgeHosts[c.hostAddr] = version
-		} else if prev != version {
-			// Herdr's version changed on this host: probe api-bridge again
-			// on the next request in case it was updated to a fork build.
-			delete(remoteBridgeHosts, c.hostAddr)
-			c.remoteBridge.Store(false)
-		}
-	}
-	remoteBridgeHostsMu.Unlock()
-}
-
 // UsingRemoteBridge reports whether this host is using `remote-api-bridge`
 // because `api-bridge` is absent (ordinary herdr).
 func (c *Client) UsingRemoteBridge() bool { return c.remoteBridge.Load() }
@@ -271,9 +211,6 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		pool:        pool{openRetryAfter: defaultOpenRetryAfter},
 		lastInbound: lastInbound,
 	}}
-	if hostUsesRemoteBridge(hostAddr) {
-		c.remoteBridge.Store(true)
-	}
 	go func() {
 		_ = c.ssh.Wait()
 		close(c.done)
@@ -596,7 +533,7 @@ func (c *Client) oneShot(ctx context.Context, line []byte) ([]byte, error) {
 	if err != nil && missing && ctx.Err() == nil {
 		reply2, err2 := c.oneShotViaRemote(ctx, line)
 		if err2 == nil || !errors.Is(err2, ErrHerdrIncompatible) {
-			c.markRemoteBridge()
+			c.remoteBridge.Store(true)
 		}
 		return reply2, err2
 	}
@@ -664,7 +601,7 @@ func (c *Client) openStream(ctx context.Context, line []byte) (*Stream, error) {
 		}
 		next, err := c.openStreamViaRemote(ctx, line)
 		if err == nil {
-			c.markRemoteBridge()
+			c.remoteBridge.Store(true)
 		}
 		return next, err
 	}
