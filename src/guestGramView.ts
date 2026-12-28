@@ -11,9 +11,20 @@ export const GRANT_SEP = "\u001f";
  *  feed groups by agent without reading ids. */
 export interface Row extends GuestGramMessage { row: GramMessage & { source: string } }
 
-/** The browser can fail to read or open a share before it has an inbox. */
-export interface GuestGramFeed extends GuestGramSnapshot {
- discoveryNotice?: string;
+/** Only visible inboxes compete for the banner. Prefer the posting inbox on a tie. */
+function feedStatus(snaps: GramSnapshot[], posting: GramSnapshot | undefined, discovery?: string): string | undefined {
+ let action: string | undefined, refresh: string | undefined, ack: string | undefined;
+ for (const g of snaps) {
+  if (g.status && g.statusKind !== "ack" && g.statusKind !== "refresh") {
+   if (g === posting) return g.status;
+   action ??= g.status;
+  } else if (g.statusKind === "refresh") {
+   if (!refresh || g === posting) refresh = g.status;
+  } else if (g.status && (!ack || g === posting)) {
+   ack = g.status;
+  }
+ }
+ return action ?? refresh ?? discovery ?? ack;
 }
 
 export interface GuestGramView {
@@ -63,7 +74,7 @@ function lane(state: GuestGramState, label: string): GuestGramLane<Row> & { info
 /** The view of `s` for the selected grant (null: All agents), an explicit recipient pick, and
  *  the previously established All-agents recipient (kept across transient inbox refresh failures). */
 export function guestGramView(
- s: GuestGramFeed,
+ s: GuestGramSnapshot,
  selected: string | null,
  picked: string | null = null,
  established: string | null = null,
@@ -137,7 +148,7 @@ export function guestGramView(
   hasMore: merge.hasMore,
   loadingOlder: snaps.some(g => g.loadingOlder),
   olderError: snaps.find(g => g.olderError)?.olderError,
-  status: (selected === null && s.discoveryNotice) || posting?.status || snaps.find(g => g.status)?.status,
+  status: feedStatus(snaps, posting, selected === null ? s.discoveryNotice : undefined),
   refreshing: snaps.some(g => g.refreshing),
   markingAllRead: snaps.some(g => g.markingAllRead),
   saved: s.saved ?? [],

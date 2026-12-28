@@ -12,6 +12,7 @@ import {
  setGuestGramSource,
  type GuestGrantSource,
 } from "../src/web/gram";
+import { events } from "../src/web/events";
 import { registerFiles } from "../src/web/files";
 import { setLink, type GuestAccess, type WebLink } from "../src/web/link";
 import { setSharedAgents } from "../src/web/view";
@@ -665,6 +666,57 @@ test("a held grant whose link cannot be opened, or whose list cannot be read, is
   expect((await lateState())?.grant.error).toBeUndefined();
   expect((await view()).snapshot.status).toBeUndefined();
  } finally {
+  jest.useRealTimers();
+ }
+});
+
+test("All agents keeps action and refresh failures above missing shares and successful refreshes (#1554)", async () => {
+ const a = makeAccess("g-a", "Alpha"), b = makeAccess("g-b", "Bravo", "H2");
+ const folder = { ...makeAccess("g-f", "Saved folder title", "H3"), folderID: "f" };
+ const aID = grantKey(a), bID = grantKey(b);
+ let failing = "";
+ const link = (grant: TransportAccess) => makeMockLinkWithFeatures(
+  grant, () => ({ gram: true, push: false, multiRequest: true }),
+  method => {
+   if (method === "agent.list") return { type: "agent_list", agents: [{ terminal_id: grant.agentTarget, name: grant.agentName }] };
+   if (method !== "gram.list") throw new Error("unexpected " + method);
+   if (grant.guestID === failing) throw new Error("offline");
+   return { messages: [{ id: "m", direction: "agent_to_owner", from: grant.agentName, text: "hello", created_unix_ms: 1000, read: true }], has_more: false };
+  },
+ );
+ const notices: (string | undefined)[] = [];
+ const off = events.guestGramChanged.on(s => notices.push(guestGramView(s, null, aID).snapshot.status));
+ jest.useFakeTimers();
+ try {
+  setGuestGramSource({
+   listGrants: async () => [a, b, folder],
+   openGrant: async grant => {
+    if (grant.folderID) throw new Error("storage failed");
+    return { link: link(grant), close: () => {} };
+   },
+   onChange: () => () => {},
+  });
+  setLink(link(a), null);
+  await guestGramDesk.guestGramSetVisible!(true);
+  await flushMicrotasks();
+  failing = b.guestID;
+  await guestGramDesk.guestGramMarkAllRead!([bID]);
+  failing = "";
+  await guestGramDesk.guestGramRefresh!([aID]);
+  expect(notices.at(-1)).toContain("Some may still be unread");
+  const combined = await guestGramDesk.guestGramState!();
+  expect(guestGramView(combined, aID).snapshot.status).toBe("Up to date");
+  expect(guestGramView(combined, null, aID).snapshot.status).toBe(notices.at(-1));
+  failing = a.guestID;
+  await guestGramDesk.guestGramRefresh!([aID]);
+  expect(notices.at(-1)).toContain("Some may still be unread");
+  await guestGramDesk.guestGramMarkAllRead!([bID]);
+  expect(notices.at(-1)).toBe("Refresh failed. Showing the last loaded messages.");
+  failing = "";
+  await guestGramDesk.guestGramRefresh!([aID]);
+  expect(notices.at(-1)).toBe("Couldn't connect to Saved folder title. Retrying.");
+ } finally {
+  off();
   jest.useRealTimers();
  }
 });

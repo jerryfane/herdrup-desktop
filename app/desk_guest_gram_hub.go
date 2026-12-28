@@ -65,6 +65,8 @@ type GuestGramSnapshot struct {
 	// Saved is this device's saved messages, newest first (one list for
 	// every shared agent; a shared agent's under its "<grant>\x1f<id>").
 	Saved []gramstore.SavedGram `json:"saved"`
+	// DiscoveryNotice explains a browser share that could not open an inbox.
+	DiscoveryNotice string `json:"discoveryNotice,omitempty"`
 }
 
 var GuestGramChanged = mygo.NewEvent[GuestGramSnapshot]("guest-gram:changed")
