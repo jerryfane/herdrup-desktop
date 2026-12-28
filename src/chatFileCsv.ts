@@ -50,11 +50,18 @@ function countOutsideQuotes(line: string, delim: string): number {
 
 export const MAX_SHEET_CELL_CHARS = 8192;
 
+export interface ParseCsvOptions {
+  /** Discard a trailing record that reaches EOF without an unquoted line break (for truncated prefix reads). */
+  dropPartialFinalRecord?: boolean;
+}
+
 export function parseCsv(
   text: string,
   name = "Sheet 1",
   hintMime?: string,
+  options?: ParseCsvOptions,
 ): ParsedSheet {
+  const dropPartialFinalRecord = options?.dropPartialFinalRecord === true;
   const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const delim = detectDelimiter(clean, hintMime);
   const delimCode = delim.charCodeAt(0);
@@ -73,6 +80,7 @@ export function parseCsv(
     }
 
     const row: string[] = [];
+    let recordTerminated = false;
     while (i <= len) {
       if (totalCells >= MAX_SHEET_CELLS) {
         truncated = true;
@@ -194,12 +202,19 @@ export function parseCsv(
       if (sep === 13 /* \r */) {
         i++;
         if (i < len && clean.charCodeAt(i) === 10 /* \n */) i++;
+        recordTerminated = true;
         break;
       }
       if (sep === 10 /* \n */) {
         i++;
+        recordTerminated = true;
         break;
       }
+      break;
+    }
+
+    if (dropPartialFinalRecord && !recordTerminated) {
+      truncated = true;
       break;
     }
 
