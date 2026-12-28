@@ -313,7 +313,10 @@ export function buildImageCommentTarget(opts: {
 
 // Never silently change a filename into a different locator by truncating or cleaning it.
 function fileLocator(path?: string): string | undefined {
-  return path && path.length <= 4096 && sanitizePageField(path, 4096) === path ? path : undefined;
+  // JSON quotes filenames. Apostrophes and repeated spaces are significant;
+  // reject hidden characters and context delimiters instead of rewriting them.
+  if (!path || path.length > 4096 || path.search(CONTROL_RE) >= 0 || path.search(INVISIBLE_RE) >= 0) return undefined;
+  return stripUntrustedContextTags(path) === path ? path : undefined;
 }
 
 const CONTEXT_NOTE =

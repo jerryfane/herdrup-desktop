@@ -320,6 +320,7 @@ export class SiteHistory {
 
   private applyProvisionalSlot(loadId: number, clean: string): void {
     this.provisionalSlot = { entries: this.entries, index: this.index, baseActiveLoadId: this.activeLoadId };
+    this.keepFinishedCandidateBefore(loadId);
     // pushEntry creates the new list and handles the history cap. A reload
     // replaces the current entry without losing the forward entries.
     if (this.entries[this.index]?.path === clean) {
@@ -329,6 +330,17 @@ export class SiteHistory {
       this.pushEntry({ path: clean, kind: "doc", loadId });
     }
     this.activeLoadId = loadId;
+  }
+
+  // An outer load among several candidates is evidence of a visit, not
+  // proof of which frame responded. Keep it inside the reversible slot
+  // until a later helper confirms the next visit or an earlier one wins.
+  private keepFinishedCandidateBefore(loadId: number): void {
+    const id = this.finishedLoadId;
+    if (id === null || id >= loadId) return;
+    const path = this.candidates.get(id);
+    if (path === undefined || this.entries[this.index]?.path === path) return;
+    this.pushEntry({ path, kind: "doc", loadId: id });
   }
 
   private revertProvisionalSlot(): void {
@@ -346,6 +358,7 @@ export class SiteHistory {
   private sealFinishedPage(loadId: number): void {
     if (this.finishedLoadId === null || this.finishedLoadId !== this.activeLoadId ||
         loadId <= this.finishedLoadId || this.isHelperAlive()) return;
+    if (this.provisionalSlot && this.candidates.size > 1) return;
     this.priorFinishedLoadId = this.finishedLoadId;
     this.awaitingReplacement = false;
     this.provisionalSlot = null;
@@ -355,9 +368,6 @@ export class SiteHistory {
   /** A finished outer frame can navigate again without any helper (e.g. plain HTML). */
   onFrameLoad(): void {
     if (this.activeLoadId === null || this.leftLoads.has(this.activeLoadId)) return;
-    // With multiple unconfirmed candidates, the outer load cannot prove that
-    // the highest-numbered network response was the top document.
-    if (this.provisionalSlot !== null && this.candidates.size > 1) return;
     if (this.priorFinishedLoadId !== null && this.activeLoadId > this.priorFinishedLoadId) {
       this.minValidLoadId = Math.max(this.minValidLoadId, this.priorFinishedLoadId + 1);
       this.priorFinishedLoadId = null;
@@ -426,6 +436,8 @@ export class SiteHistory {
     const waiting = this.candidates.get(loadId);
     if (this.awaitingReplacement) {
       this.revertProvisionalSlot();
+      this.keepFinishedCandidateBefore(loadId);
+      this.finishedLoadId = null;
       this.awaitingReplacement = false;
     }
 
