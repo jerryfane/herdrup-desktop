@@ -285,6 +285,8 @@ export class CommentOverlay {
   reattach(): void {
     if (this.disposed) return;
     if (this.overlayEl.parentElement !== this.desc.container) {
+      // A detached layer can miss both pointerup and lostpointercapture.
+      this.cancelDrag();
       this.desc.container.append(
         this.overlayEl,
         this.popoverEl,
