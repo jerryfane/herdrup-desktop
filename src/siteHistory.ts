@@ -72,6 +72,7 @@ export class SiteHistory {
   // the previous list until the new helper or the outer frame confirms a load.
   private awaitingReplacement = false;
   private finishedLoadId: number | null = null;
+  private priorFinishedLoadId: number | null = null;
   private provisionalSlot: { entries: HistoryEntry[]; index: number; baseActiveLoadId: number | null } | null = null;
   private ignoredLoads = new Set<number>();
   private leftLoads = new Set<number>();
@@ -123,6 +124,7 @@ export class SiteHistory {
     this.helperLoadId = null;
     this.awaitingReplacement = false;
     this.finishedLoadId = null;
+    this.priorFinishedLoadId = null;
     this.provisionalSlot = null;
     this.confirmedTopLoadId = 0;
     this.minValidLoadId = this.maxSeenLoadId + 1;
@@ -137,6 +139,7 @@ export class SiteHistory {
     this.entries = [{ path: clean, kind: "doc", loadId: null }];
     this.maxSeenLoadId = 0;
     this.finishedLoadId = null;
+    this.priorFinishedLoadId = null;
     this.minValidLoadId = 1;
     this.confirmedTopLoadId = 0;
     this.awaitingReplacement = false;
@@ -158,6 +161,7 @@ export class SiteHistory {
     }
     this.maxSeenLoadId = 0;
     this.finishedLoadId = null;
+    this.priorFinishedLoadId = null;
     this.minValidLoadId = 1;
     this.confirmedTopLoadId = 0;
     this.awaitingReplacement = false;
@@ -336,21 +340,29 @@ export class SiteHistory {
     this.provisionalSlot = null;
   }
 
-  // A frame load can overtake its helper's message. Seal the previous
-  // helperless page only once we see the next response or its helper.
+  // A frame load can overtake its helper's message. Keep the previous helperless
+  // page in history once a later response arrives, but only retire older load
+  // IDs after a subsequent outer frame load completes.
   private sealFinishedPage(loadId: number): void {
     if (this.finishedLoadId === null || this.finishedLoadId !== this.activeLoadId ||
         loadId <= this.finishedLoadId || this.isHelperAlive()) return;
-    this.minValidLoadId = Math.max(this.minValidLoadId, this.finishedLoadId + 1);
+    this.priorFinishedLoadId = this.finishedLoadId;
     this.awaitingReplacement = false;
     this.provisionalSlot = null;
     this.finishedLoadId = null;
-    this.pruneBookkeeping();
   }
 
   /** A finished outer frame can navigate again without any helper (e.g. plain HTML). */
   onFrameLoad(): void {
     if (this.activeLoadId === null || this.leftLoads.has(this.activeLoadId)) return;
+    // With multiple unconfirmed candidates, the outer load cannot prove that
+    // the highest-numbered network response was the top document.
+    if (this.provisionalSlot !== null && this.candidates.size > 1) return;
+    if (this.priorFinishedLoadId !== null && this.activeLoadId > this.priorFinishedLoadId) {
+      this.minValidLoadId = Math.max(this.minValidLoadId, this.priorFinishedLoadId + 1);
+      this.priorFinishedLoadId = null;
+      this.pruneBookkeeping();
+    }
     this.finishedLoadId = this.activeLoadId;
   }
 
@@ -436,6 +448,7 @@ export class SiteHistory {
 
     this.confirmedTopLoads.add(loadId);
     this.confirmedTopLoadId = loadId;
+    this.priorFinishedLoadId = null;
     this.truncatedByLoad.delete(loadId);
     if (loadId !== this.helperLoadId || rawPath) this.helperPath = rawPath;
     this.helperLoadId = loadId;
@@ -464,6 +477,7 @@ export class SiteHistory {
     this.helperLoadId = null;
     this.leftLoads.add(loadId);
     this.finishedLoadId = null;
+    this.priorFinishedLoadId = null;
     if (this.activeLoadId !== loadId) return false;
     this.awaitingReplacement = true;
     if (this.candidates.size === 0) return false;
