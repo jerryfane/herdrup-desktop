@@ -20,7 +20,7 @@ func linuxInlineVideoUnsafe(goos string, getenv func(string) string) bool {
 	if goos != "linux" {
 		return false
 	}
-	if v := strings.TrimSpace(getenv("WEBKIT_DISABLE_DMABUF_RENDERER")); v != "" && v != "0" {
+	if v := getenv("WEBKIT_DISABLE_DMABUF_RENDERER"); v != "" && v != "0" {
 		return true
 	}
 	for _, tok := range splitEnvTokens(getenv("GDK_DISABLE")) {
@@ -41,7 +41,7 @@ func splitEnvTokens(raw string) []string {
 		return nil
 	}
 	fields := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == ':' || r == ' ' || r == '\t'
+		return r == ',' || r == ':' || r == ';' || r == ' ' || r == '\t'
 	})
 	out := make([]string, 0, len(fields))
 	for _, f := range fields {

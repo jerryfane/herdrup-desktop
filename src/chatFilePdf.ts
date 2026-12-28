@@ -5,7 +5,16 @@
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
-import { getChatFileSource, loadFileBytes, saveChatFile, shareChatFile, type ChatFileByteSource } from "./chatFileReader";
+import {
+  FILE_SIZE_LIMITS,
+  formatFileSize,
+  getChatFileSource,
+  isRangeUnsupportedError,
+  loadFileBytes,
+  saveChatFile,
+  shareChatFile,
+  type ChatFileByteSource,
+} from "./chatFileReader";
 
 export const MAX_PDF_PAGES = 500;
 export const MAX_PDF_CANVAS_SIDE = 4096;
@@ -185,11 +194,12 @@ export function attachPdfRangeTransport(
         const res = await source.readRange(file, start, expectedLen, version, signal);
         if (signal.aborted || failed) return;
         if (res.version) version = res.version;
-        const take = Math.min(res.bytes.length, expectedLen);
-        if (take === 0) throw new Error("Unexpected empty range read.");
-        pieces[0] = take === res.bytes.length ? res.bytes : res.bytes.subarray(0, take);
-        totalRead = take;
-        cumulativeRead += take;
+        if (res.bytes.length < expectedLen) {
+          throw new Error(`Short PDF range read at offset ${start}: got ${res.bytes.length} of ${expectedLen} bytes.`);
+        }
+        pieces[0] = res.bytes.length === expectedLen ? res.bytes : res.bytes.subarray(0, expectedLen);
+        totalRead = expectedLen;
+        cumulativeRead += expectedLen;
         onProgress?.(cumulativeRead, totalSize);
       } else {
         let nextIdx = 0;
@@ -203,13 +213,13 @@ export function attachPdfRangeTransport(
             const res = await source.readRange(file, subStart, want, version, signal);
             if (signal.aborted || failed) return;
             if (res.version) version = res.version;
-            const take = Math.min(res.bytes.length, want);
-            if (take > 0) {
-              pieces[idx] = take === res.bytes.length ? res.bytes : res.bytes.subarray(0, take);
-              totalRead += take;
-              cumulativeRead += take;
-              onProgress?.(cumulativeRead, totalSize);
+            if (res.bytes.length < want) {
+              throw new Error(`Short PDF range read at offset ${subStart}: got ${res.bytes.length} of ${want} bytes.`);
             }
+            pieces[idx] = res.bytes.length === want ? res.bytes : res.bytes.subarray(0, want);
+            totalRead += want;
+            cumulativeRead += want;
+            onProgress?.(cumulativeRead, totalSize);
           }
         };
         await Promise.all(Array.from({ length: Math.min(PDF_RANGE_CONCURRENCY, numSub) }, () => worker()));
@@ -241,7 +251,38 @@ export function attachPdfRangeTransport(
   };
 }
 
-async function openPdfDocument(
+async function awaitPdfTask(
+  task: PdfTask,
+  signal: AbortSignal,
+  raceError?: Promise<never>,
+): Promise<PdfDoc> {
+  let destroyed = false;
+  const destroyTask = () => {
+    if (destroyed) return;
+    destroyed = true;
+    void task.destroy();
+  };
+  if (signal.aborted) {
+    destroyTask();
+    throw new DOMException("Aborted", "AbortError");
+  }
+  signal.addEventListener("abort", destroyTask, { once: true });
+  try {
+    const doc = raceError ? await Promise.race([task.promise, raceError]) : await task.promise;
+    if (signal.aborted) {
+      destroyTask();
+      throw new DOMException("Aborted", "AbortError");
+    }
+    return doc;
+  } catch (err) {
+    destroyTask();
+    throw err;
+  } finally {
+    signal.removeEventListener("abort", destroyTask);
+  }
+}
+
+export async function openPdfDocument(
   pdfjs: PdfJsModule,
   file: ChatFile,
   signal: AbortSignal,
@@ -250,54 +291,78 @@ async function openPdfDocument(
 ): Promise<{ doc: PdfDoc; task: PdfTask; cachedBytes?: Uint8Array }> {
   const source = getChatFileSource();
   const assetOpts = pdfjsAssetUrls();
+  const maxBytes = FILE_SIZE_LIMITS.pdf;
   // Try stat first so large PDFs can use PDFDataRangeTransport without downloading the whole file.
   let statSize = file.size ?? 0;
   let version = "";
+  let canRange = true;
   try {
     const st = await source.stat(file, signal);
     statSize = st.size;
     version = st.version;
-  } catch {
-    // Fall back to full load below.
+  } catch (err) {
+    if (signal.aborted) throw err;
+    if (isRangeUnsupportedError(err)) {
+      canRange = false;
+    } else {
+      throw err;
+    }
   }
 
-  if (statSize > 1024 * 1024 && typeof pdfjs.PDFDataRangeTransport === "function") {
+  if (statSize > maxBytes) {
+    throw new Error(`This file (${formatFileSize(statSize)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+  }
+
+  if (canRange && statSize > 1024 * 1024 && typeof pdfjs.PDFDataRangeTransport === "function") {
     // Prefetch first chunk so pdf.js skips the initial header round-trip.
     let initialData: Uint8Array | null = null;
+    const wantFirst = Math.min(PDF_RANGE_CHUNK_SIZE, statSize);
     try {
-      const first = await source.readRange(file, 0, Math.min(PDF_RANGE_CHUNK_SIZE, statSize), version, signal);
-      if (first.version) version = first.version;
-      if (first.bytes.length > 0) {
-        initialData = first.bytes;
-        onProgress?.(first.bytes.length, statSize);
+      const first = await source.readRange(file, 0, wantFirst, version, signal);
+      if (first.size > maxBytes) {
+        throw new Error(`This file (${formatFileSize(first.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
       }
-    } catch {
-      initialData = null;
+      if (first.bytes.length < wantFirst) {
+        throw new Error(`Short PDF range read at offset 0: got ${first.bytes.length} of ${wantFirst} bytes.`);
+      }
+      if (first.version) version = first.version;
+      initialData = first.bytes.length === wantFirst ? first.bytes : first.bytes.subarray(0, wantFirst);
+      onProgress?.(initialData.length, statSize);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (isRangeUnsupportedError(err)) {
+        canRange = false;
+      } else {
+        throw err;
+      }
     }
-    const rangeTransport = new pdfjs.PDFDataRangeTransport(statSize, initialData);
-    let task: PdfTask | null = null;
-    let rejectOpen: ((err: unknown) => void) | null = null;
-    const rangeErrorPromise = new Promise<never>((_resolve, reject) => {
-      rejectOpen = reject;
-    });
-    // Prevent unhandled rejection if the error fires after openPdfDocument resolves.
-    rangeErrorPromise.catch(() => {});
 
-    attachPdfRangeTransport(rangeTransport, source, file, statSize, version, signal, err => {
-      if (task) void task.destroy();
-      rejectOpen?.(err);
-      onRangeError?.(err);
-    }, onProgress);
-    task = pdfjs.getDocument({
-      range: rangeTransport,
-      rangeChunkSize: PDF_RANGE_CHUNK_SIZE,
-      useSystemFonts: true,
-      disableAutoFetch: true,
-      disableStream: true,
-      ...assetOpts,
-    });
-    const doc = await Promise.race([task.promise, rangeErrorPromise]);
-    return { doc, task };
+    if (canRange) {
+      const rangeTransport = new pdfjs.PDFDataRangeTransport(statSize, initialData);
+      let task: PdfTask | null = null;
+      let rejectOpen: ((err: unknown) => void) | null = null;
+      const rangeErrorPromise = new Promise<never>((_resolve, reject) => {
+        rejectOpen = reject;
+      });
+      // Prevent unhandled rejection if the error fires after openPdfDocument resolves.
+      rangeErrorPromise.catch(() => {});
+
+      attachPdfRangeTransport(rangeTransport, source, file, statSize, version, signal, err => {
+        if (task) void task.destroy();
+        rejectOpen?.(err);
+        onRangeError?.(err);
+      }, onProgress);
+      task = pdfjs.getDocument({
+        range: rangeTransport,
+        rangeChunkSize: PDF_RANGE_CHUNK_SIZE,
+        useSystemFonts: true,
+        disableAutoFetch: true,
+        disableStream: true,
+        ...assetOpts,
+      });
+      const doc = await awaitPdfTask(task, signal, rangeErrorPromise);
+      return { doc, task };
+    }
   }
 
   const loaded = await loadFileBytes(file, signal, onProgress);
@@ -308,7 +373,7 @@ async function openPdfDocument(
     useSystemFonts: true,
     ...assetOpts,
   });
-  const doc = await task.promise;
+  const doc = await awaitPdfTask(task, signal);
   return { doc, task, cachedBytes: loaded.bytes };
 }
 
@@ -342,6 +407,7 @@ export function createPdfViewer(
   file: ChatFile,
   renderError: PdfErrorRenderer,
   createFileActions: PdfFileActionsFactory,
+  pdfjsLoader: () => Promise<PdfJsModule> = loadPdfJs,
 ): ChatFileViewer {
   const root = document.createElement("div");
   root.className = "cf-viewer cf-viewer--pdf";
@@ -360,7 +426,7 @@ export function createPdfViewer(
   let currentPage = 1;
   let zoomIndex = 1; // 1.0x
   let searchOpen = false;
-  let searchQuery = "";
+  let searchSeq = 0;
   let matchPages: number[] = [];
   let matchCursor = -1;
   const pageTextCache = new Map<number, string>();
@@ -484,30 +550,36 @@ export function createPdfViewer(
   };
 
   const runSearch = async (query: string) => {
-    searchQuery = query.trim().toLowerCase();
+    const mySearchSeq = ++searchSeq;
+    const docSeq = loadSeq;
+    const doc = pdfDoc;
+    const q = query.trim().toLowerCase();
     matchPages = [];
     matchCursor = -1;
     for (const node of pageNodes) {
       node.querySelector(".cf-pdf-match-badge")?.remove();
     }
-    if (!searchQuery || !pdfDoc) {
+    if (!q || !doc) {
       searchCount.textContent = "";
       return;
     }
     for (let p = 1; p <= totalPages; p++) {
-      if (disposed) return;
+      if (disposed || mySearchSeq !== searchSeq || docSeq !== loadSeq) return;
       let text = pageTextCache.get(p);
       if (text === undefined) {
         try {
-          const page = await pdfDoc.getPage(p);
+          const page = await doc.getPage(p);
+          if (disposed || mySearchSeq !== searchSeq || docSeq !== loadSeq) return;
           const content = await page.getTextContent();
+          if (disposed || mySearchSeq !== searchSeq || docSeq !== loadSeq) return;
           text = content.items.map(it => ("str" in it ? it.str : "")).join(" ").toLowerCase();
           pageTextCache.set(p, text);
         } catch {
+          if (disposed || mySearchSeq !== searchSeq || docSeq !== loadSeq) return;
           text = "";
         }
       }
-      if (text.includes(searchQuery)) {
+      if (text.includes(q)) {
         matchPages.push(p);
         const badge = document.createElement("span");
         badge.className = "cf-pdf-match-badge";
@@ -515,6 +587,7 @@ export function createPdfViewer(
         pageNodes[p - 1]?.append(badge);
       }
     }
+    if (disposed || mySearchSeq !== searchSeq || docSeq !== loadSeq) return;
     if (matchPages.length > 0) {
       matchCursor = 0;
       searchCount.textContent = `1 of ${matchPages.length}`;
@@ -533,6 +606,7 @@ export function createPdfViewer(
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   searchInput.addEventListener("input", () => {
+    searchSeq++;
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { void runSearch(searchInput.value); }, 180);
   });
@@ -592,6 +666,7 @@ export function createPdfViewer(
   const showBroken = (err?: unknown) => {
     if (disposed || broken) return;
     broken = true;
+    searchSeq++;
     abort.abort();
     if (pdfTask) {
       void pdfTask.destroy();
@@ -610,6 +685,7 @@ export function createPdfViewer(
   const loadPdf = async () => {
     if (disposed) return;
     const seq = ++loadSeq;
+    searchSeq++;
     abort.abort();
     abort = new AbortController();
     io?.disconnect();
@@ -630,7 +706,7 @@ export function createPdfViewer(
     notify();
 
     try {
-      const pdfjs = await loadPdfJs();
+      const pdfjs = await pdfjsLoader();
       if (disposed || seq !== loadSeq) return;
       const opened = await openPdfDocument(
         pdfjs,
@@ -716,6 +792,7 @@ export function createPdfViewer(
     onControlsChanged(cb) { listeners.add(cb); },
     dispose() {
       disposed = true;
+      searchSeq++;
       abort.abort();
       commentOverlay.dispose();
       if (searchTimer) clearTimeout(searchTimer);

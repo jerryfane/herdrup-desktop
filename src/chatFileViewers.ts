@@ -516,46 +516,47 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
       // show their beginning cleanly instead of failing.
       if (!isXlsx) {
         const source = getChatFileSource();
-        let st: { size: number; mime: string; version: string } | null = null;
-        try {
-          st = await source.stat(file, abort.signal);
-        } catch (err) {
-          if (abort.signal.aborted) return;
-          if (!isRangeUnsupportedError(err)) throw err;
-          st = null;
-        }
-        if (disposed || seq !== loadSeq) return;
-        if (st && st.size > CSV_PREVIEW_BYTES) {
-          let rangeSupported = true;
-          let firstChunk: Awaited<ReturnType<typeof source.readRange>> | null = null;
+        const isFileChanged = (err: unknown) => err instanceof Error && err.message === "file_changed";
+        const loadCsvViaRanges = async (retried: boolean): Promise<boolean> => {
+          let st: { size: number; mime: string; version: string } | null = null;
+          try {
+            st = await source.stat(file, abort.signal);
+          } catch (err) {
+            if (abort.signal.aborted) return true;
+            if (!isRangeUnsupportedError(err)) throw err;
+            return false;
+          }
+          if (disposed || seq !== loadSeq) return true;
+          if (!st || st.size <= CSV_PREVIEW_BYTES) return false;
+
+          let firstChunk: Awaited<ReturnType<typeof source.readRange>>;
           try {
             firstChunk = await source.readRange(file, 0, CSV_PREVIEW_BYTES, st.version, abort.signal);
           } catch (err) {
-            if (abort.signal.aborted) return;
-            if (isRangeUnsupportedError(err)) {
-              rangeSupported = false;
-            } else {
-              throw err;
-            }
+            if (abort.signal.aborted) return true;
+            if (isRangeUnsupportedError(err)) return false;
+            if (!retried && isFileChanged(err)) return loadCsvViaRanges(true);
+            throw err;
           }
-          if (disposed || seq !== loadSeq) return;
-          if (rangeSupported && firstChunk) {
-            let previewText = decodeTextBytes(firstChunk.bytes);
-            if (!firstChunk.eof) {
-              const lastNl = previewText.lastIndexOf("\n");
-              if (lastNl > 0) previewText = previewText.slice(0, lastNl);
-            }
-            const previewSheet = parseCsv(previewText, file.title || "Table", file.mime);
-            sheets = [previewSheet];
-            const targetSize = Math.min(st.size, CSV_MAX_VIEW_BYTES);
-            const pct0 = targetSize > 0 ? Math.min(99, Math.round((firstChunk.bytes.length / targetSize) * 100)) : 0;
-            loadingProgressSuffix = ` · loading (${pct0}%)…`;
-            root.replaceChildren(wrap, statusBar);
-            renderSheetNow(previewSheet, false);
-            notify();
+          if (disposed || seq !== loadSeq) return true;
 
-            // Read remaining ranges up to CSV_MAX_VIEW_BYTES with live progress, then swap seamlessly.
-            const prefix = await readRangePrefix(
+          const previewText = decodeTextBytes(firstChunk.bytes);
+          const previewSheet = parseCsv(previewText, file.title || "Table", file.mime, {
+            dropPartialFinalRecord: !firstChunk.eof,
+          });
+          sheets = [previewSheet];
+          const targetSize = Math.min(st.size, CSV_MAX_VIEW_BYTES);
+          const pct0 = targetSize > 0 ? Math.min(99, Math.round((firstChunk.bytes.length / targetSize) * 100)) : 0;
+          loadingProgressSuffix = ` · loading (${pct0}%)…`;
+          root.replaceChildren(wrap, statusBar);
+          renderSheetNow(previewSheet, false);
+          notify();
+
+          // Read remaining ranges up to CSV_MAX_VIEW_BYTES with live progress, then swap seamlessly.
+          // Pass isRetry = true so stat, the preview range, and remaining ranges share one retry boundary.
+          let prefix: Awaited<ReturnType<typeof readRangePrefix>>;
+          try {
+            prefix = await readRangePrefix(
               source,
               file,
               CSV_MAX_VIEW_BYTES,
@@ -571,23 +572,27 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
                 const colCount = Math.max(1, previewSheet.rows[0]?.length ?? 1);
                 updateStatusBar(previewSheet, colCount, rowCount);
               },
+              true,
             );
-            if (disposed || seq !== loadSeq) return;
-            loadedBytes = prefix.truncated ? undefined : prefix.bytes;
-            loadingProgressSuffix = "";
-            let fullText = decodeTextBytes(prefix.bytes);
-            if (prefix.truncated) {
-              const lastNl = fullText.lastIndexOf("\n");
-              if (lastNl > 0) fullText = fullText.slice(0, lastNl);
-            }
-            const parsed = parseCsv(fullText, file.title || "Table", file.mime);
-            if (prefix.truncated) parsed.truncated = true;
-            sheets = [parsed];
-            renderSheetNow(parsed, true);
-            notify();
-            return;
+          } catch (err) {
+            if (abort.signal.aborted) return true;
+            if (!retried && isFileChanged(err)) return loadCsvViaRanges(true);
+            throw err;
           }
-        }
+          if (disposed || seq !== loadSeq) return true;
+          loadedBytes = prefix.truncated ? undefined : prefix.bytes;
+          loadingProgressSuffix = "";
+          const fullText = decodeTextBytes(prefix.bytes);
+          const parsed = parseCsv(fullText, file.title || "Table", file.mime, {
+            dropPartialFinalRecord: prefix.truncated,
+          });
+          if (prefix.truncated) parsed.truncated = true;
+          sheets = [parsed];
+          renderSheetNow(parsed, true);
+          notify();
+          return true;
+        };
+        if (await loadCsvViaRanges(false)) return;
       }
 
       const loaded = await loadFileBytes(file, abort.signal, updateLoadingProgress);

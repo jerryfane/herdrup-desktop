@@ -300,4 +300,6 @@ export class FakeElement extends Listened {
   this.ownerDocument.activeElement = this;
  }
  close(): void { if (!this.open) return; this.open = false; this.dispatchEvent(new Event("close")); }
+ pause(): void {}
+ load(): void {}
 }

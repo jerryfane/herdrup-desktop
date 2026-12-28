@@ -720,6 +720,262 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect((errors[0] as Error).message).toBe("network_lost");
   });
 
+  test("short PDF range read and short parallel full-file read fail instead of shifting bytes", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const { RANGE_CHUNK_BYTES } = await import("../src/chatFileReader");
+    const MiB = 1024 * 1024;
+    const totalSize = 2 * MiB;
+    const file = chatFileFromPath("short.pdf", { paneId: "p1", hostId: "h1" });
+
+    // 1. Multi-piece PDF range read where first piece is short by 1 byte must report an error, not deliver shifted bytes.
+    let delivered = 0;
+    const errors: unknown[] = [];
+    const transport: any = {
+      onDataRange() { delivered++; },
+      abort() {},
+    };
+    const shortPdfSource: ChatFileByteSource = {
+      async stat() { return { size: totalSize, mime: "application/pdf", version: "v1" }; },
+      async readRange(_f, offset, length) {
+        const take = offset === 0 ? length - 1 : length;
+        return { bytes: new Uint8Array(take), size: totalSize, eof: false, version: "v1" };
+      },
+    };
+    pdfMod.attachPdfRangeTransport(transport, shortPdfSource, file, totalSize, "v1", new AbortController().signal, err => errors.push(err));
+    await transport.requestDataRange(0, MiB + 1);
+    expect(delivered).toBe(0);
+    expect(errors.length).toBe(1);
+
+    // 2. Parallel readFullViaRanges (> RANGE_CHUNK_BYTES) where a chunk is short must reject, not shift later chunks.
+    const fullTotal = RANGE_CHUNK_BYTES * 2;
+    const shortFullSource: ChatFileByteSource = {
+      async stat() { return { size: fullTotal, mime: "application/octet-stream", version: "v1" }; },
+      async readRange(_f, offset, length) {
+        const take = offset === 0 ? length - 1 : length;
+        return { bytes: new Uint8Array(take), size: fullTotal, eof: offset + take >= fullTotal, version: "v1" };
+      },
+    };
+    await expect(readFullViaRanges(shortFullSource, file, fullTotal + 1024)).rejects.toThrow(/short/i);
+  });
+
+  test("PDF with known size >1 MiB falls back to full read when range reads are unsupported", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const fullBytes = new TextEncoder().encode("%PDF-1.4\n%%EOF");
+    let rangeCalls = 0;
+    let readAllCalls = 0;
+    let gotDataLen = 0;
+
+    setChatFileSource({
+      async stat() { throw new Error("fs_read_range_unsupported"); },
+      async readRange() { rangeCalls++; throw new Error("fs_read_range_unsupported"); },
+      async readAll() {
+        readAllCalls++;
+        return { bytes: fullBytes, mime: "application/pdf", size: fullBytes.length, version: "v1" };
+      },
+    });
+
+    const fakePdfjs: any = {
+      PDFDataRangeTransport: class { constructor(public length: number, public initialData: Uint8Array | null) {} },
+      getDocument(opts: any) {
+        if (opts.data) gotDataLen = opts.data.length;
+        return {
+          promise: opts.data
+            ? Promise.resolve({ numPages: 1 })
+            : Promise.reject(new Error("should not use range transport")),
+          destroy: async () => {},
+        };
+      },
+    };
+
+    try {
+      const file = chatFileFromPath("big-known.pdf", { paneId: "p1", hostId: "h1", size: 2 * 1024 * 1024 });
+      const opened = await pdfMod.openPdfDocument(fakePdfjs, file, new AbortController().signal);
+      expect(opened.doc.numPages).toBe(1);
+      expect(readAllCalls).toBe(1);
+      expect(rangeCalls).toBe(0);
+      expect(gotDataLen).toBe(fullBytes.length);
+
+      // Actual readRange errors (not fs_read_range_unsupported) must be preserved, not swallowed.
+      setChatFileSource({
+        async stat() { return { size: 2 * 1024 * 1024, mime: "application/pdf", version: "v1" }; },
+        async readRange() { throw new Error("permission_denied"); },
+        async readAll() { throw new Error("should not call readAll"); },
+      });
+      await expect(pdfMod.openPdfDocument(fakePdfjs, file, new AbortController().signal)).rejects.toThrow("permission_denied");
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("ranged PDF path enforces FILE_SIZE_LIMITS.pdf before creating transport or reading ranges", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const { FILE_SIZE_LIMITS } = await import("../src/chatFileReader");
+    const overLimit = FILE_SIZE_LIMITS.pdf + 1024;
+    let rangeCalls = 0;
+    let getDocCalls = 0;
+
+    setChatFileSource({
+      async stat() { return { size: overLimit, mime: "application/pdf", version: "v1" }; },
+      async readRange() { rangeCalls++; return { bytes: new Uint8Array(16), size: overLimit, eof: false, version: "v1" }; },
+    });
+
+    const fakePdfjs: any = {
+      PDFDataRangeTransport: class { constructor(public length: number, public initialData: Uint8Array | null) {} },
+      getDocument() {
+        getDocCalls++;
+        return { promise: Promise.resolve({ numPages: 1 }), destroy: async () => {} };
+      },
+    };
+
+    try {
+      const file = chatFileFromPath("huge.pdf", { paneId: "p1", hostId: "h1", size: overLimit });
+      await expect(pdfMod.openPdfDocument(fakePdfjs, file, new AbortController().signal)).rejects.toThrow(/viewer limit/i);
+      expect(rangeCalls).toBe(0);
+      expect(getDocCalls).toBe(0);
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("closing a PDF during its first range requests destroys the PDF.js loading task", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    const totalSize = 2 * 1024 * 1024;
+    let taskCreated!: () => void;
+    const taskCreatedPromise = new Promise<void>(r => { taskCreated = r; });
+    let destroyed = 0;
+
+    setChatFileSource({
+      async stat() { return { size: totalSize, mime: "application/pdf", version: "v1" }; },
+      async readRange(_f, _off, len) {
+        return { bytes: new Uint8Array(len), size: totalSize, eof: false, version: "v1" };
+      },
+    });
+
+    const fakePdfjs: any = {
+      PDFDataRangeTransport: class {
+        onDataRange() {}
+        abort() {}
+        constructor(public length: number, public initialData: Uint8Array | null) {}
+      },
+      getDocument() {
+        taskCreated();
+        return {
+          // Never resolves (simulates waiting on initial range requests).
+          promise: new Promise(() => {}),
+          destroy: async () => { destroyed++; },
+        };
+      },
+    };
+
+    try {
+      const file = chatFileFromPath("pending.pdf", { paneId: "p1", hostId: "h1", size: totalSize });
+      const viewer = pdfMod.createPdfViewer(
+        file,
+        () => {},
+        () => ({ onSave() {}, onShare() {} }),
+        async () => fakePdfjs,
+      );
+      await taskCreatedPromise;
+      viewer.dispose();
+      expect(destroyed).toBe(1);
+
+      // Failed open must also destroy the task.
+      let failedDestroyed = 0;
+      const failingPdfjs: any = {
+        PDFDataRangeTransport: fakePdfjs.PDFDataRangeTransport,
+        getDocument() {
+          return {
+            promise: Promise.reject(new Error("corrupt_pdf")),
+            destroy: async () => { failedDestroyed++; },
+          };
+        },
+      };
+      await expect(pdfMod.openPdfDocument(failingPdfjs, file, new AbortController().signal)).rejects.toThrow("corrupt_pdf");
+      expect(failedDestroyed).toBe(1);
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("a superseded PDF search does not put matches back after the user clears it", async () => {
+    const pdfMod = await import("../src/chatFilePdf");
+    let resolvePage1Text!: (v: { items: Array<{ str: string }> }) => void;
+    const page1TextPending = new Promise<{ items: Array<{ str: string }> }>(r => { resolvePage1Text = r; });
+    let page1Started!: () => void;
+    const page1StartedPromise = new Promise<void>(r => { page1Started = r; });
+
+    setChatFileSource({
+      async stat() { return { size: 128, mime: "application/pdf", version: "v1" }; },
+      async readRange() { return { bytes: new Uint8Array(128), size: 128, eof: true, version: "v1" }; },
+    });
+
+    const fakePdfjs: any = {
+      getDocument() {
+        return {
+          promise: Promise.resolve({
+            numPages: 2,
+            async getPage(p: number) {
+              return {
+                getViewport: () => ({ width: 200, height: 300 }),
+                render: () => ({ promise: Promise.resolve() }),
+                getTextContent() {
+                  if (p === 1) {
+                    page1Started();
+                    return page1TextPending;
+                  }
+                  return Promise.resolve({ items: [{ str: "second page text" }] });
+                },
+              };
+            },
+          }),
+          destroy: async () => {},
+        };
+      },
+    };
+
+    try {
+      const file = chatFileFromPath("search.pdf", { paneId: "p1", hostId: "h1", size: 128 });
+      const viewer = pdfMod.createPdfViewer(
+        file,
+        () => {},
+        () => ({ onSave() {}, onShare() {} }),
+        async () => fakePdfjs,
+      );
+      // Wait for search bar to mount (document opened).
+      for (let i = 0; i < 20; i++) {
+        if (viewer.element.querySelector(".cf-pdf-search-input")) break;
+        await Promise.resolve();
+      }
+      const input = viewer.element.querySelector(".cf-pdf-search-input") as unknown as FakeElement;
+      expect(input).toBeTruthy();
+
+      // Start search for "needle", wait until page 1 text scan is awaiting.
+      input.value = "needle";
+      input.dispatchEvent(new Event("input"));
+      await page1StartedPromise;
+
+      // Clear search while page 1 scan is still in flight, and let the debounced clear run before page 1 resolves.
+      input.value = "";
+      input.dispatchEvent(new Event("input"));
+      await Bun.sleep(200);
+
+      // Now let the superseded page 1 text promise resolve and flush microtasks.
+      resolvePage1Text({ items: [{ str: "first page without match" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const badges = (viewer.element as unknown as FakeElement).all().filter(n => n.className.includes("cf-pdf-match-badge"));
+      const countText = viewer.element.querySelector(".cf-pdf-search-count")?.textContent ?? "";
+      expect(badges.length).toBe(0);
+      expect(countText).toBe("");
+      viewer.dispose();
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
   test("a large CSV that gets another row while it loads opens in its new version", async () => {
     const enc = new TextEncoder();
     const rows = (n: number) => enc.encode("id,name\n" + Array.from({ length: n }, (_, i) => `${i},${"x".repeat(200)}\n`).join(""));
@@ -743,6 +999,111 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       await new Promise(r => setTimeout(r, 200));
       expect(viewer.element.querySelector(".cf-state-msg")?.textContent ?? "").toBe("");
       expect(viewer.element.querySelector(".cf-sheet-status")?.textContent).toContain(`${(8001).toLocaleString()} rows`);
+    } finally {
+      docAny.createDocumentFragment = origFrag;
+      viewer.dispose();
+      setChatFileSource(null);
+    }
+  });
+
+  test("a large CSV appended between stat and the first range retries once and opens in its new version", async () => {
+    const enc = new TextEncoder();
+    const rows = (n: number) => enc.encode("id,name\n" + Array.from({ length: n }, (_, i) => `${i},${"x".repeat(200)}\n`).join(""));
+    let bytes = rows(2000);
+    let version = "v1";
+    let reads = 0;
+    let stats = 0;
+    setChatFileSource({
+      async stat() {
+        stats++;
+        return { size: bytes.length, mime: "text/csv", version };
+      },
+      async readRange(_file, offset, length, wanted) {
+        if (++reads === 1) { bytes = rows(2001); version = "v2"; }
+        if (wanted && wanted !== version) throw new Error("file_changed");
+        const slice = bytes.subarray(offset, offset + length);
+        return { bytes: slice, size: bytes.length, eof: offset + slice.length >= bytes.length, version };
+      },
+    });
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+    const viewer = openViewer(chatFileFromPath("first-range-append.csv", { paneId: "p1", hostId: "h1" }));
+    try {
+      for (let i = 0; i < 40; i++) {
+        const status = viewer.element.querySelector(".cf-sheet-status")?.textContent ?? "";
+        const err = viewer.element.querySelector(".cf-state-msg")?.textContent ?? "";
+        if (status.includes("2,001") || err.includes("file_changed")) break;
+        await Bun.sleep(10);
+      }
+      expect(viewer.element.querySelector(".cf-state-msg")?.textContent ?? "").toBe("");
+      expect(viewer.element.querySelector(".cf-sheet-status")?.textContent).toContain(`${(2001).toLocaleString()} rows`);
+      expect(stats).toBe(2);
+    } finally {
+      docAny.createDocumentFragment = origFrag;
+      viewer.dispose();
+      setChatFileSource(null);
+    }
+  });
+
+  test("bounded CSV preview discards an unfinished multiline quoted field spanning the 8 MiB boundary", async () => {
+    // Direct parser checks: prefix mode drops unfinished quoted/unquoted records; complete mode keeps them.
+    const prefixQuoted = parseCsv('id,note\n1,"ok"\n2,"line1\nline2', "S", undefined, { dropPartialFinalRecord: true });
+    expect(prefixQuoted.rows).toEqual([["id", "note"], ["1", "ok"]]);
+    expect(prefixQuoted.truncated).toBe(true);
+
+    const prefixUnquoted = parseCsv("id,note\n1,ok\n2,part", "S", undefined, { dropPartialFinalRecord: true });
+    expect(prefixUnquoted.rows).toEqual([["id", "note"], ["1", "ok"]]);
+    expect(prefixUnquoted.truncated).toBe(true);
+
+    const prefixComplete = parseCsv('id,note\n1,"ok"\n', "S", undefined, { dropPartialFinalRecord: true });
+    expect(prefixComplete.rows).toEqual([["id", "note"], ["1", "ok"]]);
+    expect(prefixComplete.truncated).toBe(false);
+
+    // Complete file without trailing newline still keeps its final record.
+    const completeNoNl = parseCsv('id,note\n1,"ok"\n2,"line1\nline2"', "S");
+    expect(completeNoNl.rows).toEqual([["id", "note"], ["1", "ok"], ["2", "line1\nline2"]]);
+    expect(completeNoNl.truncated).toBe(false);
+
+    // End-to-end viewer check across the 8 MiB prefix boundary.
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+    const enc = new TextEncoder();
+    const headBytes = enc.encode('id,note\n1,"complete"\n2,"');
+    const lineBytes = enc.encode("multiline quoted content\n");
+    const totalFakeSize = 9 * 1024 * 1024;
+    setChatFileSource({
+      async stat() { return { size: totalFakeSize, mime: "text/csv", version: "vq1" }; },
+      async readRange(_file, offset, length) {
+        const len = Math.min(length, Math.max(0, totalFakeSize - offset));
+        const out = new Uint8Array(len);
+        let pos = 0;
+        if (offset < headBytes.length) {
+          const take = Math.min(len, headBytes.length - offset);
+          out.set(headBytes.subarray(offset, offset + take), 0);
+          pos += take;
+        }
+        while (pos < len) {
+          const absPos = offset + pos - headBytes.length;
+          const lineOff = absPos % lineBytes.length;
+          const take = Math.min(len - pos, lineBytes.length - lineOff);
+          out.set(lineBytes.subarray(lineOff, lineOff + take), pos);
+          pos += take;
+        }
+        return { bytes: out, size: totalFakeSize, eof: offset + len >= totalFakeSize, version: "vq1" };
+      },
+    });
+    const viewer = openViewer(chatFileFromPath("quoted-span.csv", { paneId: "p1", hostId: "h1", mime: "text/csv", size: totalFakeSize }));
+    try {
+      for (let i = 0; i < 60; i++) {
+        const status = viewer.element.querySelector(".cf-sheet-status")?.textContent ?? "";
+        if (status.toLowerCase().includes("showing first") && !status.toLowerCase().includes("loading")) break;
+        await Bun.sleep(15);
+      }
+      const status = viewer.element.querySelector(".cf-sheet-status")?.textContent ?? "";
+      expect(status).toContain("1 row");
+      expect(status).not.toContain("2 rows");
     } finally {
       docAny.createDocumentFragment = origFrag;
       viewer.dispose();

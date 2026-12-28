@@ -43,6 +43,30 @@ func TestLinuxInlineVideoUnsafe(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "linux dmabuf padded zero still disables renderer",
+			goos: "linux",
+			vars: map[string]string{"WEBKIT_DISABLE_DMABUF_RENDERER": "0 "},
+			want: true,
+		},
+		{
+			name: "linux dmabuf whitespace still disables renderer",
+			goos: "linux",
+			vars: map[string]string{"WEBKIT_DISABLE_DMABUF_RENDERER": " "},
+			want: true,
+		},
+		{
+			name: "linux gdk_disable gl with semicolon delimiter",
+			goos: "linux",
+			vars: map[string]string{"WEBKIT_DISABLE_DMABUF_RENDERER": "0", "GDK_DISABLE": "vulkan;gl"},
+			want: true,
+		},
+		{
+			name: "linux gdk_debug gl-disable with semicolon delimiter",
+			goos: "linux",
+			vars: map[string]string{"WEBKIT_DISABLE_DMABUF_RENDERER": "0", "GDK_DEBUG": "vulkan-disable;gl-disable"},
+			want: true,
+		},
+		{
 			name: "linux dmabuf enabled and gl allowed",
 			goos: "linux",
 			vars: map[string]string{"WEBKIT_DISABLE_DMABUF_RENDERER": "0", "GSK_RENDERER": "gl"},

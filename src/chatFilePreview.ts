@@ -195,9 +195,9 @@ export class ChatFilePreview {
   if (this.activeMedia) {
    const media = this.activeMedia;
    this.activeMedia = null;
-   if (typeof media.pause === "function") media.pause();
+   media.pause();
    media.removeAttribute("src");
-   if (typeof media.load === "function") media.load();
+   media.load();
   }
   if (this.mediaUrl) {
    URL.revokeObjectURL(this.mediaUrl);
@@ -273,9 +273,12 @@ export class ChatFilePreview {
     if (this.activeMedia !== media) return;
     this.activeMedia = null;
     const code = media.error?.code;
-    const message = code === 3 || code === 4
+    // Code 4 is both a format the browser cannot play and a file that is gone.
+    const message = code === 3
      ? "Cannot play this media file. The format or codec may not be supported, or the file may be damaged."
-     : "Could not load this media file.";
+     : code === 4
+      ? "Cannot play this media file. Its format may not be supported, or the file is no longer there."
+      : "Could not load this media file.";
     showMediaMessage(message);
    });
    media.src = this.mediaSrc(file);
