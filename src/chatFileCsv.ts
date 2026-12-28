@@ -86,6 +86,7 @@ export function parseCsv(
         let segStart = i;
         let parts: string[] | null = null;
         let outLen = 0;
+        let closed = false;
         while (i < len) {
           const code = clean.charCodeAt(i);
           if (code === 34 /* " */) {
@@ -122,19 +123,26 @@ export function parseCsv(
               }
               val = parts.join("");
             }
+            closed = true;
             i++; // skip closing quote
-            // Skip any trailing chars before delimiter/newline
+            // Text behind the closing quote belongs to the cell as it is.
+            const tailStart = i;
             while (i < len) {
               const c = clean.charCodeAt(i);
               if (c === delimCode || c === 10 || c === 13) break;
               i++;
+            }
+            if (i > tailStart) {
+              const room = MAX_SHEET_CELL_CHARS - val.length;
+              if (i - tailStart > room) truncated = true;
+              val += clean.slice(tailStart, Math.min(i, tailStart + room));
             }
             break;
           }
           i++;
         }
         // Unterminated quote at EOF
-        if (i >= len && parts === null) {
+        if (!closed && parts === null) {
           const seg = clean.slice(segStart, i);
           if (seg.length > MAX_SHEET_CELL_CHARS) {
             val = seg.slice(0, MAX_SHEET_CELL_CHARS);
@@ -142,7 +150,7 @@ export function parseCsv(
           } else {
             val = seg;
           }
-        } else if (parts !== null && val! === undefined) {
+        } else if (!closed && parts !== null) {
           const seg = clean.slice(segStart, i);
           if (outLen < MAX_SHEET_CELL_CHARS) parts.push(seg.slice(0, MAX_SHEET_CELL_CHARS - outLen));
           val = parts.join("");

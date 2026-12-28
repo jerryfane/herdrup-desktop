@@ -265,6 +265,13 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(tsv.rows[1]).toEqual(["1 Dec", "Mug", "18"]);
   });
 
+  test("CSV keeps the last quoted cell without a final line break, and text behind a quote", () => {
+    expect(parseCsv('a,b\n1,"two"').rows[1]).toEqual(["1", "two"]);
+    expect(parseCsv('a,b\n1,""').rows[1]).toEqual(["1", ""]);
+    expect(parseCsv('a,b\n"5" cm,2\n').rows[1]).toEqual(["5 cm", "2"]);
+    expect(parseCsv('a,b\n1,"open').rows[1]).toEqual(["1", "open"]);
+  });
+
   test("ZIP reader opens stored archives, filters traversal, and rejects broken bytes", async () => {
     const zipBytes = makeStoredZip({
       "hello.txt": "hi there",
