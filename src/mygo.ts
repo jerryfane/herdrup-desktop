@@ -234,6 +234,40 @@ export interface AgentCreationResult {
   message: string;
 }
 
+/** AgentFileItem is one file named or sent by the agent in this conversation. */
+export interface AgentFileItem {
+  id: string;
+  title: string;
+  path: string;
+  kind: string;
+  mime: string;
+  size?: number;
+  namedUnixMs: number;
+  exists: boolean;
+}
+
+/**
+ * AgentFilesChanged is broadcast when an agent's named/sent file list changes
+ * (herdr agent.files_changed, gated by capabilities.agent_files).
+ */
+export interface AgentFilesChanged {
+  machineID: string;
+  session: string;
+  paneID: string;
+  revision: number;
+}
+
+/**
+ * AgentFilesResult is the result of Desk.ChatAgentFiles.
+ * Supported is false when the server does not advertise capabilities.agent_files.
+ */
+export interface AgentFilesResult {
+  supported: boolean;
+  files: AgentFileItem[];
+  revision: number;
+  before?: string;
+}
+
 /**
  * AgentScopeDirsUpdate delivers updated terminal-toolbar scope directories for
  * the currently open agent view when the folder document or agent list changes.
@@ -612,6 +646,25 @@ export interface ChatFileProgress {
   total: number;
   state: string;
   label: string;
+}
+
+/** ChatFileRange holds one bounded byte range (up to 1 MiB) of a regular file. */
+export interface ChatFileRange {
+  offset: number;
+  size: number;
+  dataBase64: string;
+  eof: boolean;
+  version: string;
+}
+
+/** ChatFileStat holds metadata for one regular file without reading its content. */
+export interface ChatFileStat {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+  modifiedUnixMs: number;
+  version: string;
 }
 
 /** ChatMenuChoice identifies a snapshot of a message, not a mutable transcript row. */
@@ -1235,6 +1288,17 @@ export interface GuestShareDetails {
 }
 
 /**
+ * InteractivePageHandle is returned to the UI when an agent HTML page is
+ * registered on the sandboxed herdrup-page:// custom scheme.
+ */
+export interface InteractivePageHandle {
+  token: string;
+  url: string;
+  origin: string;
+  entryPath: string;
+}
+
+/**
  * Item is one row of the list once folders and stars are applied: an
  * agent (Row, with Starred and FolderID set) or a folder.
  */
@@ -1243,6 +1307,13 @@ export interface Item {
   kind: string;
   row?: Row;
   folder?: Folder;
+}
+
+/** ListResult is the response of site.list. */
+export interface ListResult {
+  type: string;
+  sites: SiteInfo[];
+  revision: number;
 }
 
 /** ListenAudio is returned in memory to the Chat view for playback. */
@@ -1507,6 +1578,13 @@ export interface NotificationSettings {
    * Without it "Only my requests" alerts every finished turn.
    */
   turnOrigin: boolean | null;
+}
+
+/** OpenPortResult is the response of site.open_port. */
+export interface OpenPortResult {
+  type: string;
+  site: SiteInfo;
+  revision: number;
 }
 
 /**
@@ -2201,6 +2279,34 @@ export interface SessionPill {
   needsYou: number;
 }
 
+/** SiteInfo describes one live loopback site owned by an agent pane. */
+export interface SiteInfo {
+  id: string;
+  pane_id: string;
+  port: number;
+  scheme: string;
+  host_label: string;
+  pid?: number;
+  process?: string;
+  started_unix_ms: number;
+  /** "process_tree" | "pane_env" | "owner_port" */
+  source: string;
+}
+
+/** SiteListChange is one SiteListChanged event payload. */
+export interface SiteListChange {
+  token: string;
+  paneId: string;
+  revision: number;
+}
+
+/** SiteTabNavigation is one SiteTabNavigated event payload. */
+export interface SiteTabNavigation {
+  tabId: string;
+  path: string;
+  loadId: number;
+}
+
 /**
  * SymbolImage is a symbol drawn for the page: a white glyph on a
  * transparent ground, a template the page tints with CSS mask-image and
@@ -2261,6 +2367,17 @@ export interface SyncedShare {
   folderName?: string;
   /** Local says this device holds the grant. */
   local: boolean;
+}
+
+/** TabHandle is the metadata returned to the UI when a local site tab is opened. */
+export interface TabHandle {
+  tabId: string;
+  paneId: string;
+  siteId: string;
+  startUrl: string;
+  origin: string;
+  host: string;
+  port: number;
 }
 
 export interface TerminalCreationResult {
@@ -2681,6 +2798,12 @@ export const Desk = {
    * download for the given agent view token and file key, deleting any partial file.
    */
   cancelChatFilePreview: bind<[string, string], void>("Desk.CancelChatFilePreview", (token: string, key: string) => [token, key]),
+  /**
+   * ChatAgentFiles lists files the agent named or sent in the active conversation
+   * via herdr `agent.files` (gated by capabilities.agent_files).
+   * When the server does not advertise `agent_files`, Supported is false and no error is returned.
+   */
+  chatAgentFiles: bind<[string, string, number], AgentFilesResult>("Desk.ChatAgentFiles", (token: string, before: string, limit: number) => [token, before, limit]),
   chatAnswer: bind<[string, string, string], ChatAnswerReply>("Desk.ChatAnswer", (token: string, askID: string, option: string) => [token, askID, option]),
   /**
    * ChatAnswerForm answers an omp HTML-form ask with agent.answer_form; values
@@ -2703,6 +2826,13 @@ export const Desk = {
    * file types are refused.
    */
   chatFile: bind<[string, string], ChatFile>("Desk.ChatFile", (token: string, filePath: string) => [token, filePath]),
+  /** ChatFileRange reads one bounded byte range (up to 1 MiB) from a regular file. */
+  chatFileRange: bind<[string, string, number, number, string], ChatFileRange>("Desk.ChatFileRange", (token: string, filePath: string, offset: number, length: number, version: string) => [token, filePath, offset, length, version]),
+  /**
+   * ChatFileStat returns metadata (size, mime, modified time, version) for one
+   * regular file without transferring its bytes.
+   */
+  chatFileStat: bind<[string, string], ChatFileStat>("Desk.ChatFileStat", (token: string, filePath: string) => [token, filePath]),
   /** ChatMenu uses an OS menu so transcript polling cannot replace an open menu. */
   chatMenu: bind<[string, boolean], void>("Desk.ChatMenu", (id: string, offersMarkdown: boolean) => [id, offersMarkdown]),
   chatPrompt: bind<[string, string], string>("Desk.ChatPrompt", (token: string, text: string) => [token, text]),
@@ -2732,6 +2862,11 @@ export const Desk = {
   closeAccountLogin: bind<[string, string], void>("Desk.CloseAccountLogin", (token: string, loginID: string) => [token, loginID]),
   closeAgentView: bind<[string], void>("Desk.CloseAgentView", (token: string) => [token]),
   closeCreation: bind<[string], void>("Desk.CloseCreation", (token: string) => [token]),
+  /**
+   * CloseInteractivePage unregisters a page token so no further assets can load
+   * and subframe navigation to it is denied.
+   */
+  closeInteractivePage: bind<[string], void>("Desk.CloseInteractivePage", (token: string) => [token]),
   closeSettings: bind<[string], void>("Desk.CloseSettings", (token: string) => [token]),
   closeTerminal: bind<[AgentTarget], void>("Desk.CloseTerminal", (target: AgentTarget) => [target]),
   /**
@@ -3166,6 +3301,11 @@ export const Desk = {
   openCreation: bind<[string, string, string], void>("Desk.OpenCreation", (machineID: string, session: string, token: string) => [machineID, session, token]),
   /** OpenExternalURL deliberately excludes executable/file URLs from model output. */
   openExternalURL: bind<[string], void>("Desk.OpenExternalURL", (raw: string) => [raw]),
+  /**
+   * OpenInteractivePage registers an agent HTML page under a fresh 128-bit token
+   * origin on herdrup-page://, pinned to the entry HTML file's parent directory.
+   */
+  openInteractivePage: bind<[string, string], InteractivePageHandle>("Desk.OpenInteractivePage", (viewToken: string, filePath: string) => [viewToken, filePath]),
   openSettings: bind<[string, string, string], void>("Desk.OpenSettings", (machineID: string, session: string, token: string) => [machineID, session, token]),
   /**
    * OpenSyncedShare opens one of the account's shares on this device (id,
@@ -3266,6 +3406,12 @@ export const Desk = {
    * so the request installed here is always the service's newest.
    */
   pairRequestStart: bind<[], PairRequestView>("Desk.PairRequestStart", () => []),
+  /**
+   * PaneAttachBytes stages in-memory bytes (for example a cropped comment screenshot)
+   * onto the pane composer using the same staging and upload path as clipboard paste.
+   * Returns the sanitized filename staged on the composer.
+   */
+  paneAttachBytes: bind<[string, string, string, string, string], string>("Desk.PaneAttachBytes", (token: string, scope: string, name: string, mediaType: string, dataBase64: string) => [token, scope, name, mediaType, dataBase64]),
   /** PaneAttachFiles uses the same staging path as the picker for native file drops. */
   paneAttachFiles: bind<[string, string, string[]], void>("Desk.PaneAttachFiles", (token: string, scope: string, paths: string[]) => [token, scope, paths]),
   /** PaneMenu shows the agent page's ••• menu; it reports whether it could. */
@@ -3527,6 +3673,55 @@ export const Desk = {
    * account (guest.Access.AccountShare).
    */
   sharedConnections: bind<[], Access[]>("Desk.SharedConnections", () => []),
+  /**
+   * SiteCaptureCrop captures a native screenshot of the window via CapturePage()
+   * and crops it strictly at OUR coordinates (x, y, w, h in physical pixels),
+   * returning base64 PNG bytes. Never trusts a page-supplied canvas.
+   */
+  siteCaptureCrop: bind<[number, number, number, number], string>("Desk.SiteCaptureCrop", (x: number, y: number, w: number, h: number) => [x, y, w, h]),
+  /**
+   * SiteCloseTab shuts down the per-tab loopback listener, drops active HTTP/WS
+   * tunnels, and invokes site.close on herdr.
+   */
+  siteCloseTab: bind<[string], void>("Desk.SiteCloseTab", (tabID: string) => [tabID]),
+  /** SiteList returns the live loopback sites owned by the target pane. */
+  siteList: bind<[string], ListResult>("Desk.SiteList", (token: string) => [token]),
+  /**
+   * SiteNavigateTab issues a fresh one-time start address for nextPath on an
+   * existing open tab without closing it, preserving cookies, site permissions,
+   * and owner_port grants.
+   */
+  siteNavigateTab: bind<[string, string], string>("Desk.SiteNavigateTab", (tabID: string, nextPath: string) => [tabID, nextPath]),
+  /**
+   * SiteOpenPort authorizes one loopback port (e.g. localhost:PORT for Docker)
+   * for this pane until the tab closes. Direct owner / TERMINAL scope only.
+   */
+  siteOpenPort: bind<[string, number], OpenPortResult>("Desk.SiteOpenPort", (token: string, port: number) => [token, port]),
+  /**
+   * SiteOpenPublic opens a public http(s) website in its own clean untrusted
+   * ephemeral window on desktop (SPEC-step3-4 §8.5). Android returns an explicit
+   * fallback error so the UI offers the system browser.
+   */
+  siteOpenPublic: bind<[string], void>("Desk.SiteOpenPublic", (rawURL: string) => [rawURL]),
+  /**
+   * SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
+   * one-time start address, and in-memory per-tab cookie jar) bound to one
+   * agent site.
+   */
+  siteOpenTab: bind<[string, string, string], TabHandle>("Desk.SiteOpenTab", (token: string, siteID: string, appOrigin: string) => [token, siteID, appOrigin]),
+  /**
+   * SiteSupported reports whether the connected herdr server for this agent view
+   * advertises capabilities.site_proxy.
+   */
+  siteSupported: bind<[string], boolean>("Desk.SiteSupported", (token: string) => [token]),
+  /** SiteUnwatchList stops the site.list_changed subscription for token. */
+  siteUnwatchList: bind<[string], void>("Desk.SiteUnwatchList", (token: string) => [token]),
+  /**
+   * SiteWatchList subscribes to herdr's site.list_changed event for the given
+   * agent view token and broadcasts SiteListChanged to the UI whenever a server
+   * starts or stops.
+   */
+  siteWatchList: bind<[string], void>("Desk.SiteWatchList", (token: string) => [token]),
   startAccountLogin: bind<[string, string, string, boolean], AccountLoginState>("Desk.StartAccountLogin", (token: string, loginID: string, id: string, setupToken: boolean) => [token, loginID, id, setupToken]),
   startTerminal: bind<[string, string], void>("Desk.StartTerminal", (token: string, streamID: string) => [token, streamID]),
   /** State returns the current connection state. */
@@ -3841,6 +4036,8 @@ export const events = {
   machineStatusChanged: event<SavedMachineStatus[]>("machine-status:changed"),
   /** PaneToolRequestedEvent is sent when an agent asks to open a Chat tool. */
   paneToolRequested: event<PaneToolRequested>("pane:tool-requested"),
+  /** AgentFilesChangedEvent is sent when an agent's file list changed. */
+  agentFilesChanged: event<AgentFilesChanged>("agent:files-changed"),
   /**
    * AccountChanged tells the page the account state changed (a finished
    * sign-in, a refused session, sign-out).
@@ -3941,6 +4138,17 @@ export const events = {
    */
   accountsChanged: event<Record<string, string>>("accounts:changed"),
   settingsAccountMenu: event<AccountMenuChoice>("settings:account-menu"),
+  /**
+   * SiteListChanged notifies the UI that the live site list for an agent pane
+   * changed (e.g., a dev server started or stopped).
+   */
+  siteListChanged: event<SiteListChange>("site-list:changed"),
+  /**
+   * SiteTabNavigated notifies the UI when a tab's loopback proxy serves a
+   * committing document navigation (including helper-less JSON, text, image,
+   * 404, and 500 responses).
+   */
+  siteTabNavigated: event<SiteTabNavigation>("site-tab:navigated"),
   topicsChanged: event<TopicsUpdate>("topics:changed"),
   /**
    * AppUpdateChanged is sent whenever the state of the app's own update

@@ -1,0 +1,15 @@
+# sandbox.herdrup.app: the empty, cookie-less page in which the web app runs pages made by agents.
+# Static files only, no code, no storage. Deploy: npx wrangler deploy --config sandbox-host/wrangler.toml
+name = "herdrup-sandbox"
+compatibility_date = "2026-08-01"
+workers_dev = false
+preview_urls = false
+logpush = false
+routes = [{ pattern = "sandbox.herdrup.app", custom_domain = true }]
+
+[assets]
+directory = "../sandbox"
+not_found_handling = "none"
+
+[observability]
+enabled = false

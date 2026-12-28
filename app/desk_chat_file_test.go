@@ -335,7 +335,6 @@ func TestChatFileRejectsSecurityViolations(t *testing.T) {
 		{"secret yaml", "secrets.yaml"},
 		{"secret id_rsa", "id_rsa.txt"},
 		{"disallowed pem", "cert.pem"},
-		{"disallowed svg", "icon.svg"},
 		{"system etc", "/etc/hosts"},
 		{"hidden outside dir", filepath.Join(hiddenOutside, "note.txt")},
 		{"direct symlink", "link.ts"},
@@ -390,5 +389,89 @@ func TestChatFileRejectsGuestFederatedStaleAndCancelled(t *testing.T) {
 	}()
 	if _, err := slowDesk.ChatFile(context.Background(), slowTok, "readme.md"); err == nil {
 		t.Fatalf("expected in-flight read cancelled by view close to fail")
+	}
+}
+
+func TestChatFileStatAndRange(t *testing.T) {
+	client := startLocalExecSSHForDesk(t, 0)
+	cwd := t.TempDir()
+	pdfBody := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	svgBody := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>`)
+	if err := os.WriteFile(filepath.Join(cwd, "report.pdf"), pdfBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "chart.svg"), svgBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	d, token := deskWithOwnerView(t, client, cwd, true, false)
+
+	st, err := d.ChatFileStat(context.Background(), token, "report.pdf")
+	if err != nil {
+		t.Fatalf("ChatFileStat(report.pdf): %v", err)
+	}
+	if st.Name != "report.pdf" || st.Mime != "application/pdf" || st.Size != int64(len(pdfBody)) || st.Version == "" {
+		t.Fatalf("unexpected stat: %+v", st)
+	}
+
+	r1, err := d.ChatFileRange(context.Background(), token, "report.pdf", 0, 10, st.Version)
+	if err != nil {
+		t.Fatalf("ChatFileRange(0, 10): %v", err)
+	}
+	b1, err := base64.StdEncoding.DecodeString(r1.DataBase64)
+	if err != nil || string(b1) != string(pdfBody[:10]) || r1.EOF {
+		t.Fatalf("r1 mismatch: got %q eof=%v err=%v", string(b1), r1.EOF, err)
+	}
+
+	r2, err := d.ChatFileRange(context.Background(), token, "report.pdf", 10, 100, st.Version)
+	if err != nil {
+		t.Fatalf("ChatFileRange(10, 100): %v", err)
+	}
+	b2, err := base64.StdEncoding.DecodeString(r2.DataBase64)
+	if err != nil || string(b2) != string(pdfBody[10:]) || !r2.EOF {
+		t.Fatalf("r2 mismatch: got %q eof=%v err=%v", string(b2), r2.EOF, err)
+	}
+
+	// Offset past EOF returns empty slice with eof=true.
+	r3, err := d.ChatFileRange(context.Background(), token, "report.pdf", 9999, 10, st.Version)
+	if err != nil || r3.DataBase64 != "" || !r3.EOF {
+		t.Fatalf("past-EOF range mismatch: %+v err=%v", r3, err)
+	}
+
+	// Changing the file invalidates the version token.
+	if err := os.WriteFile(filepath.Join(cwd, "report.pdf"), append(pdfBody, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ChatFileRange(context.Background(), token, "report.pdf", 0, 10, st.Version); err == nil || err.Error() != "file_changed" {
+		t.Fatalf("expected file_changed error, got %v", err)
+	}
+
+	// SVG is now allowed in ChatFile.
+	svgRes, err := d.ChatFile(context.Background(), token, "chart.svg")
+	if err != nil || svgRes.Mime != "image/svg+xml" {
+		t.Fatalf("ChatFile(chart.svg): res=%+v err=%v", svgRes, err)
+	}
+}
+
+func TestGuestChatFileRangeUnsupportedDoesNotRedownloadWholeFile(t *testing.T) {
+	pngBody := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0x42}, 64)...)
+	d, view := connectGuestToolsDesk(t, true, false, map[string][]byte{"photo.png": pngBody}, nil)
+
+	// Older herdr without fs_read_range must not download the whole file inside ChatFileStat or ChatFileRange;
+	// instead it reports fs_read_range_unsupported so the caller uses a single ChatFile read.
+	if _, err := d.ChatFileStat(context.Background(), view.Token, "photo.png"); err == nil || !strings.Contains(err.Error(), "fs_read_range_unsupported") {
+		t.Fatalf("ChatFileStat without fs_read_range: err = %v, want fs_read_range_unsupported", err)
+	}
+	if _, err := d.ChatFileRange(context.Background(), view.Token, "photo.png", 0, 32, ""); err == nil || !strings.Contains(err.Error(), "fs_read_range_unsupported") {
+		t.Fatalf("ChatFileRange without fs_read_range: err = %v, want fs_read_range_unsupported", err)
+	}
+	// Single ChatFile read still works cleanly.
+	cf, err := d.ChatFile(context.Background(), view.Token, "photo.png")
+	if err != nil {
+		t.Fatalf("ChatFile(photo.png): %v", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(cf.DataBase64)
+	if err != nil || !bytes.Equal(raw, pngBody) {
+		t.Fatalf("ChatFile(photo.png) bytes mismatch (err=%v len=%d)", err, len(raw))
 	}
 }

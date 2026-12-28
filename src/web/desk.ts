@@ -7,7 +7,7 @@
 import topicsRetrySeconds from "../../app/topics_retry.json";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
- Access as PageAccess, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
+ Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
  GuestShareDetails, PaneMenuOptions, PaneStreamFrame, SyncedShare, TerminalHistoryPage, TopicSendReply, TopicsUpdate,
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
@@ -782,6 +782,49 @@ export function createGuestDesk(env: DeskEnv) {
   *  handovers between the Inbox and its topics come as `relay` entries (herdr #521, chatRelay.ts)
   *  where the host's cached pong serves them; an older herdr keeps today's user/note shape, and a
   *  subagent's page has none. */
+ async function readWebChatFile(token: string, filePath: string): Promise<ChatFile> {
+  const v = viewOf(token);
+  const signal = within(v);
+  const pong = await v.active.client.ping(signal);
+  const caps = pong.capabilities;
+  const allowed = v.active.owner ? caps?.fs_read_file === true : (caps?.guest_tools === true && caps?.fs_read_file === true);
+  if (!allowed) {
+   throw new Error("File preview is only available in the native desktop app.");
+  }
+  const spec = validateWebChatFilePath(filePath);
+  let res: { path: string; name: string; size: number; data_base64: string };
+  try {
+   res = await v.active.client.call<typeof res>(
+    "fs.read_file",
+    { path: spec.reqPath, target: viewTarget(v), max_bytes: spec.maxBytes },
+    "file_read",
+    "fs_read_file",
+    signal,
+   );
+  } catch (error) {
+   if (error instanceof HerdrAPIError && (error.code === "not_found" || error.code === "guest_forbidden")) {
+    const msgID = webGramDownloadMessageID(filePath);
+    if (msgID && v.active.link.features().gram) {
+     return await webGramDownloadPreview(v.active.link, msgID, signal);
+    }
+   }
+   throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
+  }
+  viewOf(token);
+  const bytes = fromBase64(res.data_base64);
+  if (!bytes) throw new Error("Could not decode file payload from server.");
+  if (bytes.length > spec.maxBytes) {
+   throw new Error(`${pathBase(spec.reqPath)} (${displaySize(bytes.length)}) exceeds the ${displaySize(spec.maxBytes)} preview limit.`);
+  }
+  validateWebChatFileBytes(bytes, spec.mime, spec.kind);
+  return {
+   name: res.name?.trim() || pathBase(spec.reqPath),
+   mime: spec.mime,
+   size: bytes.length,
+   dataBase64: res.data_base64,
+  };
+ }
+
  async function transcript(token: string, conversation: Conversation, after: string, before: string, heldFrom: string): Promise<string> {
   const v = viewOf(token);
   const params: Record<string, string | boolean> = { target: viewTarget(v) };
@@ -1125,26 +1168,47 @@ export function createGuestDesk(env: DeskEnv) {
   let pong;
   try { pong = await l.client.probe(signal); } catch { return; }
   if (signal.aborted || active !== l) return;
-  if (pong.capabilities?.pane_show_tool !== true || pong.capabilities?.events_v2 !== true) return;
+  if (pong.capabilities?.events_v2 !== true) return;
+  const wantTools = pong.capabilities?.pane_show_tool === true;
+  const wantFiles = pong.capabilities?.agent_files === true;
+  if (!wantTools && !wantFiles) return;
+  const subscriptions: Array<{ type: string }> = [];
+  if (wantTools) subscriptions.push({ type: "pane.tool_requested" });
+  if (wantFiles) subscriptions.push({ type: "agent.files_changed" });
   while (!signal.aborted && active === l) {
    try {
-    for await (const raw of l.link.stream("events.subscribe", { subscriptions: [{ type: "pane.tool_requested" }], events_v2: true }, signal)) {
+    for await (const raw of l.link.stream("events.subscribe", { subscriptions, events_v2: true }, signal)) {
      if (signal.aborted || active !== l) return;
      if (typeof raw !== "object" || raw === null) continue;
      const line = raw as Record<string, unknown>;
-     if (typeof line.event !== "string" || line.event.replaceAll(".", "_") !== "pane_tool_requested") continue;
-     const req = decodePaneToolRequest(line.data);
-     if (!req) continue;
-     if (!l.agents.some(a => a.pane_id === req.paneID)) continue;
-     emit("paneToolRequested", {
-      machineID: l.id,
-      session: "",
-      paneID: req.paneID,
-      tool: req.tool,
-      ...(req.path ? { path: req.path } : {}),
-      ...(req.terminalID ? { terminalID: req.terminalID } : {}),
-      requestedAtMs: req.requestedAtMs,
-     });
+     if (typeof line.event !== "string") continue;
+     const ev = line.event.replaceAll(".", "_");
+     if (wantTools && ev === "pane_tool_requested") {
+      const req = decodePaneToolRequest(line.data);
+      if (!req) continue;
+      if (!l.agents.some(a => a.pane_id === req.paneID)) continue;
+      emit("paneToolRequested", {
+       machineID: l.id,
+       session: "",
+       paneID: req.paneID,
+       tool: req.tool,
+       ...(req.path ? { path: req.path } : {}),
+       ...(req.terminalID ? { terminalID: req.terminalID } : {}),
+       requestedAtMs: req.requestedAtMs,
+      });
+     } else if (wantFiles && ev === "agent_files_changed") {
+      const data = line.data as Record<string, unknown> | null;
+      const paneID = typeof data?.pane_id === "string" ? data.pane_id.trim() : "";
+      const revision = typeof data?.revision === "number" ? data.revision : 0;
+      if (!paneID) continue;
+      if (!l.agents.some(a => a.pane_id === paneID)) continue;
+      emit("agentFilesChanged", {
+       machineID: l.id,
+       session: "",
+       paneID,
+       revision,
+      });
+     }
     }
    } catch {
     if (signal.aborted || active !== l) return;
@@ -1530,46 +1594,148 @@ export function createGuestDesk(env: DeskEnv) {
   },
 
   async chatFile(token: string, filePath: string): Promise<ChatFile> {
+   return readWebChatFile(token, filePath);
+  },
+
+  async siteSupported(_token: string): Promise<boolean> {
+   // Web browsers reach herdr only via the relay and cannot host a local loopback listener.
+   return false;
+  },
+
+  async siteList(_token: string): Promise<ListResult> {
+   return { type: "sites", sites: [], revision: 0 };
+  },
+
+  async siteOpenPort(_token: string, _port: number): Promise<OpenPortResult> {
+   throw new Error("Local port access requires the Herdrup desktop or mobile app.");
+  },
+
+  async siteOpenTab(_token: string, _siteID: string, _appOrigin: string): Promise<TabHandle> {
+   throw new Error("Live local sites require the Herdrup desktop or mobile app.");
+  },
+
+  async siteCloseTab(_tabID: string): Promise<void> {},
+
+  async siteOpenPublic(_rawURL: string): Promise<void> {
+   throw new Error("Public websites open in your normal browser on the web.");
+  },
+
+  async siteCaptureCrop(_x: number, _y: number, _w: number, _h: number): Promise<string> {
+   return "";
+  },
+
+  async chatAgentFiles(token: string, before: string, limit: number): Promise<AgentFilesResult> {
    const v = viewOf(token);
    const signal = within(v);
    const pong = await v.active.client.ping(signal);
-   const caps = pong.capabilities;
-   const allowed = v.active.owner ? caps?.fs_read_file === true : (caps?.guest_tools === true && caps?.fs_read_file === true);
-   if (!allowed) {
-    throw new Error("File preview is only available in the native desktop app.");
+   const caps = pong.capabilities as Record<string, boolean> | undefined;
+   if (caps?.agent_files !== true) {
+    return { supported: false, files: [], revision: 0 };
    }
-   const spec = validateWebChatFilePath(filePath);
-   let res: { path: string; name: string; size: number; data_base64: string };
-   try {
-    res = await v.active.client.call<typeof res>(
-     "fs.read_file",
-     { path: spec.reqPath, target: viewTarget(v), max_bytes: spec.maxBytes },
-     "file_read",
-     "fs_read_file",
-     signal,
-    );
-   } catch (error) {
-    if (error instanceof HerdrAPIError && (error.code === "not_found" || error.code === "guest_forbidden")) {
-     const msgID = webGramDownloadMessageID(filePath);
-     if (msgID && v.active.link.features().gram) {
-      return await webGramDownloadPreview(v.active.link, msgID, signal);
-     }
-    }
-    throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
-   }
+   const params: Record<string, unknown> = { target: viewTarget(v) };
+   if (before.trim()) params.before = before.trim();
+   if (limit > 0) params.limit = Math.min(200, Math.floor(limit));
+   const res = await v.active.client.call<{
+    files: Array<{
+     id: string;
+     title: string;
+     path: string;
+     kind: string;
+     mime: string;
+     size?: number;
+     named_unix_ms: number;
+     exists: boolean;
+    }>;
+    revision: number;
+    before?: string;
+   }>("agent.files", params, "agent_files", "agent_files", signal);
    viewOf(token);
-   const bytes = fromBase64(res.data_base64);
-   if (!bytes) throw new Error("Could not decode file payload from server.");
-   if (bytes.length > spec.maxBytes) {
-    throw new Error(`${pathBase(spec.reqPath)} (${displaySize(bytes.length)}) exceeds the ${displaySize(spec.maxBytes)} preview limit.`);
-   }
-   validateWebChatFileBytes(bytes, spec.mime, spec.kind);
+   const files: AgentFileItem[] = (res.files ?? []).map(f => ({
+    id: f.id,
+    title: f.title,
+    path: f.path,
+    kind: f.kind,
+    mime: f.mime,
+    ...(typeof f.size === "number" ? { size: f.size } : {}),
+    namedUnixMs: f.named_unix_ms ?? 0,
+    exists: f.exists !== false,
+   }));
    return {
-    name: res.name?.trim() || pathBase(spec.reqPath),
-    mime: spec.mime,
-    size: bytes.length,
-    dataBase64: res.data_base64,
+    supported: true,
+    files,
+    revision: res.revision ?? 0,
+    ...(res.before ? { before: res.before } : {}),
    };
+  },
+
+  async chatFileStat(token: string, filePath: string): Promise<ChatFileStat> {
+   const v = viewOf(token);
+   const signal = within(v);
+   const pong = await v.active.client.ping(signal);
+   const caps = pong.capabilities as Record<string, boolean> | undefined;
+   const spec = validateWebChatFilePath(filePath);
+   if (caps?.fs_read_range === true) {
+    try {
+     const res = await v.active.client.call<{
+      path: string; name: string; mime: string; size: number; modified_unix_ms: number; version: string;
+     }>("fs.stat_file", { path: spec.reqPath, target: viewTarget(v) }, "file_stat", "fs_read_range", signal);
+     viewOf(token);
+     const mime = res.mime && res.mime !== "application/octet-stream" ? res.mime : spec.mime;
+     return {
+      path: res.path || spec.reqPath,
+      name: res.name?.trim() || pathBase(spec.reqPath),
+      mime,
+      size: res.size,
+      modifiedUnixMs: res.modified_unix_ms ?? 0,
+      version: res.version ?? "",
+     };
+    } catch (error) {
+     throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
+    }
+   }
+   const allowed = v.active.owner ? caps?.fs_read_file === true : (caps?.guest_tools === true && caps?.fs_read_file === true);
+   if (!allowed) throw new Error("File preview is only available in the native desktop app.");
+   throw new Error("fs_read_range_unsupported");
+  },
+
+  async chatFileRange(token: string, filePath: string, offset: number, length: number, version: string): Promise<ChatFileRange> {
+   const v = viewOf(token);
+   const signal = within(v);
+   const pong = await v.active.client.ping(signal);
+   const caps = pong.capabilities as Record<string, boolean> | undefined;
+   const spec = validateWebChatFilePath(filePath);
+   const safeOffset = Math.max(0, Math.floor(offset));
+   const safeLength = Math.min(1024 * 1024, Math.max(1, Math.floor(length || 1024 * 1024)));
+   if (caps?.fs_read_range === true) {
+    try {
+     const params: Record<string, unknown> = {
+      path: spec.reqPath,
+      target: viewTarget(v),
+      offset: safeOffset,
+      length: safeLength,
+     };
+     if (version) params.version = version;
+     const res = await v.active.client.call<{
+      offset: number; bytes_base64: string; eof: boolean; size: number; version: string;
+     }>("fs.read_range", params, "file_range", "fs_read_range", signal);
+     viewOf(token);
+     return {
+      offset: res.offset,
+      size: res.size,
+      dataBase64: res.bytes_base64 ?? "",
+      eof: res.eof === true,
+      version: res.version ?? "",
+     };
+    } catch (error) {
+     if (error instanceof HerdrAPIError && error.code === "file_changed") {
+      throw new Error("file_changed");
+     }
+     throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
+    }
+   }
+   const allowed = v.active.owner ? caps?.fs_read_file === true : (caps?.guest_tools === true && caps?.fs_read_file === true);
+   if (!allowed) throw new Error("File preview is only available in the native desktop app.");
+   throw new Error("fs_read_range_unsupported");
   },
 
   async chatReplyImageThumbnail(token: string, path: string, topic: string, subagent: string, review: string, maxPx: number): Promise<ChatReplyImage | null> {
@@ -2358,7 +2524,7 @@ export function browserEnv(): DeskEnv {
  };
 }
 
-type WebChatFileKind = "text" | "image" | "media";
+type WebChatFileKind = "text" | "image" | "svg" | "media" | "document" | "archive";
 
 const WEB_TEXT_EXT: Record<string, string> = {
  ".md": "text/markdown", ".markdown": "text/markdown", ".mdx": "text/markdown",
@@ -2380,6 +2546,16 @@ const WEB_TEXT_EXT: Record<string, string> = {
 };
 const WEB_TEXT_NAMES = new Set(["Makefile", "Dockerfile", "Justfile", "Containerfile", "README", "LICENSE", "CHANGELOG", "NOTICE", "COPYING"]);
 const WEB_IMAGE_EXT: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+const WEB_DOC_EXT: Record<string, { mime: string; maxBytes: number }> = {
+ ".pdf": { mime: "application/pdf", maxBytes: 50 * 1024 * 1024 },
+ ".docx": { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", maxBytes: 25 * 1024 * 1024 },
+ ".xlsx": { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", maxBytes: 25 * 1024 * 1024 },
+ ".pptx": { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", maxBytes: 25 * 1024 * 1024 },
+};
+const WEB_ARCHIVE_EXT: Record<string, string> = {
+ ".zip": "application/zip", ".tar": "application/x-tar", ".gz": "application/gzip",
+ ".tgz": "application/gzip", ".bz2": "application/x-bzip2", ".xz": "application/x-xz", ".7z": "application/x-7z-compressed",
+};
 const WEB_MEDIA_EXT: Record<string, string> = {
  ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
  ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/mp4",
@@ -2391,9 +2567,12 @@ function classifyWebChatFile(filePath: string): { mime: string; maxBytes: number
  const base = pathBase(filePath);
  const dot = base.lastIndexOf(".");
  const ext = dot > 0 ? base.slice(dot).toLowerCase() : "";
+ if (ext === ".svg") return { mime: "image/svg+xml", maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "svg" };
  if (ext && WEB_TEXT_EXT[ext]) return { mime: WEB_TEXT_EXT[ext]!, maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text" };
  if (ext && WEB_IMAGE_EXT[ext]) return { mime: WEB_IMAGE_EXT[ext]!, maxBytes: IMAGE_PREVIEW_MAX_BYTES, kind: "image" };
+ if (ext && WEB_DOC_EXT[ext]) return { ...WEB_DOC_EXT[ext]!, kind: "document" };
  if (ext && WEB_MEDIA_EXT[ext]) return { mime: WEB_MEDIA_EXT[ext]!, maxBytes: MEDIA_PREVIEW_MAX_BYTES, kind: "media" };
+ if (ext && WEB_ARCHIVE_EXT[ext]) return { mime: WEB_ARCHIVE_EXT[ext]!, maxBytes: MEDIA_PREVIEW_MAX_BYTES, kind: "archive" };
  if (WEB_TEXT_NAMES.has(base)) return { mime: "text/plain", maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text" };
  return null;
 }
@@ -2428,12 +2607,23 @@ function validateWebChatFilePath(rawPath: string): { reqPath: string; mime: stri
 }
 
 function validateWebChatFileBytes(bytes: Uint8Array, mime: string, kind: WebChatFileKind): void {
- if (kind === "media") {
-  if (bytes.length === 0) throw new Error("Empty media file cannot be previewed.");
+ if (kind === "media" || kind === "archive") {
+  if (bytes.length === 0) throw new Error("Empty file cannot be previewed.");
   return;
  }
- if (kind === "text") {
+ if (kind === "text" || kind === "svg") {
   if (bytes.includes(0)) throw new Error("Binary files cannot be previewed as text.");
+  return;
+ }
+ if (kind === "document") {
+  if (mime === "application/pdf") {
+   if (!(bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d)) {
+    throw new Error("File content does not match PDF format.");
+   }
+   return;
+  }
+  const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05);
+  if (!isZip) throw new Error("File content does not match Office document format.");
   return;
  }
  if (mime === "image/png" && !(bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)) {
