@@ -419,7 +419,6 @@ function setTabBadge() {
 }
 /** The tabs, each an icon over its label (bars.ts tabNode): built and committed at once. */
 let ownerGramHidden = false;
-let ownerGramMachine = "";
 function buildTabBar() {
   const guestView = guestBar, selectedTab = guestView ? guestView.tab : tab;
   // A guest's TabView: Agents, Gram while a shared agent shares it (#697), and Settings.
@@ -981,12 +980,7 @@ function render() {
     revealPendingAgent();
     return;
   }
-  const nextOwnerGramHidden = state.phase === "connected"
-    ? !!state.ordinaryHerdr
-    : (state.phase === "connecting" || state.phase === "error") && state.machine !== "" && state.machine === ownerGramMachine
-      ? (!!state.ordinaryHerdr || ownerGramHidden)
-      : !!state.ordinaryHerdr;
-  ownerGramMachine = state.phase === "idle" ? "" : state.machine;
+  const nextOwnerGramHidden = !!state.ordinaryHerdr;
   if (nextOwnerGramHidden !== ownerGramHidden) {
     ownerGramHidden = nextOwnerGramHidden;
     if (ownerGramHidden && tab === "gram") { selectTab("agents"); return; }

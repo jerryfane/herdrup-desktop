@@ -415,6 +415,10 @@ type Desk struct {
 	// boards is the last listed board per machine and session, shown while
 	// connecting (desk_board_cache.go).
 	boards boardCache
+	// ordinaryByMachine remembers the last known ordinary-herdr state per
+	// machine id so reconnects and new links to the same machine preserve it
+	// without duplicating state in the frontend. Guarded by d.mu.
+	ordinaryByMachine map[string]bool
 	// mobilePush manages Android FCM enrollment and herdr device registration.
 	mobilePush mobilePush
 }
@@ -1647,10 +1651,23 @@ func (d *Desk) retireDetached(prev *link, x detached) {
 // start connects to m, replacing any current connection. The link knows
 // its profile by m's local id, and names the machine to guests by m until
 // its connection reads the profile as saved then (desk_guest_relabel.go).
+func (d *Desk) setOrdinaryLocked(machine string, ordinary bool) {
+	if machine == "" {
+		return
+	}
+	if d.ordinaryByMachine == nil {
+		d.ordinaryByMachine = make(map[string]bool)
+	}
+	d.ordinaryByMachine[machine] = ordinary
+}
+
 func (d *Desk) start(m Machine, password string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: machineID(m), profile: m.LocalID, session: m.Session, shareLabel: inviteLabel(m)}
 	d.mu.Lock()
+	if d.ordinaryByMachine[l.id] {
+		l.ordinaryHerdr.Store(true)
+	}
 	prev := d.replaceLinkLocked(l, cancel)
 	// Gram belongs to the connection, its downloads to the machine, and the
 	// combined guest Gram ends: all of it changes with d.link, so a
@@ -1819,6 +1836,9 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				}
 				ordinary := view.UsingRemoteBridge()
 				l.ordinaryHerdr.Store(ordinary)
+				d.mu.Lock()
+				d.setOrdinaryLocked(l.id, ordinary)
+				d.mu.Unlock()
 				d.setState(wctx, ConnState{
 					Phase: "connected", Machine: label, Live: u.Live,
 					OrdinaryHerdr: ordinary,
