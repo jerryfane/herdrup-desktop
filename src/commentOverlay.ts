@@ -29,11 +29,10 @@ export interface CommentSurfaceDescriptor {
   /** For kind === "page": the iframe being inspected and its expected origin. */
   getIframe?: () => HTMLIFrameElement | null;
   getExpectedOrigin?: () => string;
-  /** For kind === "pdf": current 1-based page number and optional text selection. */
-  getPdfPage?: () => number;
-  getPdfSelectedText?: () => string;
-  /** For kind === "pdf" or "image": direct visual element for local canvas crop fallback. */
-  getMediaElement?: () => HTMLImageElement | HTMLCanvasElement | null;
+  /** Resolve the actual file surface under the pointer, not the toolbar's current page. */
+  filePath?: string;
+  getMediaAt?: (clientX: number, clientY: number) =>
+    { element: HTMLImageElement | HTMLCanvasElement; page?: number } | null;
   /** Preferred native screenshot cropper (Desk.SiteCaptureCrop -> Page.CapturePage). */
   captureCrop?: (rect: { x: number; y: number; width: number; height: number }) => Promise<Blob | null>;
   /** Called when the user confirms sending the previewed comment batch. */
@@ -357,13 +356,15 @@ export class CommentOverlay {
     void this.commitSelectionRect(localRect, undefined, { clickPoint, allowSnap });
   };
 
-  private startCaptureForRect(localRect: RectTuple): void {
+  private startCaptureForRect(localRect: RectTuple, crop?: MediaCrop): void {
     this.activeBlob = null;
     this.activeDataUrl = null;
-    const p = this.captureAtOurRect(localRect).then(async (blob) => {
-      if (!this.disposed && this.activeLocalRect === localRect && blob) {
+    const p = this.captureAtOurRect(localRect, crop).then(async (blob) => {
+      if (!blob || this.disposed || this.activeLocalRect !== localRect) return;
+      const dataUrl = await blobToDataUrl(blob);
+      if (!this.disposed && this.activeLocalRect === localRect) {
         this.activeBlob = blob;
-        this.activeDataUrl = await blobToDataUrl(blob);
+        this.activeDataUrl = dataUrl;
       }
     });
     this.activeCapturePromise = p;
@@ -375,21 +376,13 @@ export class CommentOverlay {
     snapOpts?: { clickPoint?: { x: number; y: number }; allowSnap?: boolean },
   ): Promise<void> {
     this.bindIframeLoad();
-    this.activeLocalRect = localRect;
-    this.highlightEl.hidden = false;
-    this.setBoxStyle(this.highlightEl, localRect);
-
     const bounds = this.overlayEl.getBoundingClientRect();
-    const containerW = Math.max(1, bounds.width || 1);
-    const containerH = Math.max(1, bounds.height || 1);
-
+    const clickX = snapOpts?.clickPoint?.x ?? localRect.x + localRect.w / 2;
+    const clickY = snapOpts?.clickPoint?.y ?? localRect.y + localRect.h / 2;
+    let crop: MediaCrop | undefined;
     if (this.desc.kind === "page") {
-      const clickX = snapOpts?.clickPoint
-        ? snapOpts.clickPoint.x
-        : localRect.x + localRect.w / 2;
-      const clickY = snapOpts?.clickPoint
-        ? snapOpts.clickPoint.y
-        : localRect.y + localRect.h / 2;
+      const containerW = Math.max(1, bounds.width || 1);
+      const containerH = Math.max(1, bounds.height || 1);
       const pending = this.gate.beginPick(localRect, {
         clickPoint: { x: clickX, y: clickY },
         allowSnap: Boolean(snapOpts?.allowSnap),
@@ -422,36 +415,43 @@ export class CommentOverlay {
           // Cross-origin frame without picker helper still works with our coordinates.
         }
       }
-    } else if (this.desc.kind === "pdf") {
-      this.activeTarget = buildPdfCommentTarget({
-        page: this.desc.getPdfPage?.() ?? 1,
-        normalizedRect: {
-          x: localRect.x / containerW,
-          y: localRect.y / containerH,
-          w: localRect.w / containerW,
-          h: localRect.h / containerH,
-        },
-        selectedText: this.desc.getPdfSelectedText?.(),
-      });
     } else {
-      this.activeTarget = buildImageCommentTarget({
-        normalizedRect: {
-          x: localRect.x / containerW,
-          y: localRect.y / containerH,
-          w: localRect.w / containerW,
-          h: localRect.h / containerH,
-        },
-      });
+      const media = this.desc.getMediaAt?.(bounds.left + clickX, bounds.top + clickY);
+      if (!media) return this.hidePopover();
+      const box = media.element.getBoundingClientRect();
+      const left = box.left - bounds.left;
+      const top = box.top - bounds.top;
+      const x = Math.max(localRect.x, left);
+      const y = Math.max(localRect.y, top);
+      const w = Math.min(localRect.x + localRect.w, left + box.width) - x;
+      const h = Math.min(localRect.y + localRect.h, top + box.height) - y;
+      if (w <= 0 || h <= 0) return this.hidePopover();
+      localRect = { x, y, w, h };
+      const normalizedRect = {
+        x: (x - left) / box.width, y: (y - top) / box.height,
+        w: w / box.width, h: h / box.height,
+      };
+      crop = { element: media.element, normalizedRect };
+      if (this.desc.kind === "pdf") {
+        if (!media.page) return this.hidePopover();
+        this.activeTarget = buildPdfCommentTarget({ page: media.page, normalizedRect });
+      } else {
+        this.activeTarget = buildImageCommentTarget({ normalizedRect });
+      }
+      this.activeTarget.file_path = this.desc.filePath;
     }
 
+    this.activeLocalRect = localRect;
+    this.highlightEl.hidden = false;
+    this.setBoxStyle(this.highlightEl, localRect);
     this.showPopover(localRect, this.activeTarget.uiSubtitle);
-    this.startCaptureForRect(localRect);
+    this.startCaptureForRect(localRect, crop);
     if (this.activeCapturePromise) {
       await this.activeCapturePromise;
     }
   }
 
-  private async captureAtOurRect(localRect: RectTuple): Promise<Blob | null> {
+  private async captureAtOurRect(localRect: RectTuple, crop?: MediaCrop): Promise<Blob | null> {
     const bounds = this.overlayEl.getBoundingClientRect();
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
 
@@ -471,14 +471,7 @@ export class CommentOverlay {
     }
 
     // 2. For PDF canvas or Image elements (our own trusted DOM), crop directly via offscreen canvas.
-    if (this.desc.kind === "pdf" || this.desc.kind === "image") {
-      const media = this.desc.getMediaElement?.();
-      if (media) {
-        return cropMediaElement(media, localRect, bounds);
-      }
-    }
-
-    return null;
+    return crop ? cropMediaElement(crop) : null;
   }
 
   private showPopover(localRect: RectTuple, subtitle: string): void {
@@ -749,30 +742,24 @@ export class CommentOverlay {
   }
 }
 
-function cropMediaElement(
-  media: HTMLImageElement | HTMLCanvasElement,
-  localRect: RectTuple,
-  overlayBounds: DOMRect,
-): Promise<Blob | null> {
+interface MediaCrop {
+  element: HTMLImageElement | HTMLCanvasElement;
+  normalizedRect: RectTuple;
+}
+
+function cropMediaElement({ element: media, normalizedRect: rect }: MediaCrop): Promise<Blob | null> {
   return new Promise((resolve) => {
     try {
       const natW = media instanceof HTMLImageElement ? media.naturalWidth : media.width;
       const natH = media instanceof HTMLImageElement ? media.naturalHeight : media.height;
-      const mediaBounds = media.getBoundingClientRect();
-      const refBounds =
-        mediaBounds.width > 0 && mediaBounds.height > 0 ? mediaBounds : overlayBounds;
-      if (!natW || !natH || !refBounds.width || !refBounds.height) {
+      if (!natW || !natH) {
         resolve(null);
         return;
       }
-      const relX = overlayBounds.left + localRect.x - refBounds.left;
-      const relY = overlayBounds.top + localRect.y - refBounds.top;
-      const scaleX = natW / refBounds.width;
-      const scaleY = natH / refBounds.height;
-      const sx = Math.max(0, Math.min(natW - 1, Math.round(relX * scaleX)));
-      const sy = Math.max(0, Math.min(natH - 1, Math.round(relY * scaleY)));
-      const sw = Math.max(1, Math.min(natW - sx, Math.round(localRect.w * scaleX)));
-      const sh = Math.max(1, Math.min(natH - sy, Math.round(localRect.h * scaleY)));
+      const sx = Math.min(natW - 1, Math.round(rect.x * natW));
+      const sy = Math.min(natH - 1, Math.round(rect.y * natH));
+      const sw = Math.max(1, Math.min(natW - sx, Math.round(rect.w * natW)));
+      const sh = Math.max(1, Math.min(natH - sy, Math.round(rect.h * natH)));
 
       const canvas = document.createElement("canvas");
       canvas.width = sw;

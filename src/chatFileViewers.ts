@@ -183,7 +183,9 @@ function createImageViewer(file: ChatFile): ChatFileViewer {
   const commentOverlay = new CommentOverlay({
     kind: "image",
     container: stage,
-    getMediaElement: () => currentImg,
+    filePath: file.path,
+    getMediaAt: (x, y) => currentImg && document.elementsFromPoint(x, y).includes(currentImg)
+      ? { element: currentImg } : null,
     captureCrop: captureNativeCommentCrop,
     onSend: async (msg, attachments) => {
       await getActiveCommentSender()?.(msg, attachments);
