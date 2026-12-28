@@ -75,5 +75,5 @@ export interface SiteBrowserBackend {
   /** Subscribe to debounced site.list_changed events for this pane. */
   onSiteListChanged?(paneId: string, cb: () => void): () => void;
   /** Subscribe to proxy-observed document navigations for a tab (works without helper). */
-  onTabNavigated?(tabId: string, cb: (path: string) => void): () => void;
+  onTabNavigated?(tabId: string, cb: (path: string, loadId: number) => void): () => void;
 }

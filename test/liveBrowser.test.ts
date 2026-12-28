@@ -342,7 +342,7 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     const renewed: { tabId: string; path: string }[] = [];
     let closeCalls = 0;
     let openCalls = 0;
-    let emitProxyNav: ((path: string) => void) | null = null;
+    let emitProxyNav: ((path: string, loadId: number) => void) | null = null;
 
     const backend: SiteBrowserBackend = {
       platform: () => "desktop",
@@ -408,22 +408,34 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     };
     iframe.contentWindow = fakeFrameWin;
 
-    // 1. Spoofed origin message must be ignored.
     const win = G.window as { dispatchEvent(ev: Event): void };
     const fireMessage = (origin: string, source: unknown, data: unknown) => {
       win.dispatchEvent(Object.assign(new Event("message"), { origin, source, data }));
     };
-    fireMessage("https://evil.example", fakeFrameWin, {
+
+    // Initial document load reported by proxy (loadId=1)
+    emitProxyNav?.("/", 1);
+    fireMessage("http://127.0.0.1:45123", fakeFrameWin, {
       type: "herdrup-nav-state",
       kind: "load",
+      loadId: 1,
+      path: "/",
+      canGoBack: false,
+    });
+
+    // 1. Spoofed origin message must be ignored.
+    fireMessage("https://evil.example", fakeFrameWin, {
+      type: "herdrup-nav-state",
+      kind: "push",
+      loadId: 1,
       path: "/spoofed",
       canGoBack: true,
     });
     const addrInput = root.querySelector(".lb-addr-input") as unknown as { value: string };
     expect(addrInput.value).toBe("localhost:5173");
 
-    // 2. Helper-less JSON page reached via link click (proxy reports nav, iframe fires load).
-    emitProxyNav?.("/api/items.json");
+    // 2. Helper-less JSON page reached via link click (proxy reports nav, regardless of iframe load order).
+    emitProxyNav?.("/api/items.json", 2);
     iframe.dispatchEvent(new Event("load"));
     expect(addrInput.value).toBe("localhost:5173/api/items.json");
     expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(false);
@@ -431,6 +443,7 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     // 3. Reload on helper-less JSON page renews start URL on the SAME tab (zero closeTab, zero second openTab).
     viewer.controls().find((c) => c.id === "reload")!.run();
     await flushMicrotasks();
+    emitProxyNav?.("/api/items.json", 3);
     expect(closeCalls).toBe(0);
     expect(openCalls).toBe(1);
     expect(renewed).toEqual([{ tabId: "t1", path: "/api/items.json" }]);
@@ -439,22 +452,25 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     // 4. Back from helper-less JSON page renews start URL for "/" and disables Back at index 0.
     viewer.controls().find((c) => c.id === "back")!.run();
     await flushMicrotasks();
+    emitProxyNav?.("/", 4);
     expect(closeCalls).toBe(0);
     expect(openCalls).toBe(1);
     expect(renewed[1]).toEqual({ tabId: "t1", path: "/" });
     expect(addrInput.value).toBe("localhost:5173");
     expect(viewer.controls().find((c) => c.id === "back")!.disabled).toBe(true);
 
-    // 5. SPA pushState uses helper history.back() on Back.
+    // 5. SPA pushState uses helper history.back() on Back (same loadId=4).
     fireMessage("http://127.0.0.1:45123", fakeFrameWin, {
       type: "herdrup-nav-state",
       kind: "load",
+      loadId: 4,
       path: "/",
       canGoBack: false,
     });
     fireMessage("http://127.0.0.1:45123", fakeFrameWin, {
       type: "herdrup-nav-state",
       kind: "push",
+      loadId: 4,
       path: "/spa/step2",
       canGoBack: true,
     });
