@@ -5,6 +5,8 @@ import terminalTheme from "../third_party/herdrup/terminal-theme.json";
 import { Desk, type AgentTarget, type TerminalEvent, type TerminalPane } from "./mygo";
 import { bytes, MAX_TERMINAL_INPUT_BYTES, TerminalSequence } from "./interactionModel";
 import { unsupportedResize } from "./guestAnswersModel";
+import { isDocumentHidden } from "./chatPoll";
+import { deskOffers } from "./shellModel";
 import { errorText } from "./errors";
 import { HISTORY_ROWS } from "./terminalHistory";
 import { terminalFontFamily } from "./terminalFont";
@@ -61,6 +63,8 @@ interface ShellRuntime {
  sequence: TerminalSequence;
  streamGrid: { cols: number; rows: number } | null;
  resizeRefused: boolean;
+ visSeq: number;
+ lastVis: boolean | null;
  lastSentSize: { streamID: string; cols: number; rows: number } | null;
  writeChain: Promise<void>;
  statusText: string;
@@ -665,6 +669,8 @@ export class ChatToolTerminals {
     sequence: new TerminalSequence(),
     streamGrid: null,
     resizeRefused: false,
+    visSeq: 0,
+    lastVis: null,
     lastSentSize: null,
     writeChain: Promise.resolve(),
     statusText: "",
@@ -797,6 +803,8 @@ export class ChatToolTerminals {
   runtime.state = "opening";
   runtime.focusOnReady = opts.focusOnReady;
   runtime.lastSentSize = null;
+  runtime.visSeq = 0;
+  runtime.lastVis = null;
   runtime.sequence = new TerminalSequence();
   if (opts.reconnecting) this.setShellStatus(runtime, "Reconnecting terminal…", false);
 
@@ -809,6 +817,7 @@ export class ChatToolTerminals {
     await Desk.startTerminal(runtime.viewToken, streamID);
     if (this.disposed || runtime.disposed || runtime.streamID !== streamID) return;
     runtime.state = "ready";
+    this.syncShellPollVisibility(runtime);
     const shouldFocus = runtime.focusOnReady;
     runtime.focusOnReady = false;
     this.setShellStatus(runtime, "", false);
@@ -929,6 +938,19 @@ export class ChatToolTerminals {
   this.renderNotice();
  }
 
+ syncPollVisibility() {
+  for (const runtime of this.runtimes.values()) this.syncShellPollVisibility(runtime);
+ }
+
+ private syncShellPollVisibility(runtime: ShellRuntime) {
+  if (runtime.disposed || !runtime.streamID || runtime.state !== "ready" || !deskOffers("setTerminalVisible")) return;
+  const visible = !this.disposed && this.visible && this.selectedKey === runtime.paneID && !isDocumentHidden();
+  if (runtime.lastVis === visible) return;
+  runtime.lastVis = visible;
+  const seq = ++runtime.visSeq;
+  void Desk.setTerminalVisible(runtime.viewToken, runtime.streamID, visible, seq).catch(() => undefined);
+ }
+
  private syncSlotInteractivity() {
   const agentActive = this.visible && this.isAgentSelected;
   this.agentSlot.hidden = !this.isAgentSelected;
@@ -941,6 +963,7 @@ export class ChatToolTerminals {
    runtime.slot.hidden = !isSelected;
    runtime.slot.inert = !isInteractive;
    runtime.slot.setAttribute("aria-hidden", String(!isInteractive));
+   this.syncShellPollVisibility(runtime);
   }
  }
 

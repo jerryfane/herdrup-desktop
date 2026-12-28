@@ -915,4 +915,59 @@ describe("ChatToolTerminals", () => {
   expect(tablist).toMatch(/min-width:\s*min\(140px,\s*100%\)/);
   expect(emptyNote).toMatch(/flex:\s*1 0 100%/);
  });
+
+ test("shell terminals report visibility to pause polling when deselected or hidden", async () => {
+  handlers["Desk.Terminals"] = async () => ({
+   panes: [{ paneID: "pane-shell", label: "Shell", cwd: "/root" }],
+   supported: true,
+  });
+  handlers["Desk.OpenTerminalView"] = async () => ({ paneID: "pane-shell" });
+  handlers["Desk.StartTerminal"] = async () => undefined;
+  handlers["Desk.SetTerminalVisible"] = async () => undefined;
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "s1", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   agentCwd: "/root",
+   agentScopeDirs: ["/root"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  ctrl.setVisible(true);
+  await settle();
+
+  ctrl.selectTab("pane-shell");
+  await settle();
+
+  const visCalls = () => calls.filter(c => c.method === "Desk.SetTerminalVisible").map(c => ({ visible: c.args[2], seq: c.args[3] }));
+
+  // Switch away to agent tab -> shell must pause polling.
+  ctrl.selectTab("__agent__");
+  await settle();
+  expect(visCalls().some(c => c.visible === false)).toBe(true);
+
+  // Switch back -> shell resumes with higher sequence number.
+  const beforeShow = visCalls().length;
+  ctrl.selectTab("pane-shell");
+  await settle();
+  const afterShow = visCalls().slice(beforeShow);
+  expect(afterShow.length).toBeGreaterThan(0);
+  expect(afterShow.at(-1)!.visible).toBe(true);
+
+  // Hide panel -> shell pauses polling.
+  const beforeHide = visCalls().length;
+  ctrl.setVisible(false);
+  await settle();
+  const afterHide = visCalls().slice(beforeHide);
+  expect(afterHide.at(-1)!.visible).toBe(false);
+  expect(Number(afterHide.at(-1)!.seq)).toBeGreaterThan(Number(afterShow.at(-1)!.seq));
+
+  ctrl.dispose();
+ });
 });

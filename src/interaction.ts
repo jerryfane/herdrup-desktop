@@ -4300,6 +4300,7 @@ class Detail {
  /** Slows polling when the window is occluded and wakes immediately on return to visible. */
  onVisibilityChange() {
   this.syncTerminalPollVisibility();
+  this.toolTerminals?.syncPollVisibility();
   if (this.disposed || this.reconnecting || this.guestPaused || !this.mounted) return;
   if (this.chatRecoveryNeeded) {
    if (isDocumentHidden()) {
