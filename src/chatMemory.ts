@@ -461,13 +461,14 @@ export function removeChatMachine(scope: ChatMemoryScope, machineID: string) {
 /** Prunes cached chats in `scope` whose `machineID` is not in `keepMachineIDs` and fences in-flight reads. */
 export function pruneChatMachines(scope: ChatMemoryScope, keepMachineIDs: ReadonlySet<string>) {
  defaultMemory.pruneMachines(scope, keepMachineIDs);
- pruneToolMemoryMachines(keepMachineIDs);
+ pruneToolMemoryMachines(keepMachineIDs, scope);
 }
 
 /** Forgets cached chats in `scope` (or all scopes when omitted) and sweeps legacy Web Storage keys. */
 export function forgetChats(scope?: ChatMemoryScope) {
  defaultMemory.forget(scope);
- if (!scope) clearToolMemory();
+ if (scope) pruneToolMemoryMachines(new Set(), scope);
+ else clearToolMemory();
 }
 
 /** Runs `fn` while suppressing redundant chat-cache clears on `stateChanged({ phase: "idle" })`

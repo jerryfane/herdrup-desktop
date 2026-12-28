@@ -256,6 +256,11 @@ export class ChatFilePreview {
     this.element.append(stage);
     return formatBytes(file.size);
    }
+   if (kind === "video" && Boolean((globalThis as { herdrupInlineVideoUnsafe?: unknown }).herdrupInlineVideoUnsafe)) {
+    showMediaMessage("This video cannot be played in this window. You can still save it.");
+    this.element.append(stage);
+    return formatBytes(file.size);
+   }
    const media = document.createElement(kind);
    media.className = kind === "video" ? "cfp-video" : "cfp-audio";
    media.controls = true;

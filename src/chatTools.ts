@@ -31,6 +31,7 @@ import {
  type Snapshot,
 } from "./chatToolsModel";
 import { Desk, events, type AgentView } from "./mygo";
+import { subscribeSiteList } from "./siteWatch";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
 import { isAndroidApp } from "./platform";
@@ -171,6 +172,29 @@ function headerIconBtn(label: string, icon: string, click: () => void) {
  return b;
 }
 
+let lastInputWasKeyboard = false;
+let modalityInstalled = false;
+
+function installInputModalityTracker() {
+ if (modalityInstalled || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+ modalityInstalled = true;
+ const onPointer = () => { lastInputWasKeyboard = false; };
+ const onKey = (e: KeyboardEvent) => {
+  if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
+  lastInputWasKeyboard = true;
+ };
+ document.addEventListener("pointerdown", onPointer, true);
+ document.addEventListener("mousedown", onPointer, true);
+ document.addEventListener("touchstart", onPointer, { capture: true, passive: true });
+ document.addEventListener("keydown", onKey, true);
+}
+
+/** Whether the most recent user input was a keyboard press rather than pointer/touch. */
+export function hadKeyboardInput(): boolean {
+ installInputModalityTracker();
+ return lastInputWasKeyboard;
+}
+
 /** Owned by one Detail. Content-centric side panel with one row of content tabs,
  *  the "Made in this chat" start page, floating item controls, and sheet mode on Android.
  *  Keeps each open tool/viewer mounted so switching tabs preserves state. */
@@ -244,7 +268,9 @@ export class ChatTools {
    files: part("section", "tool-pane"),
   };
 
+  installInputModalityTracker();
   this.element.setAttribute("aria-label", "Side panel");
+  this.element.tabIndex = -1;
   this.element.hidden = true;
 
   this.scrim.hidden = true;
@@ -308,17 +334,6 @@ export class ChatTools {
 
   if (isAndroidApp() || document.documentElement?.classList?.contains("platform-android")) {
    this.setSheetMode(true, "half");
-  }
-
-  try {
-   this.unsubSiteListChanged = events.siteListChanged.on(ev => {
-    if (this.disposed) return;
-    if (ev.token && this.viewToken && ev.token !== this.viewToken) return;
-    if (ev.paneId && this.paneId && ev.paneId !== this.paneId) return;
-    if (this.siteProxySupported) void this.refreshRunningSites();
-   });
-  } catch {
-   // Outside MyGo runtime (e.g. unit tests without mocked events).
   }
 
   this.renderStartPage();
@@ -467,6 +482,7 @@ export class ChatTools {
   this.element.inert = true;
   this.element.hidden = true;
   this.syncScrim();
+  this.syncSiteWatch();
   this.actions.closedByUser?.();
   this.actions.changed();
  }
@@ -479,6 +495,7 @@ export class ChatTools {
   this.element.inert = true;
   this.element.hidden = true;
   this.syncScrim();
+  this.syncSiteWatch();
   this.actions.changed({ focus: false });
  }
 
@@ -490,6 +507,7 @@ export class ChatTools {
   this.syncScrim();
   this.refreshServerFilesIfNeeded();
   this.refreshSiteSupportIfNeeded();
+  this.syncSiteWatch();
   this.renderStartPage();
   this.syncVisiblePane();
   this.renderHeader();
@@ -498,7 +516,11 @@ export class ChatTools {
   this.notifyTabsChanged();
   this.actions.changed(opts);
   if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) {
-   this.header.querySelector<HTMLButtonElement>("button")?.focus();
+   if (hadKeyboardInput()) {
+    this.header.querySelector<HTMLButtonElement>("button")?.focus();
+   } else {
+    this.element.focus({ preventScroll: true });
+   }
   }
  }
 
@@ -1002,6 +1024,7 @@ export class ChatTools {
   this.element.inert = false;
   this.element.hidden = false;
   this.syncScrim();
+  this.syncSiteWatch();
   this.syncVisiblePane();
   this.renderHeader();
   this.renderFloatingControls();
@@ -1011,7 +1034,11 @@ export class ChatTools {
   this.notifyTabsChanged();
   this.actions.changed(opts);
   if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) {
-   this.header.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+   if (hadKeyboardInput()) {
+    this.header.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+   } else {
+    this.element.focus({ preventScroll: true });
+   }
   }
  }
 
@@ -1143,6 +1170,29 @@ export class ChatTools {
   right.append(expandBtn);
   right.append(headerIconBtn("Close panel", "sidebar", () => this.close()));
   this.header.append(right);
+  this.scrollActiveTabIntoView();
+ }
+
+ private scrollActiveTabIntoView() {
+  const align = () => {
+   if (this.disposed || this.element.hidden) return;
+   const tablist = this.header.querySelector<HTMLElement>(".panel-tablist");
+   const active = tablist?.querySelector<HTMLElement>('.panel-tab[data-active="true"]');
+   if (!tablist || !active) return;
+   if (tablist.clientWidth > 0) {
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (right > tablist.scrollLeft + tablist.clientWidth) {
+     tablist.scrollLeft = right - tablist.clientWidth;
+    } else if (left < tablist.scrollLeft) {
+     tablist.scrollLeft = left;
+    }
+   } else if (typeof active.scrollIntoView === "function") {
+    active.scrollIntoView({ block: "nearest", inline: "nearest" });
+   }
+  };
+  align();
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(align);
  }
 
  private handleTabKeydown(e: KeyboardEvent, id: string) {
@@ -1212,9 +1262,26 @@ export class ChatTools {
   }
  }
 
+ private syncSiteWatch() {
+  const want = !this.disposed && !this.element.hidden && this.siteProxySupported && this.activeId === "start";
+  if (want) {
+   if (!this.unsubSiteListChanged) {
+    this.unsubSiteListChanged = subscribeSiteList(this.viewToken, this.paneId, () => {
+     if (!this.disposed && this.siteProxySupported) void this.refreshRunningSites();
+    });
+   }
+  } else if (this.unsubSiteListChanged) {
+   this.unsubSiteListChanged();
+   this.unsubSiteListChanged = null;
+  }
+ }
+
  private refreshSiteSupportIfNeeded() {
   if (this.siteProxyChecked) {
-   if (this.siteProxySupported) void this.refreshRunningSites();
+   if (this.siteProxySupported) {
+    this.syncSiteWatch();
+    void this.refreshRunningSites();
+   }
    return;
   }
   if (this.siteProxyChecking) return;
@@ -1224,6 +1291,7 @@ export class ChatTools {
    .then(supported => {
     this.siteProxySupported = Boolean(supported);
     this.siteProxyChecked = true;
+    this.syncSiteWatch();
     if (this.siteProxySupported) {
      void this.refreshRunningSites();
     } else {
@@ -1251,16 +1319,18 @@ export class ChatTools {
    sitesSection.append(part("h3", "panel-section-label", "Running locally"));
    const sitesList = part("div", "panel-sites-list");
    for (const site of this.runningSites) {
+    const addr = `localhost:${site.port}`;
     const label = (site.host_label || site.process || "Local site").trim();
+    const showAddrLine = label.toLowerCase() !== addr.toLowerCase();
     const card = part("button", "panel-site-card");
     card.type = "button";
-    card.title = `${label} — localhost:${site.port}`;
+    card.title = showAddrLine ? `${label} — ${addr}` : addr;
     card.setAttribute("aria-label", `Open ${label} on port ${site.port}`);
     const body = part("span", "panel-site-body");
-    body.append(
-     part("span", "panel-site-name", label),
-     part("span", "panel-site-port", `localhost:${site.port}`),
-    );
+    body.append(part("span", "panel-site-name", label));
+    if (showAddrLine) {
+     body.append(part("span", "panel-site-port", addr));
+    }
     card.append(part("span", "tool-icon ti-page"), body);
     card.onclick = () => this.openBrowser({ siteId: site.id, port: site.port, label });
     sitesList.append(card);
@@ -1463,6 +1533,7 @@ export class ChatTools {
   this.element.inert = false;
   this.element.hidden = false;
   this.syncScrim();
+  this.syncSiteWatch();
   this.syncVisiblePane();
   this.renderHeader();
   this.floatBar.hidden = true;

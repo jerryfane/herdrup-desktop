@@ -1050,3 +1050,36 @@ test("ChatFilePreview shows readable messages for empty and unsupported media an
  live.dispatchEvent(new Event("error"));
  expect(findAll(preview.element, ".cfp-media-error")).toHaveLength(0);
 });
+
+test("Running locally cards hide duplicate localhost:port second line when title already matches", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const tools = new ChatTools({
+  changed() {},
+  siteSupported: async () => true,
+  listSites: async () => [
+   { id: "s1", pane_id: "p1", port: 5055, scheme: "http", host_label: "localhost:5055", started_unix_ms: 1, source: "process_tree" },
+   { id: "s2", pane_id: "p1", port: 5080, scheme: "http", host_label: "Django Admin", started_unix_ms: 2, source: "process_tree" },
+  ],
+  read: async () => ({ name: "a.txt", mime: "text/plain", size: 1, dataBase64: "" }),
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, setVisible() {}, dispose() {}, selectedTerminalID: undefined, restoreTerminal() {} } as unknown as ChatToolTerminals,
+ }, { token: "t1", paneID: "p1", name: "agent", heading: "agent", guest: false, cwd: "/work" } as unknown as AgentView, root);
+
+ tools.openStartPage();
+ await new Promise(r => setTimeout(r, 20));
+ const cards = findAll(tools.element, ".panel-site-card");
+ expect(cards.length).toBe(2);
+ // First card: title is already localhost:5055 -> no duplicate second line.
+ expect(findAll(cards[0]!, ".panel-site-name")[0]?.textContent).toBe("localhost:5055");
+ expect(findAll(cards[0]!, ".panel-site-port")).toHaveLength(0);
+ // Second card: title is Django Admin -> shows localhost:5080 second line.
+ expect(findAll(cards[1]!, ".panel-site-name")[0]?.textContent).toBe("Django Admin");
+ expect(findAll(cards[1]!, ".panel-site-port")[0]?.textContent).toBe("localhost:5080");
+ tools.dispose();
+});

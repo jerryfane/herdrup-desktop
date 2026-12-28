@@ -197,7 +197,7 @@
 .agent-detail .chat-jump-previous-mine.busy[data-shown="true"] { opacity:0.5; cursor:progress; }
 .chat-jump-latest[hidden], .terminal-jump-latest[hidden], .chat-jump-previous-mine[hidden] { display:none; }
 .jump-latest-glyph { width:18px; height:18px; background:currentColor; mask:var(--jump-glyph) center/contain no-repeat; }
-.chat-message, .chat-work, .chat-step { width: min(100%, calc(var(--gram-column, 720px) - 32px)); margin: 0 auto 10px; }
+.chat-message, .chat-work, .chat-step { width: min(100%, calc(var(--gram-column, 720px) - 32px)); min-width: 0; max-width: 100%; margin: 0 auto 10px; }
 /* ChatView.dayLabel: "Today" 13 pt semibold + " 4:12 PM" regular, textFaint, full width centred,
    4 pt above and below, then the transcript's 10 pt row gap. */
 .chat-day { width: min(100%, calc(var(--gram-column, 720px) - 32px)); margin: 0 auto 10px; padding: 4px 0; text-align: center; color: var(--color-text-faint); font: 400 calc(13px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
@@ -224,14 +224,14 @@
 /* The prompt bubble in Gram's shape (gram.ts tail()): a continuous 18 pt rectangle and the
    BubbleTail at its bottom trailing corner, in the bubble's fill. The clip keeps the fitted
    width (fitPromptBubbles) and lets the tail and the found ring out. */
-.chat-user-text { position: relative; isolation: isolate; max-width: 480px; padding: 8.5px 14px 9.5px; border-radius: var(--radius-group); background: var(--color-surface-raised); font: 400 calc(16px * var(--chat-text-scale, 1))/calc(1em * var(--leading-app) + 1px) var(--font-app); white-space: pre-wrap; text-wrap: pretty; overflow-wrap: anywhere; clip-path: inset(calc(-1 * var(--size-focus-ring)) -6px calc(-1 * var(--size-focus-ring)) calc(-1 * var(--size-focus-ring))); user-select: text; }
+.chat-user-text { position: relative; isolation: isolate; max-width: min(100%, 480px); padding: 8.5px 14px 9.5px; border-radius: var(--radius-group); background: var(--color-surface-raised); font: 400 calc(16px * var(--chat-text-scale, 1))/calc(1em * var(--leading-app) + 1px) var(--font-app); white-space: pre-wrap; text-wrap: pretty; overflow-wrap: anywhere; clip-path: inset(calc(-1 * var(--size-focus-ring)) -6px calc(-1 * var(--size-focus-ring)) calc(-1 * var(--size-focus-ring))); user-select: text; }
 .chat-user-text::after {
   content: ""; position: absolute; right: -6px; bottom: 0; z-index: -1; width: 24px; height: 22px;
   background: inherit; transform: scaleX(-1); pointer-events: none;
   -webkit-mask: url("./bubbleTail.svg") no-repeat;
   mask: url("./bubbleTail.svg") no-repeat;
 }
-.chat-user-content { display: block; }
+.chat-user-content { display: block; max-width: 100%; }
 /* Prompt history's Open & Jump-to-previous-mine: the target prompt pulses with a brand ring
    after scroll lands; still under reduced motion, nothing. */
 .chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: chat-prompt-found 1.6s ease-out; }
@@ -299,7 +299,7 @@
 .interaction-body[data-mode="chat"] > .chat-composer { width: min(calc(var(--gram-column, 720px) - 24px), calc(100% - 24px)); margin-left: auto; margin-right: auto; }
 .interaction-body { --gram-header: 0px; }
 .chat-message small { color: var(--color-text-dim); }
-.chat-markdown { --markdown-scale: calc(var(--chat-text-scale, 1) * var(--markdown-tone, 1)); display: flex; flex-direction: column; gap: 8px; font: 400 calc(16px * var(--markdown-scale))/var(--leading-app) var(--font-app); overflow-wrap: anywhere; user-select: text; }
+.chat-markdown { --markdown-scale: calc(var(--chat-text-scale, 1) * var(--markdown-tone, 1)); display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; font: 400 calc(16px * var(--markdown-scale))/var(--leading-app) var(--font-app); overflow-wrap: anywhere; user-select: text; }
 /* Swift adds leading only BETWEEN lines, not above the first or below the last. */
 .chat-markdown p { margin: calc(-1.5px * var(--markdown-scale)) 0; line-height: calc(1em * var(--leading-app) + 3px * var(--markdown-scale)); }
 /* Heading ink stays neutral; Swift's extra leading is not a font-scaled inset. */

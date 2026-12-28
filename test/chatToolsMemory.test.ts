@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { agentToolKey } from "../src/chatToolsModel";
-import { ChatToolsMemory } from "../src/chatToolsMemory";
+import { ChatToolsMemory, clearToolMemory, defaultToolMemory, TOOL_MEMORY_STORAGE_KEY } from "../src/chatToolsMemory";
+import { pruneChatMachines } from "../src/chatMemory";
+import { FakeDocument } from "./fakeDom";
 
 describe("ChatToolsMemory", () => {
  const m1A = agentToolKey({ machineID: "m1", session: "", paneID: "p1" });
@@ -184,5 +186,133 @@ describe("ChatToolsMemory", () => {
   // Clear (sign-out) wipes storage completely.
   mem3.clear();
   expect(backing.has("herdrup.chatToolsMemory.v1")).toBe(false);
+ });
+
+ test("scope-aware pruneMachines only prunes its own scope and keeps owner and guest tabs isolated", () => {
+  const backing = new Map<string, string>();
+  const storage = {
+   getItem: (k: string) => backing.get(k) ?? null,
+   setItem: (k: string, v: string) => { backing.set(k, v); },
+   removeItem: (k: string) => { backing.delete(k); },
+  };
+  const mem = new ChatToolsMemory(64, { storage });
+  const ownerDesktop = agentToolKey({ machineID: "m1", session: "", paneID: "p1" });
+  const ownerWeb = agentToolKey({ machineID: "owner:h1", session: "", paneID: "p1" });
+  const guestShare1 = agentToolKey({ machineID: "guest:h1/g1", session: "", paneID: "p1" });
+  const guestShare2 = agentToolKey({ machineID: "guest:h1/g2", session: "", paneID: "p1" });
+
+  mem.rememberOpen(ownerDesktop, "files", { width: 460 });
+  mem.rememberOpen(ownerWeb, "terminal", { width: 500 });
+  mem.rememberOpen(guestShare1, "prompts", { width: 420 });
+  mem.rememberOpen(guestShare2, "files", { width: 430 });
+
+  // Pruning guest scope with empty set (e.g. hosts.ts refresh with no shares) must NOT wipe owner or web-owner entries.
+  mem.pruneMachines(new Set([guestShare1.split("\0")[0]!]), "guest");
+  expect(mem.get(ownerDesktop)?.width).toBe(460);
+  expect(mem.get(ownerWeb)?.width).toBe(500);
+  expect(mem.get(guestShare1)?.width).toBe(420);
+  expect(mem.get(guestShare2)).toBeUndefined();
+
+  // Pruning owner scope with empty set must NOT wipe guest or web-owner entries.
+  mem.pruneMachines(new Set(), "owner");
+  expect(mem.get(ownerDesktop)).toBeUndefined();
+  expect(mem.get(ownerWeb)?.width).toBe(500);
+  expect(mem.get(guestShare1)?.width).toBe(420);
+
+  // A guest never sees an owner's remembered tabs (disjoint keys).
+  expect(mem.get(agentToolKey({ machineID: "guest:h1/other", session: "", paneID: "p1" }))).toBeUndefined();
+ });
+
+ test("hosts.ts double pruneChatMachines (owner then guest) and production initHosts on second start and reconnect preserve remembered tabs", async () => {
+  const ownerKey = agentToolKey({ machineID: "m-prod", session: "", paneID: "p-1" });
+  const guestKey = agentToolKey({ machineID: "guest:h1/g1", session: "", paneID: "p-2" });
+
+  // Direct double-prune check against defaultToolMemory (exact order in hosts.ts:571-572).
+  clearToolMemory();
+  defaultToolMemory.rememberOpen(ownerKey, "files", { width: 470, scrollPositions: { files: 90 } });
+  defaultToolMemory.rememberOpen(guestKey, "prompts", { width: 410 });
+  pruneChatMachines("owner", new Set(["m-prod"]));
+  pruneChatMachines("guest", new Set(["guest:h1/g1"]));
+  expect(defaultToolMemory.get(ownerKey)?.width).toBe(470);
+  expect(defaultToolMemory.get(ownerKey)?.scrollPositions).toEqual({ files: 90 });
+  expect(defaultToolMemory.get(guestKey)?.width).toBe(410);
+
+  // Production initHosts check: second start + reconnect (state:changed connected).
+  const G = globalThis as Record<string, unknown>;
+  const doc = new FakeDocument();
+  const listeners = new Map<string, Set<(payload: unknown) => void>>();
+  const backing = new Map<string, string>();
+  const savedKeys = ["document", "window", "mygo", "localStorage", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "Node", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame"];
+  const saved: Record<string, unknown> = {};
+  for (const k of savedKeys) saved[k] = G[k];
+  try {
+   G.document = doc;
+   G.window = Object.assign(doc.defaultView, { setTimeout, clearTimeout, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
+   G.localStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => { backing.set(k, v); },
+    removeItem: (k: string) => { backing.delete(k); },
+   };
+   G.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+   G.requestAnimationFrame = (cb: () => void) => setImmediate(cb);
+   G.cancelAnimationFrame = (id: ReturnType<typeof setImmediate>) => clearImmediate(id);
+   G.mygo = {
+    callWith(method: string, args: unknown[]) { return this.call(method, ...args); },
+    call: async (method: string) => {
+     if (method === "Desk.Machines") return [{ id: "m-prod", nickname: "Box", host: "box.example", port: 22, user: "u", active: false }];
+     if (method === "Desk.SharedConnections") return [];
+     if (method === "Desk.AccountState") return { signedIn: false, persistent: false };
+     if (method === "Desk.AccountProviders") return [];
+     if (method === "Desk.SyncedMachines") return [];
+     if (method === "Desk.SyncedShares") return [];
+     if (method === "Desk.HasGuestInvitationClipboardText") return false;
+     if (method === "Desk.WelcomeShown") return true;
+     return undefined;
+    },
+    on: (name: string, cb: (payload: unknown) => void) => {
+     let set = listeners.get(name);
+     if (!set) { set = new Set(); listeners.set(name, set); }
+     set.add(cb);
+     return () => { set?.delete(cb); };
+    },
+    once: () => () => {},
+   };
+
+   const { initHosts } = await import("../src/hosts");
+   const container = doc.createElement("div");
+   doc.body.append(container);
+   const form = doc.createElement("form");
+   form.id = "connect-form";
+   const controls = ["user", "host", "keyPath", "password", "session", "port"].map(name => {
+    const input = doc.createElement("input");
+    input.name = name;
+    return input;
+   });
+   form.append(...controls);
+   Object.assign(form, { elements: { namedItem: (name: string) => controls.find(c => c.name === name) ?? null } });
+
+   // Simulate second start: remembered owner tab already present in defaultToolMemory before initHosts runs.
+   defaultToolMemory.rememberOpen(ownerKey, "files", { width: 470, scrollPositions: { files: 90 } });
+   initHosts(container as unknown as HTMLElement, form as unknown as HTMLFormElement, () => {}, async () => doc.createElement("span") as unknown as HTMLElement, () => {}, () => {});
+   for (let i = 0; i < 10; i++) await new Promise<void>(r => setImmediate(r));
+
+   expect(defaultToolMemory.get(ownerKey)?.open).toBe(true);
+   expect(defaultToolMemory.get(ownerKey)?.width).toBe(470);
+   expect(defaultToolMemory.get(ownerKey)?.scrollPositions).toEqual({ files: 90 });
+
+   // Simulate reconnect: state:changed -> connected triggers hosts refresh.
+   for (const cb of listeners.get("state:changed") ?? []) cb({ phase: "connected", machine: "Box" });
+   for (let i = 0; i < 10; i++) await new Promise<void>(r => setImmediate(r));
+
+   expect(defaultToolMemory.get(ownerKey)?.open).toBe(true);
+   expect(defaultToolMemory.get(ownerKey)?.width).toBe(470);
+   expect(TOOL_MEMORY_STORAGE_KEY).toBe("herdrup.chatToolsMemory.v1");
+  } finally {
+   clearToolMemory();
+   for (const k of savedKeys) {
+    if (saved[k] === undefined) delete G[k];
+    else G[k] = saved[k];
+   }
+  }
  });
 });

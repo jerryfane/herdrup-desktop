@@ -16,7 +16,7 @@ import { clearThumbPreviewCache, loadThumbPreview } from "../src/chatFileViewers
 import { readFullViaRanges } from "../src/chatFileReader";
 import { openZip } from "../src/chatFileZip";
 import { parseCsv } from "../src/chatFileCsv";
-import { parseDocx, parsePptx, parseXlsx } from "../src/chatFileOffice";
+import { openXlsxWorkbook, parseDocx, parsePptx, parseXlsx } from "../src/chatFileOffice";
 import { sanitizeSVG } from "../src/svgDiagram";
 
 /** Lightweight XML DOMParser for Bun unit tests (browsers use native DOMParser). */
@@ -832,6 +832,47 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
+  test("video viewer shows plain save fallback instead of mounting <video> when inline video is unsafe", async () => {
+    const g = globalThis as { herdrupInlineVideoUnsafe?: boolean };
+    const prev = g.herdrupInlineVideoUnsafe;
+    let readAllCalls = 0;
+    setChatFileSource({
+      async stat() { return { size: 72_000, mime: "video/mp4", version: "v1" }; },
+      async readRange() { return { bytes: new Uint8Array(0), size: 72_000, eof: true, version: "v1" }; },
+      async readAll() {
+        readAllCalls++;
+        return { bytes: new Uint8Array(0), mime: "video/mp4", size: 72_000, mediaUrl: "http://127.0.0.1:9999/secret/tok" };
+      },
+    });
+    g.herdrupInlineVideoUnsafe = true;
+    try {
+      const videoFile = chatFileFromPath("clip.mp4", { paneId: "p1", hostId: "h1", mime: "video/mp4", size: 72_000 });
+      const viewer = openViewer(videoFile);
+      await Bun.sleep(10);
+      const root = viewer.element as unknown as FakeElement;
+      expect(root.all().find((n: FakeElement) => n.tagName === "video")).toBeUndefined();
+      expect(readAllCalls).toBe(0);
+      const texts = root.all().map((n: FakeElement) => n.textContent).join(" ");
+      expect(texts).toContain("This video cannot be played in this window. You can still save it.");
+      const saveBtn = root.all().find((n: FakeElement) => n.tagName === "button" && n.textContent === "Save");
+      expect(saveBtn).toBeDefined();
+      expect(typeof (saveBtn as unknown as { onclick?: unknown }).onclick).toBe("function");
+      viewer.dispose();
+
+      // Audio files remain playable when only inline video is guarded.
+      const audioFile = chatFileFromPath("tone.mp3", { paneId: "p1", hostId: "h1", mime: "audio/mpeg", size: 80_000 });
+      const audioViewer = openViewer(audioFile);
+      await Bun.sleep(10);
+      const audio = (audioViewer.element as unknown as FakeElement).all().find((n: FakeElement) => n.tagName === "audio");
+      expect(audio).toBeDefined();
+      audioViewer.dispose();
+    } finally {
+      if (prev === undefined) delete g.herdrupInlineVideoUnsafe;
+      else g.herdrupInlineVideoUnsafe = prev;
+      setChatFileSource(null);
+    }
+  });
+
   test("large CSV renders first rows before full download completes and shows visible progress", async () => {
     const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
     const origFrag = docAny.createDocumentFragment;
@@ -886,5 +927,201 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       docAny.createDocumentFragment = origFrag;
       setChatFileSource(null);
     }
+  });
+
+  test("opens a CSV over 25 MB by reading only a bounded range prefix and cutting at the last full line", async () => {
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+
+    const enc = new TextEncoder();
+    const header = "id,region,value\n";
+    const row = "ROW-0001,eu-central,123.45\n";
+    const totalFakeSize = 32 * 1024 * 1024; // 32 MiB (> 25 MiB limit)
+    let bytesRequested = 0;
+
+    setChatFileSource({
+      async stat() { return { size: totalFakeSize, mime: "text/csv", version: "v32m" }; },
+      async readRange(_file, offset, length) {
+        bytesRequested += length;
+        // Synthesize valid CSV bytes starting at offset.
+        const out = new Uint8Array(Math.min(length, Math.max(0, totalFakeSize - offset)));
+        let pos = 0;
+        if (offset === 0) {
+          const hb = enc.encode(header);
+          out.set(hb.subarray(0, Math.min(hb.length, out.length)), 0);
+          pos = Math.min(hb.length, out.length);
+        }
+        const rb = enc.encode(row);
+        while (pos < out.length) {
+          const rem = out.length - pos;
+          out.set(rb.subarray(0, Math.min(rb.length, rem)), pos);
+          pos += Math.min(rb.length, rem);
+        }
+        return { bytes: out, size: totalFakeSize, eof: offset + out.length >= totalFakeSize, version: "v32m" };
+      },
+      async readAll() {
+        throw new Error("This file (32.0 MB) is larger than the 25.0 MB viewer limit.");
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("huge.csv", { paneId: "p1", hostId: "h1", mime: "text/csv", size: totalFakeSize });
+      const viewer = openViewer(file);
+      await Bun.sleep(60);
+
+      const allNodes = (viewer.element as unknown as FakeElement).all();
+      const table = allNodes.find(n => n.tagName === "table");
+      expect(table).toBeDefined();
+      const statusText = allNodes.find(n => n.className.includes("cf-sheet-status"))?.textContent ?? "";
+      expect(statusText.toLowerCase()).toContain("showing first");
+      // Must NOT have tried to read all 32 MiB.
+      expect(bytesRequested).toBeLessThan(16 * 1024 * 1024);
+      viewer.dispose();
+    } finally {
+      docAny.createDocumentFragment = origFrag;
+      setChatFileSource(null);
+    }
+  });
+
+  test("the last of several very large XLSX sheets still shows its rows, also after going back and forth", async () => {
+    const names = ["One", "Two", "Three", "Four", "Five", "Six"];
+    const filler = `<!--${"x".repeat(17 * 1024 * 1024)}-->`;
+    const parts: Record<string, string> = {
+      "xl/workbook.xml": `<workbook xmlns:r="r"><sheets>${names.map((n, i) => `<sheet name="${n}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships>${names.map((_, i) => `<Relationship Id="rId${i + 1}" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`,
+    };
+    names.forEach((_, i) => {
+      parts[`xl/worksheets/sheet${i + 1}.xml`] = `<worksheet><sheetData><row r="1"><c r="A1"><v>${i + 1}</v></c></row></sheetData>${filler}</worksheet>`;
+    });
+    const workbook = await openXlsxWorkbook(makeStoredZip(parts));
+    for (const index of [0, 1, 2, 3, 4, 5, 0, 5]) {
+      expect((await workbook.loadSheet(index)).rows).toEqual([[String(index + 1)]]);
+    }
+  });
+
+  test("XLSX streams oversized sheets up to a bound, handles truncated sharedStrings safely, and shows plain errors for broken later sheets", async () => {
+    // 1. Sheet exceeding maxSheetBytes stops at last full row instead of throwing technical entry error.
+    const rowXml = `<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>42</v></c></row>`;
+    const bigSheetXml = `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>1</v></c></row>${rowXml.repeat(40)}</sheetData></worksheet>`;
+    const xlsxBytes = makeStoredZip({
+      "xl/workbook.xml": `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Big" sheetId="1" r:id="rId1"/><sheet name="Broken" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`,
+      "xl/sharedStrings.xml": `<sst><si><t>Alpha</t></si><si><t>Beta</t></si></sst>`,
+      "xl/worksheets/sheet1.xml": bigSheetXml,
+      // Sheet 2 has unsupported compression method or invalid XML; here we test bounded read first.
+      "xl/worksheets/sheet2.xml": `<worksheet><sheetData><row r="1"><c r="A1"><v>ok</v></c></row></sheetData></worksheet>`,
+    });
+
+    const wb = await openXlsxWorkbook(xlsxBytes, { maxEntryBytes: 512 });
+    const s1 = await wb.loadSheet(0);
+    expect(s1.rows.length).toBeGreaterThanOrEqual(2);
+    expect(s1.rows.length).toBeLessThan(41);
+    expect(s1.truncated).toBe(true);
+    expect(s1.rows[0]![0]).toBe("Alpha");
+
+    // 2. Truncated sharedStrings must NOT turn missing string indices into empty/wrong values.
+    const ssBig = `<sst>${"<si><t>Item</t></si>".repeat(50)}</sst>`;
+    const xlsxTruncSs = makeStoredZip({
+      "xl/workbook.xml": `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      "xl/sharedStrings.xml": ssBig,
+      "xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>45</v></c></row></sheetData></worksheet>`,
+    });
+    const wbSs = await openXlsxWorkbook(xlsxTruncSs, { maxEntryBytes: 200 });
+    const sSs = await wbSs.loadSheet(0);
+    expect(sSs.truncated).toBe(true);
+    // Row 2 references shared string #45 which was beyond the truncated prefix: must NOT be emitted as "".
+    expect(sSs.rows.length).toBe(1);
+    expect(sSs.rows[0]).toEqual(["Item"]);
+
+    // 3. Viewer error never exposes technical text like Archive entry "..." to the user.
+    setChatFileSource({
+      async stat() { throw new Error('Archive entry "xl/worksheets/sheet1.xml" exceeds the unpacked size limit.'); },
+      async readRange() { throw new Error('Archive entry "xl/worksheets/sheet1.xml" exceeds the unpacked size limit.'); },
+    });
+    try {
+      const brokenFile = chatFileFromPath("broken.xlsx", { paneId: "p1", hostId: "h1", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const viewer = openViewer(brokenFile);
+      await Bun.sleep(30);
+      const text = (viewer.element as unknown as FakeElement).text();
+      expect(text).toContain("This table could not be opened");
+      expect(text).not.toContain("xl/worksheets/sheet1.xml");
+      expect(text).not.toContain("Archive entry");
+      viewer.dispose();
+    } finally {
+      setChatFileSource(null);
+    }
+
+    // 4. Finding 6: clicking a later sheet that fails to load does NOT stay on "Opening sheet…" forever.
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+    // Build a 2-sheet XLSX where sheet2 has a corrupted compression method (99) so loadSheet(1) rejects.
+    const twoSheet = makeStoredZip({
+      "xl/workbook.xml": `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="First" sheetId="1" r:id="rId1"/><sheet name="Second" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`,
+      "xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`,
+      "xl/worksheets/sheet2.xml": `<worksheet><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>`,
+    });
+    // Patch sheet2's compression method in the central directory from 0 to 99 (unsupported).
+    const cdSig = [0x50, 0x4b, 0x01, 0x02];
+    const nameBytes = new TextEncoder().encode("xl/worksheets/sheet2.xml");
+    for (let i = 0; i < twoSheet.length - 46 - nameBytes.length; i++) {
+      if (twoSheet[i] === cdSig[0] && twoSheet[i + 1] === cdSig[1] && twoSheet[i + 2] === cdSig[2] && twoSheet[i + 3] === cdSig[3]) {
+        const match = nameBytes.every((b, k) => twoSheet[i + 46 + k] === b);
+        if (match) {
+          twoSheet[i + 10] = 99;
+          twoSheet[i + 11] = 0;
+          break;
+        }
+      }
+    }
+    setChatFileSource({
+      async stat() { return { size: twoSheet.length, mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", version: "v2s" }; },
+      async readRange(_f, off, len) {
+        const s = twoSheet.subarray(off, Math.min(twoSheet.length, off + len));
+        return { bytes: s, size: twoSheet.length, eof: off + s.length >= twoSheet.length, version: "v2s" };
+      },
+    });
+    try {
+      const f2 = chatFileFromPath("two.xlsx", { paneId: "p1", hostId: "h1", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: twoSheet.length });
+      const v2 = openViewer(f2);
+      await Bun.sleep(40);
+      const tabs = (v2.element as unknown as FakeElement).all().filter(n => n.className === "cf-sheet-tab");
+      expect(tabs.length).toBe(2);
+      tabs[1]!.click();
+      await Bun.sleep(40);
+      const bodyText = (v2.element as unknown as FakeElement).text();
+      expect(bodyText).not.toContain("Opening sheet");
+      expect(bodyText).toContain("could not be opened");
+      v2.dispose();
+    } finally {
+      docAny.createDocumentFragment = origFrag;
+      setChatFileSource(null);
+    }
+  });
+
+  test("Finding 10: percent-encoded secret filenames like secrets%2Ejson are refused everywhere (policy, cards, save, share, memory)", async () => {
+    const { isSecretFilePath } = await import("../src/chatFilePolicy");
+    const { saveChatFile, shareChatFile } = await import("../src/chatFileReader");
+    const { ChatToolsMemory } = await import("../src/chatToolsMemory");
+
+    expect(isSecretFilePath("/work/secrets%2Ejson")).toBe(true);
+    expect(isSecretFilePath("/work/secrets%2Ejson?raw=1#top")).toBe(true);
+    expect(isSecretFilePath("/work/normal.json")).toBe(false);
+
+    const encodedSecret = chatFileFromPath("/work/secrets%2Ejson", { paneId: "p1", hostId: "h1" });
+    expect(renderChatFileCards([encodedSecret], () => {})).toBeNull();
+    await expect(saveChatFile(encodedSecret, new Uint8Array([1]))).rejects.toThrow("Secret files cannot be saved.");
+    await expect(shareChatFile(encodedSecret, new Uint8Array([1]))).rejects.toThrow("Secret files cannot be shared.");
+
+    const mem = new ChatToolsMemory(8, { storage: null });
+    mem.rememberOpen("m1\0\0p1", "preview", {
+      previewPath: "/work/secrets%2Ejson",
+      openTabs: [{ kind: "file", file: encodedSecret }, { kind: "preview", path: "/work/secrets%2Ejson" }],
+    });
+    expect(mem.get("m1\0\0p1")?.previewPath).toBeUndefined();
+    expect(mem.get("m1\0\0p1")?.openTabs).toEqual([]);
   });
 });

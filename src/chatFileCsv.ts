@@ -54,12 +54,11 @@ export function parseCsv(
   text: string,
   name = "Sheet 1",
   hintMime?: string,
-  maxRowsOverride?: number,
 ): ParsedSheet {
   const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const delim = detectDelimiter(clean, hintMime);
   const delimCode = delim.charCodeAt(0);
-  const rowCap = maxRowsOverride ? Math.min(maxRowsOverride, MAX_SHEET_ROWS) : MAX_SHEET_ROWS;
+  const rowCap = MAX_SHEET_ROWS;
 
   const rows: string[][] = [];
   let totalCells = 0;

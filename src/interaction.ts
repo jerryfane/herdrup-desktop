@@ -75,7 +75,7 @@ import { reconcileCommentAttachments } from "./commentModeModel";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
 import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
-import { ChatTools } from "./chatTools";
+import { ChatTools, hadKeyboardInput } from "./chatTools";
 import { defaultToolMemory as toolMemory } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
@@ -213,9 +213,16 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.accountChanged.on(s => { observeAccountChatState(s.signedIn); });
  events.accountDeleted.on(r => { if (r.deleted) observeAccountChatState(false); });
  events.stateChanged.on(state => {
-  // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
- // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
- if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); toolMemory.clear(); }
+  // Chats and terminal screens remembered in RAM end with the connection ("idle").
+  // Panel tool memory persists across restarts and plain disconnects; it is forgotten on
+  // machine removal, guest share end/leave, or account sign-out/deletion.
+ if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); }
+ if (state.guest?.availability === "lost" && state.guest.access) {
+  const lostID = state.guest.ownerScope !== undefined
+   ? `owner:${state.guest.access.endpoint.hostID}`
+   : `guest:${grantKey(state.guest.access)}`;
+  toolMemory.removeMachine(lostID);
+ }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
   if (!current || !view?.guest || !connectionOfView(current.target.machineID, access)) return;
@@ -2870,7 +2877,7 @@ class Detail {
     this.syncToolsOverlay();
     this.renderStatus();
     this.relayout();
-    if (!open && focus && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
+    if (!open && focus && hadKeyboardInput() && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
    },
    closedByUser: () => { const k = this.agentToolKey(); if (k) toolMemory.forget(k); },
    previewChanged: path => { const k = this.agentToolKey(); if (k) toolMemory.rememberPreview(k, path); },
@@ -5020,10 +5027,11 @@ class Detail {
    let ink = 0;
    for (const line of range.getClientRects()) ink = Math.max(ink, line.right - bounds.left - left);
    return { bubble, content, proposal: Math.max(0, bounds.width - padding),
-    fitted: Math.min(bounds.width, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio) };
+    fitted: Math.min(bounds.width, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio),
+    padding };
   });
-  for (const { bubble, content, proposal, fitted } of measured) {
-   content.style.width = `${proposal}px`; bubble.style.width = `${fitted}px`;
+  for (const { bubble, content, proposal, fitted, padding } of measured) {
+   content.style.width = `${Math.min(proposal, Math.max(0, fitted - padding))}px`; bubble.style.width = `${fitted}px`;
   }
  }
  renderPlan(items: PlanItem[], container: HTMLElement = this.transcript, session = this.chat?.session_id): HTMLElement {

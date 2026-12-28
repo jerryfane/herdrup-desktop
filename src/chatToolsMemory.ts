@@ -1,4 +1,4 @@
-import { isSecretFilename } from "./chatFilePolicy";
+import { isSecretFilePath } from "./chatFilePolicy";
 import { classifyFileKind, inferMimeFromPath, type ChatToolName, type RememberedTab } from "./chatToolsModel";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
 
@@ -56,18 +56,6 @@ function safeLocalStorage(): ToolsMemoryStorage | null {
  }
 }
 
-function isSecretPath(path: string): boolean {
- let s = path.trim();
- if (!s) return false;
- const hash = s.indexOf("#");
- if (hash >= 0) s = s.slice(0, hash);
- const q = s.indexOf("?");
- if (q >= 0) s = s.slice(0, q);
- s = s.replace(/\\/g, "/").replace(/\/+$/, "");
- const base = s.slice(s.lastIndexOf("/") + 1);
- return !!base && isSecretFilename(base);
-}
-
 function stripUrlQuery(value: string): string {
  const trimmed = value.trim();
  if (!trimmed) return "";
@@ -84,7 +72,7 @@ function sanitizeFile(raw: unknown): ChatFile | null {
  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
  const r = raw as Record<string, unknown>;
  const path = typeof r.path === "string" ? stripUrlQuery(r.path) : "";
- if (!path || path.length > 4096 || isSecretPath(path)) return null;
+ if (!path || path.length > 4096 || isSecretFilePath(path)) return null;
  const id = typeof r.id === "string" && r.id.trim() ? r.id.trim().slice(0, 256) : `cf:${path}`;
  const title = typeof r.title === "string" && r.title.trim() ? stripUrlQuery(r.title).slice(0, 200) : path.slice(path.lastIndexOf("/") + 1) || path;
  const mime = typeof r.mime === "string" && r.mime.trim() ? r.mime.trim().slice(0, 128) : inferMimeFromPath(path);
@@ -120,7 +108,7 @@ function sanitizeTab(raw: unknown): RememberedTab | null {
  }
  if (r.kind === "preview") {
   const path = typeof r.path === "string" ? stripUrlQuery(r.path) : "";
-  if (!path || path.length > 4096 || isSecretPath(path)) return null;
+  if (!path || path.length > 4096 || isSecretFilePath(path)) return null;
   return { kind: "preview", path };
  }
  if (r.kind === "site") {
@@ -190,7 +178,7 @@ function sanitizeEntry(raw: unknown, maxTabs: number): RememberedTools | null {
  const tab = r.tab as ChatToolName;
  const terminalID = typeof r.terminalID === "string" && r.terminalID.trim() ? r.terminalID.trim().slice(0, 128) : undefined;
  const rawPreview = typeof r.previewPath === "string" ? stripUrlQuery(r.previewPath) : "";
- const previewPath = rawPreview && rawPreview.length <= 4096 && !isSecretPath(rawPreview) ? rawPreview : undefined;
+ const previewPath = rawPreview && rawPreview.length <= 4096 && !isSecretFilePath(rawPreview) ? rawPreview : undefined;
  const activeTabId = typeof r.activeTabId === "string" && r.activeTabId.trim() ? r.activeTabId.trim().slice(0, 256) : undefined;
  const openTabs = Array.isArray(r.openTabs) ? capTabs(r.openTabs as RememberedTab[], maxTabs, activeTabId) : undefined;
  const width = typeof r.width === "number" && Number.isFinite(r.width) && r.width >= 200 && r.width <= 4000 ? Math.round(r.width) : undefined;
@@ -212,6 +200,14 @@ function sanitizeEntry(raw: unknown, maxTabs: number): RememberedTools | null {
 function utf8ByteLength(s: string): number {
  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(s).length;
  return s.length * 2;
+}
+
+export type ToolMemoryScope = "owner" | "web-owner" | "guest";
+
+function machineMatchesScope(machineID: string, scope: ToolMemoryScope): boolean {
+ if (scope === "guest") return machineID.startsWith("guest:");
+ if (scope === "web-owner") return machineID.startsWith("owner:");
+ return !machineID.startsWith("guest:") && !machineID.startsWith("owner:");
 }
 
 export class ChatToolsMemory {
@@ -239,7 +235,7 @@ export class ChatToolsMemory {
   const prev = this.entries.get(key);
   const terminalID = opts && "terminalID" in opts ? (opts.terminalID?.trim() || undefined) : prev?.terminalID;
   const rawPreview = opts && "previewPath" in opts ? (opts.previewPath?.trim() || undefined) : prev?.previewPath;
-  const previewPath = rawPreview && !isSecretPath(rawPreview) ? stripUrlQuery(rawPreview) : undefined;
+  const previewPath = rawPreview && !isSecretFilePath(rawPreview) ? stripUrlQuery(rawPreview) : undefined;
   const activeTabId = opts && "activeTabId" in opts ? opts.activeTabId : prev?.activeTabId;
   const rawOpenTabs = opts && "openTabs" in opts ? opts.openTabs : prev?.openTabs;
   const openTabs = rawOpenTabs !== undefined ? capTabs(rawOpenTabs, this.maxTabs, activeTabId) : undefined;
@@ -274,7 +270,7 @@ export class ChatToolsMemory {
   const prev = this.entries.get(key);
   if (!prev) return;
   const raw = previewPath?.trim() || undefined;
-  const cleaned = raw && !isSecretPath(raw) ? stripUrlQuery(raw) : undefined;
+  const cleaned = raw && !isSecretFilePath(raw) ? stripUrlQuery(raw) : undefined;
   const { previewPath: _old, ...rest } = prev;
   this.touch(key, {
    ...rest,
@@ -339,12 +335,14 @@ export class ChatToolsMemory {
   if (changed) this.save();
  }
 
- pruneMachines(keepMachineIDs: ReadonlySet<string>): void {
+ pruneMachines(keepMachineIDs: ReadonlySet<string>, scope?: ToolMemoryScope): void {
   let changed = false;
   for (const key of [...this.entries.keys()]) {
    const sep = key.indexOf("\0");
    const machineID = sep >= 0 ? key.slice(0, sep) : "";
-   if (machineID && !keepMachineIDs.has(machineID)) {
+   if (!machineID) continue;
+   if (scope && !machineMatchesScope(machineID, scope)) continue;
+   if (!keepMachineIDs.has(machineID)) {
     this.entries.delete(key);
     changed = true;
    }
@@ -458,6 +456,6 @@ export function removeToolMemoryMachine(machineID: string): void {
  defaultToolMemory.removeMachine(machineID);
 }
 
-export function pruneToolMemoryMachines(keepMachineIDs: ReadonlySet<string>): void {
- defaultToolMemory.pruneMachines(keepMachineIDs);
+export function pruneToolMemoryMachines(keepMachineIDs: ReadonlySet<string>, scope?: ToolMemoryScope): void {
+ defaultToolMemory.pruneMachines(keepMachineIDs, scope);
 }

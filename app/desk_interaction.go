@@ -138,6 +138,7 @@ type interaction struct {
 	terminalCancel      context.CancelFunc
 	terminalID          string
 	terminalCtx         context.Context
+	checkedFiles        map[string]string // file path asked for -> version whose resolved path was checked
 	composer            *gramstore.Composer
 	topicComposers      map[string]*gramstore.Composer
 	recipient           string

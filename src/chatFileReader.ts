@@ -1,7 +1,7 @@
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
-import { isSecretFilename } from "./chatFilePolicy";
+import { isSecretFilePath } from "./chatFilePolicy";
 
 export const RANGE_CHUNK_BYTES = 512 * 1024; // 512 KiB per range call (<= 1 MiB server cap)
 
@@ -57,7 +57,7 @@ export function toBlobPart(bytes: Uint8Array): BlobPart {
 export interface ChatFileByteSource {
   stat(file: ChatFile, signal?: AbortSignal): Promise<FileStatResult>;
   readRange(file: ChatFile, offset: number, length: number, version?: string, signal?: AbortSignal): Promise<FileRangeResult>;
-  readAll?(file: ChatFile, maxBytes: number, signal?: AbortSignal): Promise<FileFullResult>;
+  readAll?(file: ChatFile, maxBytes: number, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void): Promise<FileFullResult>;
 }
 
 let activeViewToken = "";
@@ -126,13 +126,13 @@ const deskByteSource: ChatFileByteSource = {
     }
     throw new Error(RANGE_UNSUPPORTED_ERROR);
   },
-  async readAll(file, maxBytes, signal) {
+  async readAll(file, maxBytes, signal, onProgress) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const token = resolveChatFileToken(file);
     // Prefer range reads when available so large files don't hit single-call caps.
     if (typeof Desk.chatFileRange === "function" && typeof Desk.chatFileStat === "function") {
       try {
-        return await readFullViaRanges(deskByteSource, file, maxBytes, signal);
+        return await readFullViaRanges(deskByteSource, file, maxBytes, signal, onProgress);
       } catch (err) {
         if (!isRangeUnsupportedError(err)) throw err;
       }
@@ -425,10 +425,59 @@ export async function loadFileBytes(
   }
   const limit = FILE_SIZE_LIMITS[file.kind] ?? FILE_SIZE_LIMITS.other;
   const result = source.readAll
-    ? await source.readAll(file, limit, signal)
+    ? await source.readAll(file, limit, signal, onProgress)
     : await readFullViaRanges(source, file, limit, signal, onProgress);
   putCache(file, result);
   return result;
+}
+
+/** Read up to `maxBytes` from the start of a file using range requests, stopping cleanly at `maxBytes`
+ *  with `truncated: true` instead of failing on files larger than the viewer limit. */
+export async function readRangePrefix(
+  source: ChatFileByteSource,
+  file: ChatFile,
+  maxBytes: number,
+  version: string,
+  totalSize: number,
+  initialChunk?: Uint8Array,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ bytes: Uint8Array; truncated: boolean; version: string }> {
+  const targetBytes = totalSize > 0 ? Math.min(totalSize, maxBytes) : maxBytes;
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  let curVersion = version;
+  let eof = false;
+  if (initialChunk && initialChunk.length > 0) {
+    const take = initialChunk.length > maxBytes ? initialChunk.subarray(0, maxBytes) : initialChunk;
+    parts.push(take);
+    offset = take.length;
+    onProgress?.(offset, targetBytes);
+  }
+  while (offset < maxBytes) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const want = Math.min(RANGE_CHUNK_BYTES, maxBytes - offset);
+    const chunk = await source.readRange(file, offset, want, curVersion, signal);
+    if (chunk.version) curVersion = chunk.version;
+    if (chunk.bytes.length > 0) {
+      const take = offset + chunk.bytes.length > maxBytes ? chunk.bytes.subarray(0, maxBytes - offset) : chunk.bytes;
+      parts.push(take);
+      offset += take.length;
+      onProgress?.(offset, targetBytes);
+    }
+    if (chunk.eof || chunk.bytes.length === 0) {
+      eof = true;
+      break;
+    }
+  }
+  const merged = new Uint8Array(offset);
+  let pos = 0;
+  for (const p of parts) {
+    merged.set(p, pos);
+    pos += p.length;
+  }
+  const truncated = !eof && (totalSize > offset || offset >= maxBytes);
+  return { bytes: merged, truncated, version: curVersion };
 }
 
 export function formatFileSize(bytes?: number): string {
@@ -457,21 +506,9 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function isSecretPath(path: string): boolean {
-  let s = path.trim();
-  if (!s) return false;
-  const hash = s.indexOf("#");
-  if (hash >= 0) s = s.slice(0, hash);
-  const q = s.indexOf("?");
-  if (q >= 0) s = s.slice(0, q);
-  s = s.replace(/\\/g, "/").replace(/\/+$/, "");
-  const base = s.slice(s.lastIndexOf("/") + 1);
-  return !!base && isSecretFilename(base);
-}
-
 /** Save any ChatFile to disk (uses already-loaded bytes/blob or fetches via range reads). */
 export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
-  if (isSecretPath(file.path)) throw new Error("Secret files cannot be saved.");
+  if (isSecretFilePath(file.path)) throw new Error("Secret files cannot be saved.");
   let blob: Blob;
   if (data instanceof Blob) {
     blob = data;
@@ -486,7 +523,7 @@ export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob): Pr
 
 /** Share any ChatFile via Web Share API when supported, falling back to Save. */
 export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
-  if (isSecretPath(file.path)) throw new Error("Secret files cannot be shared.");
+  if (isSecretFilePath(file.path)) throw new Error("Secret files cannot be shared.");
   const filename = safeDownloadName(file.title || file.path);
   let blob: Blob;
   if (data instanceof Blob) {

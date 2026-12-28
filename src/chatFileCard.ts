@@ -2,7 +2,7 @@
  *  thumbnail, title, type + size/detail subtitle, and an open arrow (matching v2-A.png). */
 
 import type { ChatFile, ChatFileKind } from "./chatFiles";
-import { isSecretFilename } from "./chatFilePolicy";
+import { isSecretFilePath } from "./chatFilePolicy";
 import { formatFileSize } from "./chatFileReader";
 import { thumbnail } from "./chatFileViewers";
 
@@ -88,7 +88,7 @@ export function renderChatFileCards(
   const unique: ChatFile[] = [];
   for (const f of files) {
     if (seen.has(f.path)) continue;
-    if (isSecretFilename(fileBaseName(f.path.replace(/\\/g, "/")))) continue;
+    if (isSecretFilePath(f.path)) continue;
     seen.add(f.path);
     unique.push(f);
   }
