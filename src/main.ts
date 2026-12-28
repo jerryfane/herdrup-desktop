@@ -10,7 +10,7 @@ import { searchField as wireSearch } from "./searchField";
 import { wireFindShortcut } from "./findShortcut";
 import { loadGlyphFieldFonts } from "./glyphField";
 import { LiveGlyphField, Tone, type FieldLine } from "./glyphFieldLive";
-import { agentMenu, buildFolderRow, folderRowKey, initFolders, patchFolderRow, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps, type FolderScope } from "./folders";
+import { agentMenu, buildFolderRow, folderRowKey, initFolders, oneIdleAgent, patchFolderRow, revealStep, rosterEmptyLine, rosterEntries, star, type FolderDeps, type FolderScope } from "./folders";
 import { backgroundWorkLabel, backgroundWorkTotal, renderBackgroundMark } from "./backgroundWork";
 import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAgentActions } from "./agentActions";
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
@@ -226,8 +226,14 @@ const guestActions = {
     void refreshShared();
   },
 };
-// Disclosure rows ("Idle", "Archived") start closed, as in herdrup.
+// Disclosure rows ("Idle", "Archived") start closed, as in herdrup, but a single idle agent is
+// shown until someone opens or closes the row.
 const open: Record<"idle" | "archived", boolean> = { idle: false, archived: false };
+let idleToggled = false;
+function setOpen(key: "idle" | "archived", isOpen: boolean) {
+  open[key] = isOpen;
+  if (key === "idle") idleToggled = true;
+}
 
 // ---- SF Symbols (macOS) or their open substitutes, as tinted masks (symbol.ts) ----
 
@@ -575,7 +581,7 @@ async function disclosure(key: "idle" | "archived", title: string, count: number
   d.addEventListener("click", () => {
     const nextOpen = !open[key];
     const leaving = nextOpen ? [] : collectDisclosureRows(key);
-    open[key] = nextOpen;
+    setOpen(key, nextOpen);
     disclosureMotion = { key, open: nextOpen, at: performance.now(), leaving };
     void renderRows();
   });
@@ -1081,6 +1087,7 @@ function adoptBoard(b: BoardUpdate | null) {
   }
   boardShown(b.session);
   board = b;
+  if (!idleToggled) open.idle = oneIdleAgent(b.board);
   expireSwitchToast();
   interactionBoard(b);
   const scope = { machineID: b.machineID, session: nextSession };
@@ -1317,7 +1324,7 @@ function revealPendingAgent() {
     const step = revealStep(board.board, target.paneID, open);
     if (step === "absent") return;
     if (step !== "select") {
-      open[step] = true;
+      setOpen(step, true);
       void renderRows();
       return;
     }
@@ -1574,7 +1581,7 @@ window.herdrupRef = {
         });
       return;
     }
-    open[key as "idle" | "archived"] = isOpen;
+    setOpen(key as "idle" | "archived", isOpen);
     void renderRows();
   },
 };

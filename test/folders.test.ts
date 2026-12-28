@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { revealStep, rosterEmptyLine, rosterEntries, type Entry } from "../src/folders";
+import { oneIdleAgent, revealStep, rosterEmptyLine, rosterEntries, type Entry } from "../src/folders";
 import type { Board, Folder, Row } from "../src/mygo";
 
 const row = (id: string): Row =>
@@ -33,6 +33,16 @@ const names = (es: Entry[]) =>
 
 test("idle sits behind its disclosure, which counts the agents in its folders", () => {
   expect(names(rosterEntries(board, { idle: false, archived: false }, false))).toEqual(["a", "Idle 4", "[e]", "Archived 1"]);
+});
+
+test("only a single idle agent counts as one idle agent", () => {
+  const idle = (n: number) => ({ ...board.sections[1]!, agentCount: n });
+  const only = (...sections: Board["sections"]): Board => ({ ...board, sections });
+  expect(oneIdleAgent(only(idle(1)))).toBe(true);
+  expect(oneIdleAgent(only(idle(2)))).toBe(false);
+  expect(oneIdleAgent(only())).toBe(false);
+  expect(oneIdleAgent(only(board.sections[0]!))).toBe(false);
+  expect(oneIdleAgent(only(board.sections[0]!, idle(1)))).toBe(false);
 });
 
 test("open disclosures show their items, empty folders after the sections", () => {

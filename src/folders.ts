@@ -51,6 +51,13 @@ export function rosterEntries(board: Board, open: { idle: boolean; archived: boo
   return out;
 }
 
+/** Whether the only agent is idle. The Idle row starts open then: behind a closed "Idle 1" a
+ *  person who has just connected would see no agent at all (herdrup AgentList.isOneIdleAgent). */
+export function oneIdleAgent(board: Board): boolean {
+  const filled = board.sections.filter(s => s.agentCount > 0);
+  return filled.length === 1 && filled[0]!.key === "idle" && filled[0]!.agentCount === 1;
+}
+
 /** What the roster does for an agent being opened (main.ts revealPendingAgent), its row not
  *  drawn: "absent" when the board does not list it (it may yet: the activation stays pending),
  *  the disclosure to open when it sits behind a closed Idle or Archived one, else "select": it
