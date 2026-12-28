@@ -876,6 +876,14 @@ describe("ChatToolTerminals", () => {
   await settle();
   expect(doc.scrolled.length).toBe(0);
 
+  const strip = tablist as unknown as { scrollLeft: number };
+  strip.scrollLeft = 130;
+  ctrl.setScopeDirs(["/work/other"]);
+  ctrl.setVisible(true);
+  expect(strip.scrollLeft).toBe(130);
+  ctrl.setScopeDirs(["/work/app"]);
+  strip.scrollLeft = 0;
+
   // Keyboard End jumps to last tab (pane-3 at 300..395) and scrolls only tablist.scrollLeft to 195.
   const endEvent = new Event("keydown", { bubbles: true, cancelable: true });
   Object.defineProperty(endEvent, "key", { value: "End" });

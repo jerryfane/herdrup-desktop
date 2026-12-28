@@ -213,7 +213,7 @@ export class ChatTools {
  private readonly startScroll = part("div", "panel-start-scroll");
  private readonly startBody = part("div", "panel-start-body");
  private readonly fileGrid = part("div", "panel-files-grid");
- private fileCards = new Map<string, { file: ChatFile; card: HTMLButtonElement; meta: HTMLElement }>();
+ private fileCards = new Map<string, { file: ChatFile; card: HTMLButtonElement; frame: HTMLElement; meta: HTMLElement }>();
  private readonly viewerPane = part("section", "tool-pane panel-viewer-pane");
  private readonly preview = part("section", "tool-pane");
  private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
@@ -1411,6 +1411,9 @@ export class ChatTools {
         old.kind === file.kind && old.mime === file.mime && old.exists === file.exists && old.title === file.title &&
         old.hostId === file.hostId && old.paneId === file.paneId && old.viewToken === file.viewToken) {
      if (existing.meta.textContent !== subtitle) existing.meta.textContent = subtitle;
+     if ((existing.frame.firstElementChild as HTMLElement).dataset.previewFailed === "true") {
+      existing.frame.replaceChildren(makeThumb(file));
+     }
      cards.set(file.path, existing);
      nodes.push(existing.card);
      continue;
@@ -1424,7 +1427,7 @@ export class ChatTools {
     const meta = part("span", "panel-file-meta", subtitle);
     card.append(frame, title, meta);
     card.onclick = () => this.openChatFile(file);
-    cards.set(file.path, { file, card, meta });
+    cards.set(file.path, { file, card, frame, meta });
     nodes.push(card);
    }
    this.fileCards = cards;
