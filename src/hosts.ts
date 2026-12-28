@@ -137,7 +137,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   const offered = accountHint !== null && await Desk.pairRequestOffered().catch(() => false);
   if (turn !== pairTurn) return;
   if (offered) {
-   showPairChoice({ count: syncedMachines.length, password: syncedMachines.some(s => !s.key), here, approve: () => void startRequest(), qr: () => startPairing() }, qrGlyph(16));
+   showPairChoice({ password: syncedMachines.some(s => !s.key), approve: () => void startRequest(), qr: () => startPairing() }, qrGlyph(16));
    return;
   }
   if (m.key) startPairing();
@@ -346,9 +346,9 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   const steps = element("div", "host-empty-steps");
   steps.append(command(setup.install), element("span", "host-empty-step", "then"), command(setup.pair),
    element("span", "host-empty-step", "scan the code it prints, then start herdr"), command(setup.start));
-  empty.append(element("p", "host-empty-lead", "herdrup controls coding agents running on your computer."), before,
+  empty.append(before,
    element("p", "host-empty-note", "Then, on your computer, run:"), steps,
-   element("p", "host-empty-note", "herdr keeps running after you close the terminal. No keys to copy."));
+   element("p", "host-empty-note", "herdr stays running after you close the terminal."));
  }
  // ConnectView: with shared machines, your own setup folds into a collapsed
  // "Connect your own machine" disclosure; without, it stays on the page.

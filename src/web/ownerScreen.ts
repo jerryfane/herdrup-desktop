@@ -49,15 +49,14 @@ export interface UnsupportedNotice {
 }
 export function unsupportedNotice(kind: BrowserKind): UnsupportedNotice {
  const app = { href: IOS_APP_URL, label: "Download HerdrUp for iPhone and iPad on the App Store" };
- const forComputers = "Web access works only in Chrome, Edge or Firefox on a computer.";
  switch (kind) {
   case "safari":
-   return { eyebrow: "Safari isn’t supported yet", title: "Open this page in Chrome, Edge or Firefox.", text: `${forComputers} Safari can’t keep this page’s secure key.`,
+   return { eyebrow: "Safari isn’t supported yet", title: "Open this page in Chrome, Edge or Firefox.", text: "Use Chrome, Edge or Firefox on a computer.",
     app, computer: { qrTitle: "Get the iPhone and iPad app", qrText: "Scan with your iPhone camera, or" } };
   case "iphone":
   case "ipad":
-   return { eyebrow: kind === "iphone" ? "On iPhone, use the app" : "On iPad, use the app", title: "HerdrUp on the web is for computers.",
-    text: `${forComputers} On iPhone and iPad, the HerdrUp app reaches your machines directly.`, app };
+   return { eyebrow: kind === "iphone" ? "On iPhone, use the app" : "On iPad, use the app", title: "Use the HerdrUp app on iPhone and iPad.",
+    text: "", app };
   case "other":
    return { title: "This browser can't be approved",
     text: "It can't keep a secure key for this page from one visit to the next. Private browsing or blocked site data can cause this; allow site data, or use a current Chrome, Edge or Firefox." };
@@ -119,7 +118,7 @@ export function ownerLayout(phase: OwnerPhase): OwnerLayout {
   case "failed": return { view: "guide", phase, retry: retryWith("Try again") };
   // The other tab may finish the approval (then Try again here opens the list, asking nothing), or
   // be closed (then Try again starts a new request): neither is promised a new code.
-  case "elsewhere": return { view: "guide", phase, retry: { action: "Try again", text: "Finish there, then choose Try again here, or close that tab and choose Try again to start over." } };
+  case "elsewhere": return { view: "guide", phase, retry: { action: "Try again", text: "Finish there, then click Try again." } };
  }
 }
 
@@ -136,10 +135,10 @@ export function timeLeft(expiresAt: number, now: number): string {
 
 /** The three steps, each a row: its start, and the rest of the sentence under it; code is the code
  *  once there is one (null before). HerdrUp on a computer, an iPhone or an iPad alike. */
-export function guideSteps(browserName: string, code: string | null): { lead: string; rest: string }[] {
+export function guideSteps(code: string | null): { lead: string; rest: string | null }[] {
  return [
-  { lead: "Open HerdrUp", rest: "On your Mac, PC, iPhone or iPad. Keep it open for a moment." },
-  { lead: "Approve a browser?", rest: `Opens by itself and names ${browserName}.` },
+  { lead: "Open HerdrUp", rest: "On your Mac, PC, iPhone or iPad." },
+  { lead: "Approve a browser?", rest: null },
   { lead: code === null ? "Type the code this page shows" : `Type ${code}`, rest: "Choose the machines, access and time, then Approve." },
  ];
 }
@@ -229,9 +228,6 @@ function copyButton(cls: string, label: string, text: string, failed: () => void
  return b;
 }
 
-/** The words under the approval for a key this browser made: no machine takes it before. */
-const KEY_NOTE = "This browser made its own key. Your machines accept it only after you approve it.";
-
 /** Collapsed browser approval on the host home: a single clean "Approve this browser" button that
  *  only starts and expands the approval flow when clicked, plus the guest invitation fallback. */
 export function collapsedApprovalParts(actions: { approve(): void; guestInstead(): void }): HTMLElement[] {
@@ -246,7 +242,7 @@ export function collapsedApprovalParts(actions: { approve(): void; guestInstead(
 /** The approval inside the host home (the layout's guide), the parts after the header: the section
  *  "APPROVE THIS BROWSER" (what the page waits for, the title, the code and its expiry while a
  *  request is live, then the three steps as rows; once it ended, what happened and the way on),
- *  then the guest's way and the key's note. */
+ *  then the guest's way. */
 export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, browser: ThisBrowser, actions: OwnerActions): HTMLElement[] {
  const section = hostSection("APPROVE THIS BROWSER", "host-home-approval");
  const head = el("div", "host-home-approval-head");
@@ -269,14 +265,14 @@ export function approvalParts(layout: Extract<OwnerLayout, { view: "guide" }>, b
    head.append(row);
   } else {
    head.append(waiting("Waiting for HerdrUp to open the request"), title("Open HerdrUp to get your code"),
-    lead(`Open HerdrUp on your Mac, PC or iPhone. It will ask to approve ${browser.name}.`), shown);
+    lead(`Open HerdrUp on another device to approve ${browser.name}.`), shown);
   }
-  for (const [i, step] of guideSteps(browser.name, code).entries()) {
+  for (const [i, step] of guideSteps(code).entries()) {
    const row = el("div", "host-home-row host-home-step");
    row.append(hostRowIcon(String(i + 1)), hostRowLines(step.lead, step.rest));
    section.rows.append(row);
   }
-  return [section.root, guest("host-home-guest button-plain button-large"), el("p", "host-home-note", KEY_NOTE)];
+  return [section.root, guest("host-home-guest button-plain button-large")];
  }
  const phase = layout.phase;
  const again = button("button-filled button-large", layout.retry.action, actions.again);
@@ -381,7 +377,8 @@ export function noticeCard(browser: ThisBrowser, guestInstead: () => void): HTML
 function notice(n: UnsupportedNotice, guest: HTMLElement): HTMLElement[] {
  const out: HTMLElement[] = [];
  if (n.eyebrow) out.push(el("p", "web-owner-eyebrow", n.eyebrow));
- out.push(el("h1", "", n.title), el("p", "web-owner-lead", n.text));
+ out.push(el("h1", "", n.title));
+ if (n.text) out.push(el("p", "web-owner-lead", n.text));
  if (n.app && n.computer) {
   const block = el("div", "web-owner-qr");
   const code = el("span", "web-owner-qr-code"); code.setAttribute("role", "img"); code.setAttribute("aria-label", "QR code for HerdrUp on the App Store");

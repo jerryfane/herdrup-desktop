@@ -184,9 +184,7 @@ export function switchTitle(r: SwitchRequest): string {
  return r.enable ? `Turn on topics for ${r.title}?` : `Turn off topics for ${r.title}?`;
 }
 export function switchMessage(r: SwitchRequest): string {
- const restart = r.enable
-  ? "herdr restarts it on the omp build with topics. Its conversation and name stay."
-  : "herdr restarts it on the standard omp build. Its conversation and name stay; its topics stay saved.";
+ const restart = "Restarts the agent; conversation and topics stay.";
  return r.busy ? `${r.title} is working. ${restart}\n\nSwitch now: Stops what it's doing` : restart;
 }
 export function switchAction(r: SwitchRequest): string {

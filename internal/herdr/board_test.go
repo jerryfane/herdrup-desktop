@@ -132,6 +132,7 @@ func TestPreview(t *testing.T) {
 	for _, tc := range []struct{ js, want string }{
 		{`{"pane_id":"w1:p1","cwd":"/home/dev/api","terminal_title_stripped":"π > migrating"}`, "api · migrating"},
 		{`{"pane_id":"w1:p1","cwd":"/home/dev/api"}`, "api"},
+		{`{"pane_id":"w1:p1","cwd":"/home/dev/api","foreground_cwd":"/home/dev/web"}`, "web"},
 		{`{"pane_id":"w1:p1","terminal_title_stripped":"⠋ testing"}`, "testing"},
 		{`{"pane_id":"w1:p1","cwd":"/","terminal_title_stripped":"π"}`, "w1:p1"},
 		{`{"pane_id":"w1:p1"}`, "w1:p1"},

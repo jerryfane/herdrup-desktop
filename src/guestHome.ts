@@ -193,11 +193,12 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
 
  /** message(icon:title:body:extra:) (GuestHomeView.swift 284-309): a 46 pt raised disc with
   * the symbol, the title, the body, centred on a surface card with the hairline. */
- async function message(icon: string, title: string, body: string, extra?: HTMLElement) {
+ async function message(icon: string, title: string, body = "", extra?: HTMLElement) {
   const card = node("div", "guest-home-message");
   card.dataset.testid = "guest-home-message";
   const disc = node("span", "guest-home-message-icon"); disc.append(await deps.symbol(icon, 18, "semibold"));
-  card.append(disc, node("strong", "", title), node("p", "", body));
+  card.append(disc, node("strong", "", title));
+  if (body) card.append(node("p", "", body));
   if (extra) card.append(extra);
   return card;
  }
@@ -390,7 +391,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    let activeNodes: HTMLElement[] = [];
    const activeMatchesContainer = matchesGuestSearch(query, [displayTitle, access.agentName, access.machineLabel, access.ownerName]);
    if (state.phase === "error" && guest.availability === "offline") {
-    if (!searching || activeMatchesContainer) activeNodes = [await message("wifi.slash", `${access.machineLabel} is offline`, `${displayTitle} will show here again when the machine is back.`)];
+    if (!searching || activeMatchesContainer) activeNodes = [await message("wifi.slash", `${access.machineLabel} is offline`)];
    } else if (state.phase === "error" && guest.availability === "lost") {
     // person.crop.circle.badge.xmark has no stand-in on Windows and Linux (symbols.go).
     if (!searching || activeMatchesContainer) {
@@ -427,7 +428,7 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
       if (!effectiveExpanded) {
        activeNodes = [folderHead];
       } else if (visibleRows.length === 0) {
-       activeNodes = [folderHead, await message("tray", `No agents in ${displayTitle} yet`, `Agents ${access.ownerName} adds to this folder will show up here automatically.`)];
+       activeNodes = [folderHead, await message("tray", `No agents in ${displayTitle} yet`)];
       } else {
        activeNodes = [
         folderHead,
@@ -488,12 +489,6 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
     err.setAttribute("role", "alert");
     parts.push(err);
    }
-   const owners = [...new Set(machines.map(m => m.owner).filter(Boolean))];
-   // GuestShellStyle.note, 18 below; neutral here (no colour-coded cards).
-   const note = node("p", "guest-home-note", owners.length === 1
-    ? `You can see only the agents ${owners[0]} shares with you.`
-    : "You can see only the agents shared with you.");
-   parts.push(note);
    if (version !== generation) return;
    // The keyboard focus stays on its agent's row (or its share's), drawn anew.
    const active = document.activeElement as HTMLElement | null;
@@ -575,7 +570,6 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    };
    notificationPart.push(
     node("h3", "guest-settings-section", "Notifications"), notifications,
-    node("p", "guest-settings-note", "Silence notifications from this share on this device."),
    );
   }
   const device = node("div", "guest-card guest-settings-card guest-device-key");
@@ -587,7 +581,9 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   return [node("h3", "guest-settings-section", "Shared with you"), shared,
    ...notificationPart,
    node("h3", "guest-settings-section", "This device"), device,
-   node("p", "guest-settings-note", `${access.ownerName} sees the same key next to your name, so you can compare them.`), leave,
+   node("p", "guest-settings-note", access.accountBound
+    ? `Compare with ${access.ownerName} to verify this device. ${access.ownerName} sees each device you use.`
+    : `Compare with ${access.ownerName} to verify this device.`), leave,
    node("p", "guest-settings-note guest-leave-note", words.note)];
  }
 

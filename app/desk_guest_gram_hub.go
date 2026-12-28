@@ -241,7 +241,8 @@ func (h *guestGramHub) sync() {
 		ctx, cancel := context.WithCancel(h.ctx)
 		l := &link{id: "guest-gram:" + id, grantID: id, shareLabel: access.MachineLabel, guest: transport, guestClient: engine.New(transport), guestCtx: ctx, cancelGram: cancel}
 		l.access.Store(&access)
-		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep}
+		// Shown as the tab is now; from here on GuestGramSetVisible reaches it.
+		l.gram = &gramDesk{hub: h, prefix: id + guestGramSep, visible: h.visible}
 		h.links[id] = l
 		h.grants[id] = GuestGramGrant{ID: id, Agent: access.AgentName, Owner: access.OwnerName, Machine: access.MachineLabel, Terminal: access.AgentTarget, Folder: access.IsFolder()}
 		started = append(started, l)
@@ -302,13 +303,7 @@ func (h *guestGramHub) run(l *link) {
 		}
 		d.gramReset(l, l.shareLabel)
 		h.setGrant(id, func(g *GuestGramGrant) { g.Gram = true })
-		h.mu.Lock()
-		visible := h.visible
-		h.mu.Unlock()
 		h.repoll()
-		if visible {
-			d.gramSetVisibleOn(l.gram, true)
-		}
 		d.watchGram(ctx, l)
 		if ctx.Err() != nil {
 			return

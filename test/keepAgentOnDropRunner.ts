@@ -582,14 +582,18 @@ if (scenario === "drop-reconnect-chat") {
   await settle(80);
   assert.equal(openViewCalls.length, 2, "the page is rebuilt once the connection is back");
   assert.equal(sendButton().disabled, false);
-} else if (scenario === "gram-alert-left") {
+} else if (scenario === "gram-alert-left" || scenario === "gram-alert-left-settings") {
   const tabs = () => doc.body.all().filter(n => n.classList.contains("tab") && !!n.dataset.tab);
   const current = () => tabs().find(n => n.getAttribute("aria-current") === "page")?.dataset.tab;
   emit("gram:open", "guest:h1/g7");
   await settle(20);
-  const back = doc.body.all().find(n => n.getAttribute("aria-label") === "Choose host");
-  assert.ok(back, "the owner's bar offers the hosts screen");
-  back.dispatchEvent(new Event("click", { bubbles: true }));
+  if (scenario === "gram-alert-left-settings") {
+    win.dispatchEvent(new CustomEvent("open-account-settings"));
+  } else {
+    const back = doc.body.all().find(n => n.getAttribute("aria-label") === "Choose host");
+    assert.ok(back, "the owner's bar offers the hosts screen");
+    back.dispatchEvent(new Event("click", { bubbles: true }));
+  }
   await settle(20);
   assert.equal(gramOpened, 1, "the alert is done with, so a reload does not replay it");
   // The share is opened later, from the hosts screen, and shares Gram.

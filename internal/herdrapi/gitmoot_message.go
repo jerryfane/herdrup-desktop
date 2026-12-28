@@ -11,6 +11,9 @@ import (
 // (`herdr#943`, advertised via `capabilities.gitmoot_message_show`).
 type GitmootMessageShowParams struct {
 	ID string `json:"id"`
+	// Target is the agent whose chat shows the message (`herdr#949`). Older
+	// servers ignore it.
+	Target string `json:"target"`
 }
 
 // FlexID decodes a JSON string or integer ID into its canonical string form.

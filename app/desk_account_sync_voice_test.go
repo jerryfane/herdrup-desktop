@@ -227,6 +227,62 @@ func TestVoiceSettingSwitchedBackAfterUnansweredPushKept(t *testing.T) {
 	}
 }
 
+// #1420: a given-up push still lands after a sync that saw the values from
+// before it on both sides. The engine it wrote is this device's own old
+// choice, so the one switched back to stays and goes to the account; the
+// dictionary another device wrote first (the push is turned down for it) is
+// that device's newer value, and is taken.
+func TestVoiceSettingSwitchedBackSurvivesALateLanding(t *testing.T) {
+	w, srv := voiceWorker(t)
+	w.seedSetting("voice.engine", "on_device")
+	w.seedSetting("voice.dictionary", "agreed")
+	mac := device(t, srv)
+	syncVoice(t, mac)
+
+	setVoice(t, mac, "openrouter", "", "edited")
+	syncGivingUpTheUpload(t, w, mac)
+	setVoice(t, mac, "on_device", "", "agreed")
+	syncVoice(t, mac)
+	sameSettings(t, "account before the push lands", settingValues(t, w), map[string]string{"voice.engine": "on_device", "voice.dictionary": "agreed"})
+
+	w.seedSetting("voice.dictionary", "from another device")
+	w.landHeld()
+	sameSettings(t, "account after the push landed", settingValues(t, w), map[string]string{"voice.engine": "openrouter", "voice.dictionary": "from another device"})
+	syncVoice(t, mac)
+	want := map[string]string{"voice.engine": "on_device", "voice.dictionary": "from another device"}
+	sameSettings(t, "voice.json", voiceSet(t, mac), want)
+	sameSettings(t, "account", settingValues(t, w), want)
+}
+
+// #1421: the app ends while its push is being answered, and starts again
+// from the files as they were then. The push landed, and the value switched
+// back to before the first sync is this device's choice.
+func TestVoiceSettingSwitchedBackAfterTheAppEndedMidPushKept(t *testing.T) {
+	w, srv := voiceWorker(t)
+	w.seedSetting("voice.engine", "on_device")
+	mac := device(t, srv)
+	syncVoice(t, mac)
+
+	setVoice(t, mac, "openrouter", "", "")
+	midPush := t.TempDir()
+	var copyErr error
+	w.mu.Lock()
+	w.onPush = func() { copyErr = os.CopyFS(midPush, os.DirFS(mac.dir)) }
+	w.mu.Unlock()
+	syncVoice(t, mac)
+	if copyErr != nil {
+		t.Fatal(copyErr)
+	}
+	sameSettings(t, "account after the push", settingValues(t, w), map[string]string{"voice.engine": "openrouter"})
+
+	again := restartDevice(t, newDesk(midPush), srv)
+	setVoice(t, again, "on_device", "", "")
+	syncVoice(t, again)
+	want := map[string]string{"voice.engine": "on_device"}
+	sameSettings(t, "voice.json", voiceSet(t, again), want)
+	sameSettings(t, "account", settingValues(t, w), want)
+}
+
 // A push the service refused wrote nothing: the value agreed before it,
 // switched back to, is no edit, and another device's newer one is taken.
 func TestVoiceSettingSwitchedBackAfterRefusedPushTakesNewer(t *testing.T) {
@@ -247,6 +303,44 @@ func TestVoiceSettingSwitchedBackAfterRefusedPushTakesNewer(t *testing.T) {
 	syncVoice(t, mac)
 	want := map[string]string{"voice.dictionary": "from another device"}
 	sameSettings(t, "voice.json", voiceSet(t, mac), want)
+	sameSettings(t, "account", settingValues(t, w), want)
+}
+
+// #1458: as above, but the state write that would record the refusal fails
+// and the app is opened again: what was agreed before the push is still
+// known, and the other device's newer value is taken.
+func TestVoiceSettingRefusalWhoseWriteFailedOutlivesARestart(t *testing.T) {
+	w, srv := voiceWorker(t)
+	w.seedSetting("voice.dictionary", "agreed")
+	transport := &cancelOn{base: srv.Client().Transport, method: http.MethodPost, nth: 1}
+	mac := deviceVia(t, srv, transport)
+	syncVoice(t, mac)
+
+	setVoice(t, mac, "", "", "edited")
+	w.mu.Lock()
+	w.rateLimit, w.windowPosts = 1, 1
+	w.mu.Unlock()
+	blocked := mac.syncStatePath() + ".tmp"
+	transport.mu.Lock()
+	transport.cancel = func() {} // the round goes on
+	transport.then = func() { _ = os.Mkdir(blocked, 0o700) }
+	transport.mu.Unlock()
+	if err := mac.SyncMachines(context.Background()); err == nil {
+		t.Fatal("a round whose answer couldn't be written reported success")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.rateLimit = 0
+	w.mu.Unlock()
+
+	reopened := reopen(t, srv, mac)
+	setVoice(t, reopened, "", "", "agreed")
+	w.seedSetting("voice.dictionary", "from another device")
+	syncVoice(t, reopened)
+	want := map[string]string{"voice.dictionary": "from another device"}
+	sameSettings(t, "voice.json", voiceSet(t, reopened), want)
 	sameSettings(t, "account", settingValues(t, w), want)
 }
 

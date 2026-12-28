@@ -1152,6 +1152,7 @@ function showAppUpdates() {
  *  share's Settings, as render would show the share again anyway (review of #261). */
 function openSettingsPage(page: Parameters<ReturnType<typeof initSettings>["openPage"]>[0]) {
   if (!settings) return;
+  guestGramPush.clear();
   closeWriter();
   cancelReconnectRestore();
   choosingHost = false;

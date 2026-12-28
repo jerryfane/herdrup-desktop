@@ -28,6 +28,11 @@ mock.module("../src/chatMarkdown", () => ({
   }
   return body;
  },
+ inlineMarkdown: (text: string) => {
+  const line = document.createElement("span");
+  line.textContent = text;
+  return line;
+ },
 }));
 
 type Answer = (...args: unknown[]) => unknown;
@@ -1316,6 +1321,33 @@ test("a message that didn't go out to a sleeping agent brings its Wake button ba
  await send("and again");
  expect(sleepingStrip()).toEqual({ phase: "waking", button: "" });
  expect(calls.filter(c => c.method === "Desk.WakeAgent")).toHaveLength(1);
+});
+
+test("an agent opened asleep shows its strip and Wake button", async () => {
+ await openPage("chat", topicPage(), topicPage(), { hibernated: true });
+ expect(withClass(doc.body, "sleeping-wake-btn").map(n => n.shown())).toEqual([true]);
+});
+
+// #1414: herdr waits 30 s per request for a wake that can take minutes; only another answer ends it.
+test("a wake that outlasts herdr's wait stays waking until herdr says how it ended", async () => {
+ const waits: PromiseWithResolvers<void>[] = [];
+ await openPage("chat", topicPage(), topicPage(), { hibernated: true }, { "Desk.WakeAgent": () => { const wait = Promise.withResolvers<void>(); waits.push(wait); return wait.promise; } });
+ withClass(doc.body, "sleeping-wake-btn")[0]!.click();
+ await settle();
+ const stillWaking = () => new Error("herdr: pane_waking: the pane's agent is waking from hibernation; retry");
+ waits[0]!.reject(stillWaking());
+ await settle();
+ expect(sleepingStrip()).toEqual({ phase: "waking", button: "" });
+ waits[1]!.reject(new Error("herdr: pane_wake_failed: disk full"));
+ await settle();
+ expect(sleepingStrip()).toEqual({ phase: "wake_failed", button: "Retry" });
+ // The board says the agent runs: nothing asks again.
+ withClass(doc.body, "sleeping-wake-btn")[0]!.click();
+ await settle();
+ page.interactionBoard({ machineID: "m1", session: "", board: { sections: [{ key: "idle", label: "Idle", rows: [{ id: "p1" }] }] } } as unknown as Parameters<typeof page.interactionBoard>[0]);
+ waits[2]!.reject(stillWaking());
+ await settle();
+ expect(waits).toHaveLength(3);
 });
 
 test("a message the draft store refuses wakes nothing", async () => {
@@ -2974,6 +3006,7 @@ test("loading Earlier messages after a live read failure keeps the live-read not
 // dead ("Stopped") or closed ("Closed"), live previews and working footer clear while retaining
 // the transcript as history.
 test("a running command stays visible past a later reply (#890) and clears when a Topic stops or closes (#891)", async () => {
+ stored.set("chat.showDetails", "true");
  const page = topicPage({
   working: { intent: "Run command", tool: "run_command", since_ms: 1000 },
   entries: [
@@ -5773,5 +5806,40 @@ test("background prompt-send verification keeps neutral state until settled, sur
    await settle();
    expect(status().text()).toBe("second prompt refused");
   }
+
+  // 9. The latest send's own outcome replaces a footer text that isn't about a send (#1416).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-10" });
+  send("latest prompt");
+  await settle();
+  answers["Desk.ReadAgentText"] = () => Promise.reject(new Error("screen not readable"));
+  emit("paneActionChosen", { paneID: "p1", action: "copy-screen", sheet: null });
+  await settle();
+  expect(status().text()).toBe("screen not readable");
+  emit("prompt-send:settled", { token, verifyID: "pv-10", delivery: "unconfirmed", note: "Waiting for Enter in terminal", needsEnter: true });
+  await settle();
+  expect(status().text()).toContain("Waiting for Enter in terminal");
+  expect(pressBtn()).toBeDefined();
+
+  // 10. A message the draft store refused is the newer one: the send before it leaves its reason (#1441).
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "written_to_pty", verifying: true, verifyID: "pv-11" });
+  send("sent before the store failed");
+  await settle();
+  const store = G.localStorage as { setItem: (k: string, v: string) => void }, setItem = store.setItem;
+  try {
+   const input = doc.body.all().find(n => n.tagName === "textarea")!;
+   input.value = "never sent"; input.dispatchEvent(new Event("input"));
+   store.setItem = () => { throw new Error("quota"); };
+   input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+   await settle();
+  } finally { store.setItem = setItem; }
+  expect(status().text()).toBe("Couldn't save the draft; not sent.");
+  emit("prompt-send:settled", { token, verifyID: "pv-11", delivery: "unconfirmed", note: "Sent to terminal; agent submission not verified" });
+  await settle();
+  expect(status().text()).toBe("Couldn't save the draft; not sent.");
+  // The next message that goes out takes the reason away.
+  answers["Desk.ChatPrompt"] = () => JSON.stringify({ delivery: "submitted" });
+  send("goes out");
+  await settle();
+  expect(status().text()).toBe("");
  });
 });

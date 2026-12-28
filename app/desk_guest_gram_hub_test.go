@@ -423,6 +423,33 @@ func TestGuestGramOpeningInterruptsAHiddenWalk(t *testing.T) {
 	}
 }
 
+// #1502: a share accepted while the Gram tab is open loads its Gram at once,
+// not only after the tab is hidden and shown again.
+func TestGuestGramLoadsAShareAcceptedWhileGramIsOpen(t *testing.T) {
+	d, _, _ := guestGramFixtureOf(t, "market|Jerry|Mac Studio|gram")
+	d.GuestGramSetVisible(true)
+	shares, err := fakeherdr.ParseGuestShares("ledger|Alex|lab-box|gram")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx, err := fakeherdr.NewGuestShares(shares, nil, "w1:p2", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := fx.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fx.Close() })
+	if _, err := d.AcceptGuestInvitation(context.Background(), fx.Grants[0].Relay.InviteLink(base, time.Now().Add(time.Hour)), "device"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the Gram of the share accepted while Gram is open", func() bool {
+		g, _ := grantState(d.GuestGramState(), "ledger")
+		return g.Gram.Phase == "loaded" && len(g.Gram.Messages) == fakeherdr.GuestShareSeed
+	})
+}
+
 type countLister struct {
 	guestGramLister
 	n int
@@ -494,6 +521,27 @@ func TestGuestGramWithdrawsARevokedShare(t *testing.T) {
 			}
 		})
 	}
+}
+
+// #1417: a refresh that finds the share revoked withdraws it at once, not at
+// the watcher's next poll, and until then nothing is posted to it.
+func TestGuestGramRefreshWithdrawsARevokedShare(t *testing.T) {
+	was := gramPollVisible
+	gramPollVisible = time.Minute
+	t.Cleanup(func() { gramPollVisible = was })
+	d, fx, _ := guestGramFixtureOf(t, "market|Jerry|Mac Studio|gram")
+	d.GuestGramSetVisible(true)
+	market := func() GuestGramState {
+		g, _ := grantState(d.GuestGramState(), "market")
+		return g
+	}
+	waitFor(t, "market's Gram", func() bool { return market().Gram.Phase == "loaded" })
+	fx.Grants[0].Relay.Revoke()
+	d.GuestGramRefresh(context.Background(), nil)
+	waitFor(t, "market's Gram withdrawn with the reason", func() bool {
+		g := market()
+		return !g.Grant.Gram && g.Grant.Error == guest.ErrRevoked.Error()
+	})
 }
 
 // #233 review: when the recipient's owner stops sharing Gram, its attached

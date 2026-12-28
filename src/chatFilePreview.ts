@@ -1,6 +1,7 @@
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { Desk } from "./mygo";
+import { errorText } from "./errors";
 import { highlighted, selfCopyingCodeBlock } from "./codeBlock";
 import { codeLanguage } from "./codeHighlighter";
 import { prepareMarkdownTables } from "./markdownTable";
@@ -39,7 +40,7 @@ function htmlPage(source: string) {
  return frame;
 }
 
-function formatted(text: string) {
+function formatted(text: string, onLinkProblem?: (problem: string) => void) {
  const scroller = document.createElement("div"); scroller.className = "cfp-markdown";
  const body = document.createElement("div"); body.className = "chat-markdown";
  const html = previewMarkdown.parse(text, { async: false });
@@ -58,7 +59,9 @@ function formatted(text: string) {
   if (!link) return;
   event.preventDefault();
   const href = link.getAttribute("href")?.trim();
-  if (href && /^https?:\/\//i.test(href)) void Desk.openExternalURL(href).catch(() => {});
+  if (!href || !/^https?:\/\//i.test(href)) return;
+  onLinkProblem?.("");
+  void Desk.openExternalURL(href).catch(error => onLinkProblem?.(errorText(error)));
  });
  scroller.append(body);
  return scroller;
@@ -156,6 +159,8 @@ function decodeBase64Bytes(dataBase64: string): Uint8Array<ArrayBuffer> {
 
 export interface PreviewShowHooks {
  onMetaChange?: (detail: string) => void;
+ /** Why a clicked link did not open; empty when a link is clicked again. */
+ onLinkProblem?: (problem: string) => void;
 }
 
 export class ChatFilePreview {
@@ -309,13 +314,13 @@ export class ChatFilePreview {
    return htmlMeta();
   }
   if (kind === "markdown") {
-   this.element.append(formatted(text));
+   this.element.append(formatted(text, hooks?.onLinkProblem));
    let raw = false;
    const toggle = microButton("Show Raw", () => {
     raw = !raw;
     toggle.textContent = raw ? "Show Rendered" : "Show Raw";
     toggle.setAttribute("aria-pressed", String(raw));
-    this.element.replaceChildren(raw ? source() : formatted(text));
+    this.element.replaceChildren(raw ? source() : formatted(text, hooks?.onLinkProblem));
    });
    toggle.setAttribute("aria-pressed", "false");
    this.footerActions.append(toggle);

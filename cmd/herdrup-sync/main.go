@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/design"
 )
@@ -27,6 +28,10 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	// The pinned files are read one after another. With GitHub down, end and say so before
+	// CI stops the job without a message.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
 	switch {
 	case *commit != "":
 		if err := design.Sync(ctx, *root, *commit, design.GitHubFetcher); err != nil {

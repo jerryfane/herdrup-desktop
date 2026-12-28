@@ -261,7 +261,7 @@ test("a folder grant's detail tells unknown members apart from an empty folder",
 });
 
 test("the folder share dialog names the folder's members", () => {
- expect(folderShareSummary([])).toBe("No live agents in this folder · agents you move into it will appear automatically.");
+ expect(folderShareSummary([])).toBe("Empty folder. Added agents appear automatically.");
  expect(folderShareSummary(["enyo"])).toBe("1 agent in folder: enyo");
  expect(folderShareSummary(["a", "b", "c", "d", "e", "f"])).toBe("6 agents in folder: a, b, c, d +2");
 });

@@ -688,6 +688,7 @@ export function gramRow(m: GramInfo, local: string, saved: boolean, pending: boo
  if (m.replyPreview) r.replyPreview = { ...m.replyPreview };
  if (m.notification) r.notification = { ...m.notification };
  if (m.replyTarget) r.replyTarget = m.replyTarget;
+ if (m.replyRefused) r.replyRefused = true;
  if (fromAgent) {
   r.machine = senderMachine(m) || local;
   return r;

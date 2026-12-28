@@ -480,6 +480,7 @@ func TestRemoveDisconnectedOwnerMachineUnregistersPush(t *testing.T) {
 	d.mobilePush.markRegistered(mid, mid)
 
 	unregDone := make(chan string, 1)
+	ended := make(chan struct{})
 	offlineTr := &fakePushTransport{
 		onCall: func(method string, params json.RawMessage) {
 			if method == "notifications.unregister_device" {
@@ -493,12 +494,15 @@ func TestRemoveDisconnectedOwnerMachineUnregistersPush(t *testing.T) {
 		if got.Host != m.Host {
 			t.Errorf("dial host = %q, want %q", got.Host, m.Host)
 		}
-		return engine.New(offlineTr), func() {}, nil
+		return engine.New(offlineTr), func() { close(ended) }, nil
 	}
 
 	if err := d.RemoveMachine(mid); err != nil {
 		t.Fatalf("RemoveMachine: %v", err)
 	}
+	// It still writes the registrations after the host's answer; the
+	// test's folder goes only once it is done.
+	defer func() { <-ended }()
 	select {
 	case tok := <-unregDone:
 		if tok != androidDeviceTokenID("fcm-offline-remove") {

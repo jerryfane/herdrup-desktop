@@ -213,6 +213,8 @@ jobs:
           name: herdrup-builds
           path: dist
       - name: Install the Debian package and run it
+        env:
+          HERDRUP_NO_TELEMETRY: "1"
         run: |
           set -eu
           apt-get update

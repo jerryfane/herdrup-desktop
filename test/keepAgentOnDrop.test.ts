@@ -63,6 +63,10 @@ test("a Gram alert left for the hosts screen does not open Gram when its share i
   runShellScenario("gram-alert-left");
 });
 
+test("a Gram alert left for Settings does not open Gram when its share is opened later (#1418)", () => {
+  runShellScenario("gram-alert-left-settings");
+});
+
 test("a plain terminal is restored when its list did not change", () => {
   runShellScenario("drop-plain-terminal");
 });

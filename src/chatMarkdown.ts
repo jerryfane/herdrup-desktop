@@ -23,6 +23,55 @@ import sparkleIcon from "../third_party/phosphor/web/sparkle-bold.svg?url";
 // images (chatReplyImage.ts) and block directives (chatDirectives.ts), kept off the
 // shared instance that Gram renders with.
 const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension);
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const HTML_TAG_NAME = /^<\/?([a-z][a-z0-9]*)(?:[\s/>]|$)/i;
+const READABLE_KEPT_TAGS = new Set(["strong", "em", "del", "code", "a", "script", "style"]);
+const HTML_TAGS = new Set([
+ "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote",
+ "body", "br", "button", "canvas", "caption", "cite", "code", "col", "colgroup", "data", "datalist",
+ "dd", "del", "details", "dfn", "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption",
+ "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr",
+ "html", "i", "iframe", "img", "input", "ins", "kbd", "label", "legend", "li", "link", "main", "map",
+ "mark", "math", "menu", "meta", "meter", "nav", "noscript", "object", "ol", "optgroup", "option",
+ "output", "p", "picture", "pre", "progress", "q", "rp", "rt", "ruby", "s", "samp", "script",
+ "search", "section", "select", "slot", "small", "source", "span", "strong", "style", "sub",
+ "summary", "sup", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead",
+ "time", "title", "tr", "track", "u", "ul", "var", "video", "wbr",
+]);
+/** For single lines: a tag is text there ("Promise<string>"), so it is shown, not dropped. */
+export const inlineMarked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, {
+ renderer: {
+  html: ({ text }) => /^<br\s*\/?>$/i.test(text) ? "<br>" : escapeHtml(text),
+ },
+});
+/** Tags without a closing tag that are no type argument. `p` is left out: "FC<P>" is one. */
+const UNCLOSED_TAGS = new Set(["br", "hr", "wbr", "img", "li"]);
+/** Turns type arguments that share a name with an HTML tag ("Promise<object>") into text: a bare
+ *  opening tag right after a word that nothing closes. "H<sub>2</sub>O" stays a tag. */
+function keepTypeArguments(tokens: Token[]): Token[] {
+ return tokens.map((token, index) => {
+  if ("tokens" in token && token.tokens) token.tokens = keepTypeArguments(token.tokens);
+  if (token.type !== "html") return token;
+  const name = /^<([a-z][a-z0-9]*)>$/i.exec(token.raw)?.[1]?.toLowerCase();
+  if (!name || UNCLOSED_TAGS.has(name) || !/\w$/.test(tokens[index - 1]?.raw ?? "")) return token;
+  const closed = tokens.slice(index + 1).some(later => later.type === "html" && later.raw.toLowerCase().startsWith(`</${name}`));
+  return closed ? token : { type: "text", raw: token.raw, text: token.raw, escaped: false } as Tokens.Text;
+ });
+}
+/** For readable reply copy/selection: drops HTML comments and formatting tags the chat does not
+ *  show, while keeping non-HTML angle-bracket text like "Promise<string>". */
+export const readableMarked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, {
+ hooks: { processAllTokens: keepTypeArguments },
+ renderer: {
+  html: ({ text }) => {
+   if (/^<!--[\s\S]*?-->$/.test(text)) return "";
+   if (/^<br\s*\/?>$/i.test(text)) return "<br>";
+   const tag = HTML_TAG_NAME.exec(text)?.[1]?.toLowerCase();
+   if (tag && HTML_TAGS.has(tag)) return READABLE_KEPT_TAGS.has(tag) ? text : "";
+   return escapeHtml(text);
+  },
+ },
+});
 const phosphorIcons: Record<string, string> = {
  info: infoIcon, lightbulb: lightbulbIcon, warning: warningIcon, "warning-circle-bold": warningCircleIcon, "sparkle-bold": sparkleIcon,
 };
@@ -164,9 +213,9 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
 
 /** Inline-only Markdown (bold, italic, strikethrough, code, links), as Swift's ChatInline.styled
  *  draws a line of text; block syntax stays literal text. */
-function inline(text: string): HTMLSpanElement {
+function inline(text: string, parser: Marked = inlineMarked): HTMLSpanElement {
  const span = document.createElement("span");
- span.innerHTML = DOMPurify.sanitize(marked.parseInline(text, { async: false }) as string, {
+ span.innerHTML = DOMPurify.sanitize(parser.parseInline(text, { async: false }) as string, {
   ALLOWED_TAGS: ["strong", "em", "del", "code", "a", "br"], ALLOWED_ATTR: ["href"],
  });
  for (const br of span.querySelectorAll("br")) br.replaceWith("\n");
@@ -194,12 +243,17 @@ export function readableMarkdown(text: string): HTMLElement {
    switch (token.type) {
     case "space": case "checkbox": continue; // A task's marker is emitted by its list item.
     case "heading": {
-     const heading = document.createElement("strong"); heading.append(inline(token.text)); block = heading; break;
+     const heading = document.createElement("strong"); heading.append(inline(token.text, readableMarked)); block = heading; break;
     }
     case "code": {
      const code = document.createElement("code"); code.textContent = token.text; block = code; break;
     }
     case "hr": block = document.createTextNode("———"); break;
+    case "html": {
+     const span = inline(token.raw, readableMarked);
+     if (!span.textContent?.trim()) continue;
+     block = span; break;
+    }
     case "chatDirective": {
      // A callout, details or section: its title on a line of its own, then its body.
      const directive = token as unknown as DirectiveToken;
@@ -207,7 +261,7 @@ export function readableMarkdown(text: string): HTMLElement {
      const parts = blocks(directive.tokens, depth);
      if (!directive.title) { block = parts; break; }
      const section = document.createElement("span"), title = document.createElement("strong");
-     title.append(inline(directive.title)); section.append(title);
+     title.append(inline(directive.title, readableMarked)); section.append(title);
      if (parts.childNodes.length) section.append("\n", parts);
      block = section; break;
     }
@@ -225,14 +279,14 @@ export function readableMarkdown(text: string): HTMLElement {
      const table = document.createElement("span");
      const row = (cells: { text: string }[], header: boolean) => {
       const line = document.createElement(header ? "strong" : "span");
-      cells.forEach((cell, index) => { if (index) line.append("\t"); line.append(inline(cell.text)); });
+      cells.forEach((cell, index) => { if (index) line.append("\t"); line.append(inline(cell.text, readableMarked)); });
       return line;
      };
      table.append(row(token.header, true));
      for (const cells of token.rows) table.append("\n", row(cells, false));
      block = table; break;
     }
-    default: block = inline("text" in token ? token.text : token.raw);
+    default: block = inline("text" in token ? token.text : token.raw, readableMarked);
    }
    if (body.childNodes.length) body.append(separator);
    body.append(block);

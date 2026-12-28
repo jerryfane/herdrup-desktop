@@ -166,3 +166,22 @@ test("web desk marks a thumbnail answered with the whole file, so the viewer doe
   relay.stop();
  }
 });
+
+test("web desk loads a gitmoot message by the open chat when the server restarted since", async () => {
+ const relay = ownerHost((session, req) => {
+  if (req.method === "ping") {
+   answer(session, req, { result: { type: "pong", version: "0.9.9", capabilities: { gitmoot_message_show: true } } });
+  } else if (req.method === "gitmoot.message.show" && req.params?.target === "p1") {
+   answer(session, req, { result: { type: "gitmoot_message", id: req.params.id, from: "jarvis", to: "herdr-app", message: "the whole message" } });
+  } else {
+   answer(session, req, { error: { code: "gitmoot_message_unavailable", message: "not associated with an open chat" } });
+  }
+ });
+ const desk = await deskAndView(relay);
+ try {
+  expect(await desk.gitmootMessageShow("view-1", "702409")).toMatchObject({ id: "702409", message: "the whole message" });
+ } finally {
+  desk.disconnectOwner();
+  relay.stop();
+ }
+});

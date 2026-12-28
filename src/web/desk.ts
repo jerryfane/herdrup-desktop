@@ -19,7 +19,7 @@ import { fromB64url } from "../webguest/b64url";
 import { ownerLink } from "../webguest/owner";
 import type { StatementSource } from "../webguest/accountStatement";
 import type { EnvelopeMachine } from "../webguest/approve";
-import { buildBoard, displayName, isArchived, liveGroup, pathBase, senderFace, type AgentInfo } from "./board";
+import { buildBoard, displayName, isArchived, liveGroup, pathBase, senderFace, workingDirectory, type AgentInfo } from "./board";
 import { decodeAgentHibernation } from "../hibernation";
 import { checkTag, ErrUnsupported, GuestClient, ResultTagError, untagged } from "./engine";
 import { emit, type PanePlainAction, type PaneSheetAction } from "./events";
@@ -319,6 +319,12 @@ export function webPaneMenu(o: PaneMenuOptions, muted: boolean | null, owner = {
   { label: "Decrease", action: "text-decrease" },
   { label: "Reset", action: "text-reset" },
  ];
+ if (!o.plain && o.inChat) {
+  entries.push(
+   { label: "", separator: true },
+   { label: o.showDetails ? "Hide details" : "Show details", action: "toggle-details" },
+  );
+ }
  if (muted === null) return entries;
  if (o.plain) {
   return o.canNewTerminal ? [...entries, { label: "", separator: true }, { label: "New terminal", action: "new-terminal" }] : entries;
@@ -1422,8 +1428,9 @@ export function createGuestDesk(env: DeskEnv) {
    const name = displayName(agent), harness = agent.agent ?? "";
    const parts = [name];
    if (harness !== "" && harness !== name) parts.push(harness);
-   if (agent.cwd != null) {
-    const folder = pathBase(agent.cwd);
+   const dir = workingDirectory(agent);
+   if (dir !== "") {
+    const folder = pathBase(dir);
     if (folder !== "" && folder !== "/" && folder !== "." && !parts.includes(folder)) parts.push(folder);
    }
    const group = liveGroup(agent);
@@ -1505,6 +1512,8 @@ export function createGuestDesk(env: DeskEnv) {
     available: caps?.agent_transcript === true,
     ownerOrigin: !!v.active.owner && caps?.[OWNER_BROWSER_ORIGIN] === true,
     ...(caps?.transcript_agy === true ? { transcriptAgy: true } : {}),
+    ...(caps?.transcript_claude === true ? { transcriptClaude: true } : {}),
+    ...(caps?.transcript_codex === true ? { transcriptCodex: true } : {}),
     ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
@@ -1631,7 +1640,7 @@ export function createGuestDesk(env: DeskEnv) {
     message?: string;
     created_at?: string;
     kind?: string;
-   }>("gitmoot.message.show", { id: trimmed }, "gitmoot_message", "gitmoot_message_show", signal);
+   }>("gitmoot.message.show", { id: trimmed, target: viewTarget(v) }, "gitmoot_message", "gitmoot_message_show", signal);
    return {
     id: String(raw.id),
     ...(raw.thread_id != null && String(raw.thread_id) !== "" ? { thread_id: String(raw.thread_id) } : {}),

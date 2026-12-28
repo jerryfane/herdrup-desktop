@@ -38,7 +38,7 @@ type AgentView struct {
 	// WakeError is the last pane.wake_failed error while sleeping.
 	WakeError string `json:"wakeError,omitempty"`
 	Guest     bool   `json:"guest"`
-	GuestGram         bool    `json:"guestGram"`
+	GuestGram bool   `json:"guestGram"`
 	// GuestOwner names who shared a guest's agent: the question banner and
 	// the answer card wait for them when the host keeps answers for the owner
 	// (herdrup GuestPaneView.swift:557-575, ChatView.swift:1755-1758).
@@ -61,6 +61,12 @@ type AgentView struct {
 	// TranscriptAgy: the host serves Antigravity CLI (agy) transcripts
 	// (capabilities.agent_transcript && capabilities.transcript_agy).
 	TranscriptAgy bool `json:"transcriptAgy,omitempty"`
+	// TranscriptClaude: the host serves Claude Code (claude) transcripts
+	// (capabilities.agent_transcript && capabilities.transcript_claude).
+	TranscriptClaude bool `json:"transcriptClaude,omitempty"`
+	// TranscriptCodex: the host serves Codex (codex) transcripts
+	// (capabilities.agent_transcript && capabilities.transcript_codex).
+	TranscriptCodex bool `json:"transcriptCodex,omitempty"`
 	// TopicTranscriptUnsupported: the host's capabilities are known and do
 	// not advertise agent_transcript_topic, so topic conversations are unavailable.
 	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
@@ -308,8 +314,8 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 	if harness != "" && harness != name {
 		parts = append(parts, harness)
 	}
-	if agent.Cwd != nil {
-		folder := path.Base(*agent.Cwd)
+	if dir := herdr.WorkingDirectory(agent); dir != "" {
+		folder := path.Base(dir)
 		if folder != "" && folder != "/" && folder != "." && !slices.Contains(parts, folder) {
 			parts = append(parts, folder)
 		}
@@ -339,11 +345,17 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TranscriptAgy: l.guest == nil &&
 				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
 				l.transcriptAgy,
+			TranscriptClaude: l.guest == nil &&
+				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
+				l.transcriptClaude,
+			TranscriptCodex: l.guest == nil &&
+				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
+				l.transcriptCodex,
 			TopicTranscriptUnsupported: l.guest == nil && l.caps != nil && herdrapi.CapabilityAgentTopics.Supported(l.caps) && !herdrapi.CapabilityAgentTranscriptTopic.Supported(l.caps),
 			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,
 			GitmootMessageShow:         l.guest == nil && l.gitmootMessageShow,
-			TopicSessions: topicSessions(agent.TopicSessions),
+			TopicSessions:              topicSessions(agent.TopicSessions),
 			Cwd: func() string {
 				if l.guest != nil || agent.Cwd == nil {
 					return ""
@@ -1697,12 +1709,16 @@ func (d *Desk) GitmootMessageShow(ctx context.Context, token, id string) (*Gitmo
 			return nil, errors.New("invalid_params: message id must be digits")
 		}
 	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := viewRequest(ctx, v.ctx)
 	defer cancel()
 	if !v.client.SupportsGitmootMessageShow(ctx) {
 		return nil, errors.New("This server doesn't support loading full Gitmoot messages.")
 	}
-	res, err := v.client.GitmootMessageShow(ctx, herdrapi.GitmootMessageShowParams{ID: trimmed})
+	res, err := v.client.GitmootMessageShow(ctx, herdrapi.GitmootMessageShowParams{ID: trimmed, Target: target})
 	if err != nil {
 		return nil, err
 	}

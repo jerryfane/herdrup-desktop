@@ -19,23 +19,55 @@ export function agyHarness(harness: string): boolean {
  return /^agy(?:$| |-)/i.test(harness);
 }
 
-/** Whether a harness can use the Chat view when its server capability allows it. */
-export function chatHarness(harness: string): boolean {
- return ompHarness(harness) || agyHarness(harness);
+/** A Claude Code agent, plain or a named build ("claude", "claude-code", "claude …"). */
+export function claudeHarness(harness: string): boolean {
+ return /^claude(?:$| |-)/i.test(harness);
 }
 
-/** Whether Chat is available for a view: omp agents need the host's transcript support; agy agents
- *  additionally require the server's `transcript_agy` capability. Topics remain omp-only. */
+/** A Codex agent, plain or a named build ("codex", "codex …", "codex-…"). */
+export function codexHarness(harness: string): boolean {
+ return /^codex(?:$| |-)/i.test(harness);
+}
+
+/** Whether a harness can use the Chat view when its server capability allows it. */
+export function chatHarness(harness: string): boolean {
+ return ompHarness(harness) || agyHarness(harness) || claudeHarness(harness) || codexHarness(harness);
+}
+
+/** Whether a harness uses external transcript files (Claude Code, Codex) whose session may not
+ *  be readable yet; these fall back quietly to Terminal on `transcript_unsupported` and recover
+ *  in the background, while omp and agy keep their existing chat-poll retry behavior. */
+export function externalChatHarness(harness: string): boolean {
+ return claudeHarness(harness) || codexHarness(harness);
+}
+
+/** Minimum interval between calm background recovery checks after an external harness falls back
+ *  to Terminal on `transcript_unsupported`. */
+export const CHAT_RECOVERY_INTERVAL_MS = 10_000;
+
+/** Per-harness transcript capabilities advertised by the server (absent = false). */
+export interface TranscriptCapabilities {
+ transcriptAgy?: boolean;
+ transcriptClaude?: boolean;
+ transcriptCodex?: boolean;
+}
+
+/** Whether Chat is available for a view: omp agents need the host's transcript support; agy,
+ *  claude and codex agents additionally require their server `transcript_*` capability.
+ *  Topics remain omp-only. */
 export function chatAvailableFor(
  harness: string,
  guest: boolean,
- transcriptAgy: boolean | undefined,
- guestChat: { available: boolean; transcriptAgy?: boolean } | null | undefined,
+ viewCaps: TranscriptCapabilities | boolean | undefined,
+ guestChat: ({ available: boolean } & TranscriptCapabilities) | null | undefined,
  chatUnsupported = false,
 ): boolean {
  if (!guest && chatUnsupported) return false;
  if (ompHarness(harness)) return !guest || !!guestChat?.available;
- if (agyHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptAgy) : !!transcriptAgy;
+ const caps: TranscriptCapabilities | undefined = typeof viewCaps === "boolean" ? { transcriptAgy: viewCaps } : viewCaps;
+ if (agyHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptAgy) : !!caps?.transcriptAgy;
+ if (claudeHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptClaude) : !!caps?.transcriptClaude;
+ if (codexHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptCodex) : !!caps?.transcriptCodex;
  return false;
 }
 

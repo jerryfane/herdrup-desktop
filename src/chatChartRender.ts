@@ -104,10 +104,14 @@ function findNearestHit(layout: ChartLayout, x: number, y: number, isLine: boole
 function renderReadout(box: HTMLElement, hit: ChartHitTarget | null): void {
   if (!hit) {
     box.hidden = true;
+    delete box.dataset.placement;
     box.replaceChildren();
     return;
   }
   box.hidden = false;
+  const nearTop = hit.rect ? hit.rect.y < 36 : hit.y < 44;
+  if (nearTop) box.dataset.placement = "bottom";
+  else delete box.dataset.placement;
   const frag = document.createDocumentFragment();
   const lbl = document.createElement("span");
   lbl.className = "chat-chart-readout-label";

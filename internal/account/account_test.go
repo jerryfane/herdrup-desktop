@@ -425,6 +425,62 @@ func TestUnreachableServiceIsAnErrorNotNoSignIn(t *testing.T) {
 	}
 }
 
+// slowDeleteStore is a store whose Delete waits for release.
+type slowDeleteStore struct {
+	*memStore
+	deleting, release chan struct{}
+}
+
+func (s *slowDeleteStore) Delete() error {
+	close(s.deleting)
+	<-s.release
+	return s.memStore.Delete()
+}
+
+// A request made while sign-out is still deleting the session from the store
+// must not read it back from there and sign the app in again.
+func TestAccessTokenDuringSignOutDoesNotBringTheSessionBack(t *testing.T) {
+	f, c, store, _ := signedIn(t)
+	slow := &slowDeleteStore{memStore: store, deleting: make(chan struct{}), release: make(chan struct{})}
+	c.store = slow
+	refreshing := make(chan struct{}, 1)
+	f.extra = func(_ http.ResponseWriter, r *http.Request, _ map[string]string) bool {
+		if r.URL.Path == "/v1/auth/refresh" {
+			refreshing <- struct{}{}
+		}
+		return false
+	}
+
+	signedOut := make(chan error, 1)
+	go func() { signedOut <- c.SignOut(context.Background()) }()
+	<-slow.deleting
+	asked := make(chan error, 1)
+	go func() {
+		_, err := c.AccessToken(context.Background())
+		asked <- err
+	}()
+	// The delete goes on once the request has refreshed the session it read
+	// back, or has had the time to.
+	select {
+	case <-refreshing:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(slow.release)
+
+	if err := <-asked; !errors.Is(err, ErrSignedOut) {
+		t.Errorf("AccessToken during sign-out: %v; want ErrSignedOut", err)
+	}
+	if err := <-signedOut; err != nil {
+		t.Errorf("sign-out: %v", err)
+	}
+	if s, _ := c.Current(); s != nil {
+		t.Errorf("signed in again after sign-out: %+v", s)
+	}
+	if raw, _ := store.Get(); raw != nil {
+		t.Errorf("the store holds a session after sign-out: %s", raw)
+	}
+}
+
 // A sign-out whose context ends while a refresh is out (a window closed):
 // the refresh's later answer must neither crash nor bring the session back.
 // Each step waits on an explicit signal: the refresh has reached the

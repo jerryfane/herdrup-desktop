@@ -95,7 +95,7 @@ export async function acceptChoices(invite: Pick<GuestInvitation, "account">, re
 export function showGuestScan(saved: () => Promise<void>, opened: () => void, scan?: Scanner) {
  active?.close();
  let disposed = false, shown = false, initial: HTMLElement | null = null;
- const shell = dialogShell({ kind: "dialog", title: "Scan invite", description: "Scan the invitation code the owner shared, or paste its link.", cls: "pairing-dialog" }), dialog = shell.dialog;
+ const shell = dialogShell({ kind: "dialog", title: "Scan invite", cls: "pairing-dialog" }), dialog = shell.dialog;
  const body = node("div", "pairing-body"); body.setAttribute("aria-live", "polite"); shell.add(body);
  const next = footerButton("Continue", "primary"); shell.footer.append(next);
  // Dismissed (Close, Escape) means dialog.open is false at once; the close event comes later, so
@@ -122,9 +122,7 @@ export function inviteReview(invite: Omit<GuestInvitation, "account" | "expires"
  ]);
  return [
   node("h3", "guest-hero", isFolder ? `${invite.ownerName} shared folder ${title} with you` : `${invite.ownerName} shared ${title} with you`),
-  node("p", "", isFolder
-   ? "You can use every agent in this folder as it changes, not the owner's other folders or machines."
-   : "You can use this agent, not the owner's other agents or machines."),
+  ...(isFolder ? [node("p", "", "Every agent in this folder, nothing else.")] : []),
   summary,
   node("p", "guest-note", isFolder
    ? `Every message you send reaches agents in ${title} starting with “${invite.guestName} (via HerdrUp):”. ${invite.ownerName} can see what you send and can remove access at any time.`
@@ -138,7 +136,7 @@ export function showGuestAccept(saved: () => Promise<void>, opened: () => void, 
  const header = node("header", "settings-sheet-header"); const title = node("h2", "", "Shared invitation"); title.id = "guest-accept-title"; sheet.setAttribute("aria-labelledby", title.id);
  const cancel = action("Not now", () => sheet.close()); header.append(title, cancel);
  const content = node("div", "guest-content"); const error = node("p", "guest-error"); error.setAttribute("role", "alert");
- const input = node("textarea"); input.placeholder = "Paste the invitation link sent by the owner"; input.setAttribute("aria-label", "Invitation link"); input.value = initialText; input.autocomplete = "off"; input.spellcheck = false;
+ const input = node("textarea"); input.setAttribute("aria-label", "Invitation link"); input.value = initialText; input.autocomplete = "off"; input.spellcheck = false;
  let busy = false, disposed = false;
  const report = (failure: unknown) => { if (!disposed) error.textContent = errorText(failure); };
  let stopChoices = () => {};

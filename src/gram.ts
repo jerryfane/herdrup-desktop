@@ -85,12 +85,21 @@ function guestCanWrite(): boolean {
   return recipient !== null && (!recipient.folder || guestFolderMember(recipient) !== null);
 }
 
+/** MyGo runs the page's calls concurrently, in no order, and one render can show a backend and hide
+ *  it again: each call waits for the one before, so a backend ends as the page last said. */
+let visibleCalls: Promise<void> = Promise.resolve();
+function setVisible(on: boolean) {
+  const send = guest ? Desk.guestGramSetVisible : Desk.gramSetVisible;
+  const call = () => send(on);
+  visibleCalls = visibleCalls.then(call, call);
+}
+
 /** Switches Gram between the owner's and the guest's (#697). While Gram shows, the outgoing
  *  backend is hidden first and the incoming one shown, so a later showGram(false) hides the one
  *  that is visible: the other's polling and staged uploads never run on behind another page. */
 export function setGuestGram(on: boolean) {
   if (on === (guest !== null)) return;
-  if (shown) void (guest ? Desk.guestGramSetVisible(false) : Desk.gramSetVisible(false));
+  if (shown) setVisible(false);
   clearScrollSweep();
   cancelLanding();
   markReadScheduler.reset();
@@ -109,13 +118,13 @@ export function setGuestGram(on: boolean) {
     guest = null;
     guestPicked = null;
     guestMember = null;
-    if (shown) void Desk.gramSetVisible(true);
+    if (shown) setVisible(true);
     void Desk.gramState().then(onSnapshot);
     return;
   }
   const none: GuestGramSnapshot = { active: false, grants: [], recipient: "", saved: [] };
   guest = { raw: none, selected: guestSelected, view: guestGramView(none, guestSelected, guestPicked) };
-  if (shown) void Desk.guestGramSetVisible(true);
+  if (shown) setVisible(true);
   void Desk.guestGramState().then(onGuestSnapshot);
 }
 
@@ -739,6 +748,11 @@ function renderBanner() {
   banner.textContent = text;
 }
 
+function showError(error: unknown) {
+  banner.hidden = false;
+  banner.textContent = errorText(error);
+}
+
 // ---- Content ----
 
 function renderAll(arrivedUnread: readonly string[] = []) {
@@ -828,7 +842,7 @@ function renderContent(arrivedUnread: readonly string[] = []) {
       return;
     case "empty":
       openingTracker.evaluate(openingLanes(), []);
-      showState(stateView({ icon: "tray", title: "No messages yet", body: "Agents you message, and their replies, appear here." }));
+      showState(stateView({ icon: "tray", title: "No messages yet" }));
       return;
     case "noMatches": {
       const t = model.noMatchesText(view.hasOlder, view.loadedCount, search, snap.olderError ?? null);
@@ -1304,7 +1318,7 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
     const gaps = model.rowGaps(index, entry);
     const dl = downloads.get(m.id);
     const cached = rowNodes.get(m.id);
-    const canReply = replySupported && !m.pending;
+    const canReply = replySupported && !m.pending && !m.replyRefused;
     const resolvedPreview = model.resolveReplyPreview(m, loadedByID);
     const canJumpPreview = resolvedPreview !== null && !showingSaved && loadedByID.has(resolvedPreview.id);
     const sigOf = (hasCode: boolean) =>
@@ -1931,7 +1945,7 @@ function prose(id: string, block: Extract<GramMarkdownBlock, { kind: "markdown" 
   const box = el("div", "gprose");
   box.dataset.fold = `${id}:${index}`;
   const open = expanded.get(id)?.has(index) ?? false;
-  const body = renderGramMarkdown(block);
+  const body = renderGramMarkdown(block, showError);
   if (!open) body.classList.add("clamp");
   const toggle = button("gfold", foldToggleLabel(open), () => {
     const set = expanded.get(id) ?? new Set<number>();
@@ -2175,7 +2189,7 @@ function chooseMenu(id: string, item: string) {
   const text = m?.text ?? s?.text ?? "";
   switch (item) {
     case "Reply":
-      if (m && !m.pending && !guest && snap?.gramReplySupported) startReply(m);
+      if (m && !m.pending && !m.replyRefused && !guest && snap?.gramReplySupported) startReply(m);
       break;
     case "Save to Files":
       void Desk.gramSaveFile(id).catch(() => undefined);
@@ -2232,7 +2246,7 @@ function buildComposer(): HTMLElement {
     if (picking || posting || snap?.sending || !shown) return Promise.reject(new Error("Wait for the current attachment operation to finish."));
     if (guest && !guestCanWrite()) return Promise.reject(new Error("Choose who the message goes to"));
     return fixRecipient().then(() => Desk.gramPasteClipboard());
-  }, error => { banner.hidden = false; banner.textContent = errorText(error); });
+  }, showError);
   mentionHost = el("div", "gmentions");
   mentionHost.hidden = true;
   input.setAttribute("role", "combobox");
@@ -2247,7 +2261,7 @@ function buildComposer(): HTMLElement {
     if (posting || picking || snap?.sending || dictation?.busy || (guest && !guestCanWrite())) return;
     setDraft(text, text.length);
     void send();
-  }, error => { banner.hidden = false; banner.textContent = errorText(error); });
+  }, showError);
   prompts.mount(card);
   c.append(mentionHost, hintEl, replyBannerEl, card);
 
@@ -2585,7 +2599,7 @@ function renderMentions(query: { query: string } | null, matches: GramAgent[]) {
     empty.setAttribute("role", "status");
     panel.append(empty);
   }
-  panel.append(el("div", "gmention-foot", "No @ and it goes to the shared queue."));
+  panel.append(el("div", "gmention-foot", "Without @: shared queue."));
   mentionHost.replaceChildren(panel);
   highlightMention(mentionIndex);
   void deps.placeInitials(panel);
@@ -2983,7 +2997,7 @@ export function showGram(on: boolean) {
   page.hidden = !on;
   side.hidden = !on;
   if (!on) prompts?.hide();
-  void (guest ? Desk.guestGramSetVisible(on) : Desk.gramSetVisible(on));
+  setVisible(on);
   if (on) {
     markReadScheduler.clearBackoff();
     landed = false;

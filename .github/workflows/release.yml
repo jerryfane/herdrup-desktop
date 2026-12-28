@@ -130,6 +130,8 @@ jobs:
       # hold one shared Mac instead of two.
       - name: Check the disk image
         if: matrix.name == 'macOS'
+        env:
+          HERDRUP_NO_TELEMETRY: "1"
         run: |
           set -euo pipefail
           dmg="$(ls build/darwin-universal/*.dmg)"
@@ -278,6 +280,8 @@ jobs:
           path: dist
       - name: Install silently, run, uninstall
         shell: pwsh
+        env:
+          HERDRUP_NO_TELEMETRY: "1"
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem dist -Filter '*-setup-*.exe').FullName
@@ -324,6 +328,8 @@ jobs:
           name: herdrup-${{ matrix.artifact }}
           path: dist
       - name: Install the Debian package and run it
+        env:
+          HERDRUP_NO_TELEMETRY: "1"
         run: |
           set -eu
           apt-get update

@@ -492,22 +492,31 @@ func (c *Client) AccessToken(ctx context.Context) (string, error) {
 		c.mu.Unlock()
 		return "", err
 	}
+	if c.saved == nil {
+		// Re-check the store in case another process signed in since our last
+		// read. A sign-out forgets the session before it deletes it from the
+		// store, so wait for that delete (writes) or it would come back.
+		c.mu.Unlock()
+		c.writes.Lock()
+		c.mu.Lock()
+		var err error
+		if c.saved == nil {
+			c.loaded = false
+			err = c.loadLocked()
+		}
+		c.writes.Unlock()
+		if err == nil && c.saved == nil {
+			err = ErrSignedOut
+		}
+		if err != nil {
+			c.mu.Unlock()
+			return "", err
+		}
+	}
 	if c.access != "" && c.now().Before(c.accessAt) {
 		token := c.access
 		c.mu.Unlock()
 		return token, nil
-	}
-	if c.saved == nil {
-		// Re-check the store in case another process signed in since our last read.
-		c.loaded = false
-		if err := c.loadLocked(); err != nil {
-			c.mu.Unlock()
-			return "", err
-		}
-		if c.saved == nil {
-			c.mu.Unlock()
-			return "", ErrSignedOut
-		}
 	}
 	f := c.flight
 	if f == nil {

@@ -340,9 +340,10 @@ export class ChatToolFiles {
     const empty = part("div", "ctf-empty");
     const headline = query ? "No matching files" : "No Gram files yet";
     const detail = query
-     ? (this.hasMore ? "No loaded files match that search. You can check older messages." : "Try a different filename or type.")
-     : (this.hasMore ? "No files for this agent in the recent messages." : "Files sent to or from this agent in Gram appear here.");
-    empty.append(part("span", "tool-icon ti-files"), part("strong", "", headline), part("span", "", detail));
+     ? (this.hasMore ? "No matches yet. Check older messages." : "Try a different filename or type.")
+     : (this.hasMore ? "No files for this agent in the recent messages." : "");
+    empty.append(part("span", "tool-icon ti-files"), part("strong", "", headline));
+    if (detail) empty.append(part("span", "", detail));
     nodes.push(empty);
    }
    if (this.hasMore) {

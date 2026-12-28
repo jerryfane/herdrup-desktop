@@ -13,3 +13,23 @@ export function defaultChatMode(): ChatMode {
 export function changeDefaultChatMode(mode: ChatMode) {
   localStorage.setItem("chat.ompOpensIn", mode);
 }
+
+const SHOW_DETAILS_KEY = "chat.showDetails";
+const showDetailsListeners = new Set<(show: boolean) => void>();
+
+/** Whether chat shows every step with raw tool names, commands and paths.
+ *  Default is false (simple view: one quiet plain-word summary line per work group). */
+export function chatShowDetails(): boolean {
+  try { return localStorage.getItem(SHOW_DETAILS_KEY) === "true"; }
+  catch { return false; }
+}
+
+export function changeChatShowDetails(show: boolean) {
+  localStorage.setItem(SHOW_DETAILS_KEY, show ? "true" : "false");
+  for (const listener of showDetailsListeners) listener(show);
+}
+
+export function onChatShowDetailsChanged(listener: (show: boolean) => void): () => void {
+  showDetailsListeners.add(listener);
+  return () => { showDetailsListeners.delete(listener); };
+}

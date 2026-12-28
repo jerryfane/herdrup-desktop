@@ -348,6 +348,16 @@ export interface AgentView {
    */
   transcriptAgy?: boolean;
   /**
+   * TranscriptClaude: the host serves Claude Code (claude) transcripts
+   * (capabilities.agent_transcript && capabilities.transcript_claude).
+   */
+  transcriptClaude?: boolean;
+  /**
+   * TranscriptCodex: the host serves Codex (codex) transcripts
+   * (capabilities.agent_transcript && capabilities.transcript_codex).
+   */
+  transcriptCodex?: boolean;
+  /**
    * TopicTranscriptUnsupported: the host's capabilities are known and do
    * not advertise agent_transcript_topic, so topic conversations are unavailable.
    */
@@ -957,6 +967,11 @@ export interface GramMessage {
    * to this message; empty when the sender has no live agent target.
    */
   replyTarget?: string;
+  /**
+   * ReplyRefused is a message herdr refuses every reply to from this
+   * session, so the page offers no Reply on it.
+   */
+  replyRefused?: boolean;
 }
 
 /**
@@ -1064,6 +1079,8 @@ export interface GuestChat {
   available: boolean;
   ownerOrigin: boolean;
   transcriptAgy?: boolean;
+  transcriptClaude?: boolean;
+  transcriptCodex?: boolean;
   topicTranscriptUnsupported?: boolean;
   /**
    * TranscriptOwnerOrigin: an owner link's pong advertises
@@ -1728,6 +1745,10 @@ export interface PaneMenuOptions {
   canPromptHistory?: boolean;
   /** CanNewTerminal adds New terminal when the right toolbar's Terminals "+" is not reachable. */
   canNewTerminal?: boolean;
+  /** InChat offers Show details / Hide details in the pane menu. */
+  inChat?: boolean;
+  /** ShowDetails is the current device-wide chat detail preference when InChat is true. */
+  showDetails?: boolean;
 }
 
 /**

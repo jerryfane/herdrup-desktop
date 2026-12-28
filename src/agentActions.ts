@@ -138,7 +138,7 @@ function renameAgent(action: AgentAction) {
 async function restartAgent(action: AgentAction) {
   const opening = openSheet(Desk, "restart", action);
   await confirmedStep(opening,
-    () => confirmActionAlert("Restart agent?", `Interrupts ${action.title}'s current turn. Its session is preserved and reopened with --resume.`, "Restart agent"),
+    () => confirmActionAlert("Restart agent?", "Interrupts current turn; session resumes.", "Restart agent"),
     () => opening.restartAgent(""),
     why => void Desk.alertAgentFailure(`Couldn't restart ${action.title}`, why));
 }
@@ -210,7 +210,7 @@ async function swapSubscription(action: AgentAction) {
   if (!account) { opening.release(); return; }
   await confirmedStep(opening,
     () => confirmActionAlert("Swap subscription?",
-      `Switches ${action.title} to ${account.label} and restarts it. This interrupts its current turn. The session is reopened with --resume on the new subscription.`, "Swap subscription"),
+      `Restarts on ${account.label}, interrupting current turn.`, "Swap subscription"),
     () => opening.restartAgent(account.id),
     why => void Desk.alertAgentFailure(`Couldn't swap ${action.title}`, why));
 }
@@ -384,7 +384,7 @@ export function openAvatarSheet(request: SheetRequest, name: string) {
       avatarWithBadge(r, Object.assign(small[0], { className: "face preview" }), 72),
       avatarWithBadge(r, Object.assign(small[1], { className: "face preview" }), 44),
     );
-    body.append(square, previews, problem, el("p", "agent-crop-hint", "Drag to move, pinch to zoom."));
+    body.append(square, previews, problem);
     draw();
 
     let drag: { id: number; x: number; y: number; start: { x: number; y: number } } | null = null;
@@ -491,7 +491,8 @@ async function switchHarness(action: AgentAction) {
   // infoPanel (366-381), progressPanel (383-396), outcomePanel (398-415).
   const panel = (large: boolean, icon: HTMLElement, heading: string, text: string) => {
     const node = el("div", large ? "agent-panel large" : "agent-panel"), lines = el("div", "lines");
-    lines.append(el("strong", "", heading), el("span", "", text));
+    lines.append(el("strong", "", heading));
+    if (text) lines.append(el("span", "", text));
     node.append(icon, lines);
     return node;
   };
@@ -506,19 +507,18 @@ async function switchHarness(action: AgentAction) {
 
   // targetReadinessText (424-435) and rollbackReadinessText (437-448).
   const targetReadinessText = () => {
-    const s = harnessDisplayName(source);
     switch (target) {
-      case "claude": return `Herdr is waiting for Claude Code's official integration to report the exact staged session. A mismatch restores ${s}.`;
-      case "codex": return "Herdr is binding the exact Codex resume session and PID, then rereading the native target JSONL. The JSONL is the proof; the short observation window is not. Codex's later official report must still match.";
-      case "omp": return "Herdr is binding the exact OMP session path, active leaf, and PID, then rereading the native target tree. The transcript is the proof; the short observation window is not.";
+      case "claude":
+      case "codex":
+      case "omp": return `Verifying ${harnessDisplayName(target)} handoff…`;
       default: return `Herdr cannot verify the unrecognised target harness ${target}.`;
     }
   };
   const rollbackReadinessText = () => {
     switch (source) {
-      case "claude": return "The target did not take verified ownership. Herdr is reopening the original Claude Code session and waiting for its official session report.";
-      case "codex": return "The target did not take verified ownership. Herdr is reopening the exact original Codex session and verifying its native JSONL against that session's PID.";
-      case "omp": return "The target did not take verified ownership. Herdr is reopening the exact original OMP session path and verifying its active leaf and native tree against that session's PID.";
+      case "claude":
+      case "codex":
+      case "omp": return `Switch failed. Reopening ${harnessDisplayName(source)}…`;
       default: return `The target did not take verified ownership. Herdr cannot automatically verify rollback for the unrecognised source harness ${source}.`;
     }
   };
@@ -530,7 +530,7 @@ async function switchHarness(action: AgentAction) {
     const direction = el("div", "agent-transfer-direction"), harnesses = el("div", "agent-transfer-harnesses");
     harnesses.append(harnessBadge(source), glyphBox("", "arrow.right", 15), harnessBadge(target));
     direction.append(harnesses, el("h3", "agent-transfer-title", action.title),
-      el("p", "agent-transfer-text", `Continue the same agent, pane, name, folder, and visible conversation in ${t}.`));
+      el("p", "agent-transfer-text", `Keep this agent and chat in ${t}.`));
     const nodes: HTMLElement[] = [direction];
     if (!transfer) {
       // setup (149-180).
@@ -542,8 +542,7 @@ async function switchHarness(action: AgentAction) {
       picker.value = selectedAccountID;
       picker.onchange = () => { selectedAccountID = picker.value; };
       setup.append(el("p", "agent-transfer-label", "TARGET ACCOUNT"), picker,
-        infoPanel("shield.lefthalf.filled", `Preparation does not stop ${s}`,
-          `Herdr reads the source once, creates a native ${t} session, and rereads the destination file. You confirm only after the counts are ready.`));
+        infoPanel("shield.lefthalf.filled", `Doesn't stop ${s}.`, "You confirm before switching."));
       if (!sourceIsIdle()) {
         setup.append(infoPanel("hourglass", "Wait for this turn to finish",
           `The transcript must be still while Herdr verifies it. ${action.title} is ${sourceStatus ?? "not idle"} right now.`));
@@ -552,12 +551,12 @@ async function switchHarness(action: AgentAction) {
     } else {
       // transferStatus (183-234).
       switch (transfer.phase) {
-        case "preparing": nodes.push(progressPanel(`Preparing ${t}`, `Reading and verifying both native transcripts. ${s} is still live.`)); break;
-        case "ready": nodes.push(readyReview(transfer, s)); break;
-        case "verifying_cutover": nodes.push(progressPanel("Rechecking both transcripts", `${s} is still live while Herdr verifies that the reviewed source and destination files are unchanged.`)); break;
+        case "preparing": nodes.push(progressPanel(`Preparing ${t}`, `${s} is still running.`)); break;
+        case "ready": nodes.push(readyReview(transfer, s, t)); break;
+        case "verifying_cutover": nodes.push(progressPanel("Rechecking both transcripts", "Checking transcripts before switching…")); break;
         case "launching_target": case "awaiting_target": nodes.push(progressPanel(`Switching to ${t}`, targetReadinessText())); break;
         case "rolling_back": nodes.push(progressPanel(`Restoring ${s}`, rollbackReadinessText())); break;
-        case "completed": nodes.push(outcomePanel("checkmark.circle.fill", "done", `Now running in ${t}`, "The verified target owns the same pane. You can continue the conversation there.")); break;
+        case "completed": nodes.push(outcomePanel("checkmark.circle.fill", "done", `Now running in ${t}`, "")); break;
         case "rolled_back": nodes.push(outcomePanel("arrow.uturn.backward.circle.fill", "waiting", `Restored ${s}`, transfer.error ?? "The target could not be verified, so Herdr restored the original session and account.")); break;
         case "failed": nodes.push(outcomePanel("exclamationmark.triangle.fill", "died", "Transfer failed", transfer.error ?? "Herdr refused the transfer. Check the agent before trying again.")); break;
         default: nodes.push(outcomePanel("questionmark.circle.fill", "waiting", "Unknown transfer state", `The daemon reported ${transfer.phase}. Update herdrup before deciding whether the harness changed.`));
@@ -570,7 +569,7 @@ async function switchHarness(action: AgentAction) {
   };
 
   // readyReview (236-276).
-  const readyReview = (info: TransferInfo, s: string) => {
+  const readyReview = (info: TransferInfo, s: string, t: string) => {
     const section = el("div", "agent-transfer-section");
     const review = el("div", "agent-review");
     review.append(reviewRow("Visible messages", String(info.message_count ?? 0), true), reviewRow("Target account", selectedAccountLabel(), true));
@@ -579,9 +578,9 @@ async function switchHarness(action: AgentAction) {
       ["Attachments", o.attachment_records], ["Metadata records", o.metadata_records], ["Unsupported blocks", o.unsupported_blocks],
       ["Sidechain records", o.sidechain_records]] as const) omissions.append(reviewRow(label, String(count ?? 0), (count ?? 0) > 0));
     section.append(outcomePanel("checkmark.shield.fill", "done", "Ready to switch",
-      `${s} is still live. Confirming interrupts it only after Herdr rechecks that both verified files are unchanged.`),
+      `Confirming stops ${s} and switches to ${t}.`),
     review, el("p", "agent-transfer-label", "NOT CARRIED INTO THE VISIBLE CHAT"), omissions,
-    el("p", "agent-transfer-foot", "Only visible user and assistant text is translated. The source transcript is never modified."));
+    el("p", "agent-transfer-foot", "Copies visible chat only; original stays intact."));
     return section;
   };
 

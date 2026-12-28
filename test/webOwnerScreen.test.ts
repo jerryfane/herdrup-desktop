@@ -38,13 +38,13 @@ test("which notice a browser gets: Safari on a Mac, iPhone, iPad (also Safari on
 test("the notice's words: Safari is sent to another browser with the app's QR code; iPhone and iPad to the app; others get the site-data reason", () => {
  const safari = unsupportedNotice("safari");
  expect(safari.title).toBe("Open this page in Chrome, Edge or Firefox.");
- expect(safari.text).toContain("Safari can’t keep this page’s secure key");
+ expect(safari.text).toBe("Use Chrome, Edge or Firefox on a computer.");
  expect(safari.computer).toBeDefined();
  expect(safari.app?.href).toBe(IOS_APP_URL);
  for (const kind of ["iphone", "ipad"] as const) {
   const n = unsupportedNotice(kind);
-  expect(n.title).toBe("HerdrUp on the web is for computers.");
-  expect(n.text).toContain("the HerdrUp app reaches your machines directly");
+  expect(n.title).toBe("Use the HerdrUp app on iPhone and iPad.");
+  expect(n.text).toBe("");
   expect(n.app?.href).toBe(IOS_APP_URL);
   expect(n.computer).toBeUndefined();
  }
@@ -97,7 +97,7 @@ test("another tab holding the request: the words promise no new code (that tab m
  const retry = l.view === "guide" ? l.retry : null;
  expect(retry?.action).toBe("Try again");
  expect(retry?.text).not.toContain("new code");
- expect(retry?.text).toContain("close that tab");
+ expect(retry?.text).toBe("Finish there, then click Try again.");
 });
 
 test("Copy falls back to its manual selection when the clipboard refuses and when there is none", async () => {
@@ -121,12 +121,12 @@ test("the expiry counts down in minutes and seconds, a started second counting, 
  expect(timeLeft(5_000, 9_000)).toBe("0:00");
 });
 
-test("the three steps name the browser, and the code once there is one", () => {
- const steps = guideSteps("Chrome on macOS", "4827");
+test("the three steps name the code once there is one", () => {
+ const steps = guideSteps("4827");
  expect(steps).toHaveLength(3);
- expect(steps[1].rest).toContain("Chrome on macOS");
+ expect(steps[1].rest).toBeNull();
  expect(steps[2].lead).toContain("4827");
- expect(guideSteps("Chrome on macOS", null)[2].lead).not.toMatch(/\d/);
+ expect(guideSteps(null)[2].lead).not.toMatch(/\d/);
 });
 
 const m = (label: string, hostID: string, scope: "chat" | "terminal", expiresUnix = 1_800_000_000): EnvelopeMachine => ({ hostItemID: "i-" + label, label, relay: "r", hostID, nodePub: "n", grantID: "g", scope, expiresUnix });
@@ -387,8 +387,8 @@ const drawUnsupported = (ua: string) => { fakePage(); return (noticeCard(thisBro
 
 test("noticeCard draws the notice: a WebKit browser gets its heading, words and the App Store link, opened safely in a new tab", () => {
  const ipad = drawUnsupported(UA.ipadChrome);
- expect(one(ipad, "h1").textContent).toBe("HerdrUp on the web is for computers.");
- expect(one(ipad, "p", "web-owner-lead").textContent).toBe(unsupportedNotice("ipad").text);
+ expect(one(ipad, "h1").textContent).toBe("Use the HerdrUp app on iPhone and iPad.");
+ expect(ipad.some(n => n.className === "web-owner-lead")).toBe(false);
  const link = one(ipad, "a");
  expect([link.href, link.target, link.rel]).toEqual([IOS_APP_URL, "_blank", "noopener"]);
  expect(ipad.some(n => n.className === "web-owner-qr")).toBe(false);

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1066,6 +1067,13 @@ func TestGramStagedImageIsTheAttachedPictureInFull(t *testing.T) {
 	if got, err := d.GramStagedImage(path); err != nil || got != want {
 		t.Fatalf("%d bytes, %v; want the picture's %d", len(got), err, len(want))
 	}
+	// #1424: the file as it is now counts, not its size when it was attached.
+	if err := os.Truncate(path, attachmentThumbMaxFileSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.GramStagedImage(path); err == nil || !strings.Contains(err.Error(), "too large to show") {
+		t.Fatalf("a picture that grew past the limit: %d bytes, %v", len(got), err)
+	}
 	if err := d.GramCancelAttachment(path); err != nil {
 		t.Fatal(err)
 	}
@@ -1348,6 +1356,24 @@ func TestGramReplyCapabilityGatingAndWireFields(t *testing.T) {
 	}
 	if _, hasReply := oldPost["reply_to"]; hasReply {
 		t.Fatalf("legacy daemon must not receive reply_to, got %+v", oldPost)
+	}
+}
+
+// A message whose replies herdr refuses says so to the page; one without the
+// field (every message of an older herdr) stays replyable.
+func TestGramRefusedReplyReachesThePage(t *testing.T) {
+	g := fakeherdr.NewGram("store-refused")
+	g.Add(agentMsg("local", "from here", true), nil)
+	g.Add(agentMsg("relayed", "from another machine", true), nil)
+	allowed := false
+	g.SetExtras("relayed", herdrapi.GramMessageExtras{ReplyAllowed: &allowed})
+	d := gramReplyDesk(t, g, true)
+	refused := map[string]bool{}
+	for _, m := range d.GramState().Messages {
+		refused[m.ID] = m.ReplyRefused
+	}
+	if want := map[string]bool{"local": false, "relayed": true}; !maps.Equal(refused, want) {
+		t.Fatalf("replyRefused by message = %v, want %v", refused, want)
 	}
 }
 

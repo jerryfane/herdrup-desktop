@@ -14,6 +14,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <string>
@@ -187,7 +188,7 @@ static void transcribe(whisper_context * context, Capture & capture, const std::
 // Capture only (--capture [model locale]), for OpenRouter dictation: records 16 kHz mono PCM16,
 // at most 120 s (the rest is dropped), in memory only. When a local model and locale are given
 // and load cleanly, whisper runs in parallel for live partial text while recording; on finish
-// preview aborts at once and stdout carries the recording as one line:
+// stdout carries the recording as one line and the process ends, whatever the preview is doing:
 // {"state":"audio","samples":N,"data":"<base64 WAV>"}. Never a file.
 struct Recording {
     static constexpr size_t maxSamples = rate * 120;
@@ -318,19 +319,14 @@ static int captureOnly(const std::string & modelPath = {}, const std::string & r
     { std::lock_guard<std::mutex> lock(meterMutex); ended = true; }
     meterChanged.notify_one();
     meter.join();
-    if (previewContext) {
-        {
-            std::lock_guard<std::mutex> lock(previewCapture.mutex);
-            previewCapture.stopped = true;
-        }
-        previewCapture.changed.notify_one();
-        previewWorker.join();
-        whisper_free(previewContext);
-    }
-    if (command != "finish") { emit({{"state", "stopped"}}); return 0; }
-    std::lock_guard<std::mutex> lock(recording.mutex);
-    emit({{"state", "audio"}, {"samples", recording.pcm.size()}, {"data", base64(wav(recording.pcm))}});
-    return 0;
+    json last = {{"state", "stopped"}};
+    if (command == "finish") last = {{"state", "audio"}, {"samples", recording.pcm.size()}, {"data", base64(wav(recording.pcm))}};
+    // The preview isn't joined: whisper can't be aborted inside an encoder pass, which takes
+    // seconds on a slow CPU. emitMutex stays held to the end, so no partial of it is written,
+    // whole or cut off, after the last line.
+    std::lock_guard<std::mutex> lock(emitMutex);
+    std::cout << last.dump() << '\n' << std::flush;
+    std::_Exit(0);
 }
 
 int main(int argc, char ** argv) {

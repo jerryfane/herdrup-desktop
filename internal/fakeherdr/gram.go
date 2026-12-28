@@ -407,6 +407,9 @@ func gramMessageWithExtras(m herdrapi.GramMessageInfo, ex herdrapi.GramMessageEx
 	if ex.ReplyTarget != "" {
 		obj["reply_target"] = ex.ReplyTarget
 	}
+	if ex.ReplyAllowed != nil {
+		obj["reply_allowed"] = *ex.ReplyAllowed
+	}
 	return obj
 }
 

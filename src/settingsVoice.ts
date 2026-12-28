@@ -50,7 +50,7 @@ function keyStoreText(store: string): string {
 }
 function voiceEngines() {
   return [
-    { engine: "on_device", title: "On-device", subtitle: `Free and offline. Runs on ${thisDeviceNoun()}.` },
+    { engine: "on_device", title: "On-device", subtitle: "Free and offline." },
     { engine: "openrouter", title: "OpenRouter (BYOK)", subtitle: "Sends voice audio to OpenRouter with your API key and cleans up speech." },
   ] as const;
 }
@@ -84,6 +84,7 @@ export class VoiceSettingsPage {
   private error = el("p", "settings-inline-error");
   private engineRows = new Map<string, HTMLButtonElement>();
   private openRouter = el("section", "settings-section");
+  private openRouterFooter = el("p", "settings-voice-footer");
   private keyInput = el("input");
   private keyField: FormField;
   private reveal = el("button", "button-plain button-compact", "Show");
@@ -147,15 +148,13 @@ export class VoiceSettingsPage {
     this.customRow.append(formField("Custom model ID", this.customInput).root);
 
     const openRouterCard = el("div", "settings-group"); openRouterCard.append(keyRow, this.modelRow, this.customRow);
-    this.openRouter.append(el("h2", "settings-section-label", "OPENROUTER"), openRouterCard,
-      el("p", "settings-voice-footer", "Your key is never sent to HerdrUp servers. HerdrUp does not save your audio; OpenRouter and its model providers process the upload under their data policies."));
+    this.openRouter.append(el("h2", "settings-section-label", "OPENROUTER"), openRouterCard, this.openRouterFooter);
 
     // Listen to replies (off by default): toggle, Kokoro voice, playback speed.
     const listenToggleRow = el("label", "settings-row settings-voice-listen-toggle");
     const listenToggleLines = el("span", "settings-row-lines");
     listenToggleLines.append(
       el("span", "settings-row-label", "Listen to replies"),
-      el("span", "settings-row-subtitle", "Show a Listen button under agent replies in Chat."),
     );
     this.listenToggle.type = "checkbox";
     this.listenToggle.id = "voice-listen-enabled";
@@ -168,7 +167,7 @@ export class VoiceSettingsPage {
     const listenSection = section(
       "LISTEN TO REPLIES",
       listenCard,
-      "Uses your OpenRouter key: about $0.002 per reply with Kokoro. Without a key, you can choose the free device voice for a reply.",
+      "About $0.002 per reply via OpenRouter, or free device voice.",
     );
 
     this.dictionary.id = "voice-dictionary"; this.dictionary.rows = 4; this.dictionary.spellcheck = false;
@@ -184,7 +183,7 @@ export class VoiceSettingsPage {
     if (voiceKey) voiceKeyCard.append(voiceKey);
 
     this.root.append(this.error, section("ENGINE", engines), this.openRouter, listenSection,
-      section("VOCABULARY", dictionaryCard, "Comma or newline separated. Agent names and their aliases are added automatically."),
+      section("VOCABULARY", dictionaryCard, "Comma or newline separated. Agent names included."),
       ...(voiceKey ? [section("VOICE KEY", voiceKeyCard)] : []));
     events.voiceSettingsChanged.on(next => this.apply(next));
     this.render();
@@ -234,6 +233,9 @@ export class VoiceSettingsPage {
     }
     this.keyStatusLine.hidden = !status;
     this.keyStore.textContent = keyStoreText(settings?.keyStore ?? ""); this.keyStore.hidden = !this.keyStore.textContent;
+    this.openRouterFooter.textContent = settings?.keyStore === "icloud"
+      ? "Key syncs through iCloud Keychain, never to HerdrUp. OpenRouter processes the audio under its own rules. HerdrUp saves no audio."
+      : "Key stays on this device, never sent to HerdrUp. OpenRouter processes the audio under its own rules. HerdrUp saves no audio.";
 
     const model = settings?.model || DEFAULT_MODEL;
     const modelKey = `${model}\0${this.customMode}`;
@@ -406,7 +408,7 @@ export class VoiceSettingsPage {
         this.keyInput.value = "";
         this.keyStatus = { verified: true, text: `Key verified & saved${label}` };
       } else {
-        this.keyStatus = { verified: true, text: `Previous key saved${label}. Press Save & test to verify this edited key.` };
+        this.keyStatus = { verified: true, text: "Previous key saved. Save & test the new one." };
       }
       this.testing = false; this.apply(next);
     } catch (error) {

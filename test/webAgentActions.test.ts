@@ -1044,7 +1044,7 @@ test("#401: Codex's lookup held, then Claude Code chosen on the same agent: in t
   const codex = await held("Codex");
   await choose("Claude Code");
   await until(() => p.sheets().length > 0);
-  expect(p.sheets().map((d) => d.text().includes("visible conversation in Claude Code."))).toEqual([true]);
+  expect(p.sheets().map((d) => d.text().includes("Keep this agent and chat in Claude Code."))).toEqual([true]);
   // Codex's account reply comes in after Claude's dialog showed: once Codex's opening (the first)
   // has dealt with it (settled: released, nothing on its way), there is still only Claude's.
   codex.resolve();

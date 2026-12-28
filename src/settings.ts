@@ -4,7 +4,7 @@ import { changeTextSize, changeUIFontScale, onTextSizeChanged, textSize, uiFontS
 import { predictionMode, changePredictionMode } from "./typingPreference";
 import type { PredictionMode } from "./predictiveEcho";
 import { typingLatency, latencyLines } from "./typingLatency";
-import { chatModeOf, defaultChatMode, changeDefaultChatMode } from "./chatPreference";
+import { chatModeOf, defaultChatMode, changeDefaultChatMode, chatShowDetails, changeChatShowDetails, onChatShowDetailsChanged } from "./chatPreference";
 import { AccountSettings } from "./settingsAccounts";
 import { ACCOUNT_TITLE, HerdrUpAccountPanel } from "./herdrupAccount";
 import accountIcon from "../third_party/phosphor/web/key.svg?url";
@@ -201,7 +201,6 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   // Prompt history's guest toggle (herdrup's "Include guest prompts"): off by default, kept on this device.
   const guestPrompts = new SavedSwitch(glyph("person.2", 18), {
     title: "Include guest prompts", fallback: false,
-    subtitle: () => "Show prompts sent by guests in prompt history.",
     load: async () => includeGuestPrompts(), save: async on => changeIncludeGuestPrompts(on),
   });
   void guestPrompts.refresh();
@@ -402,7 +401,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     mcpRow.setAttribute("aria-current", selected === "mcp" ? "page" : "false");
     indexRows.mcp = mcpRow;
     const chatChoice = el("select", "settings-choice");
-    chatChoice.setAttribute("aria-label", "omp agents open in");
+    chatChoice.setAttribute("aria-label", "Agents open in");
     for (const [value, label] of [["topics", "Topics"], ["chat", "Chat"], ["terminal", "Terminal"]] as const) {
       const option = el("option", "", label); option.value = value; chatChoice.append(option);
     }
@@ -412,11 +411,22 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       catch (error) { chatChoice.value = defaultChatMode(); report(error); }
     };
     const chatPreferenceRow = el("label", "settings-row"), chatPreferenceLines = el("span", "settings-row-lines");
-    chatPreferenceLines.append(el("span", "settings-row-label", "omp agents open in"), el("span", "settings-row-subtitle", "Claude Code and Codex agents always open in the terminal."));
+    chatPreferenceLines.append(el("span", "settings-row-label", "Agents open in"), el("span", "settings-row-subtitle", "Agents without a chat open in the terminal. Topics is for omp."));
     // glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right") (HerdrApp.swift 8198): outlined.
     chatPreferenceRow.append(glyph("bubble.left.and.bubble.right", 18), chatPreferenceLines, menuPicker(chatChoice));
+    const showDetailsRow = el("label", "settings-row"), showDetailsLines = el("span", "settings-row-lines");
+    showDetailsLines.append(el("span", "settings-row-label", "Show details"), el("span", "settings-row-subtitle", "Show every step, command and path in chat."));
+    const showDetailsSwitch = el("input", "settings-switch");
+    showDetailsSwitch.type = "checkbox"; showDetailsSwitch.id = "settings-show-details";
+    showDetailsSwitch.setAttribute("role", "switch"); showDetailsSwitch.setAttribute("aria-label", "Show details");
+    showDetailsSwitch.checked = chatShowDetails();
+    showDetailsSwitch.onchange = () => {
+      try { changeChatShowDetails(showDetailsSwitch.checked); }
+      catch (error) { showDetailsSwitch.checked = chatShowDetails(); report(error); }
+    };
+    showDetailsRow.append(glyph("doc.text", 18), showDetailsLines, showDetailsSwitch);
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
-    typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows what you type at once and checks it against the server."));
+    typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows keystrokes before the server replies."));
     const typingChoice = el("select", "settings-choice"); typingChoice.setAttribute("aria-label", "Instant typing"); typingChoice.id = "settings-instant-typing";
     for (const [value, label] of [["auto", "Auto"], ["always", "Always"], ["off", "Off"]]) {
       const option = el("option", "", label); option.value = value!; typingChoice.append(option);
@@ -432,15 +442,15 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     appUpdatesRow.setAttribute("aria-current", selected === "appUpdates" ? "page" : "false");
     indexRows.appUpdates = appUpdatesRow;
     const footer = el("div", "settings-version");
-    footer.append(el("span", "", `herdrup ${version}`), el("span", "settings-version-stance", "dark only, on purpose"));
+    footer.append(el("span", "", `herdrup ${version}`));
     suggestionsKey = ""; renderSuggestions();
     // A share's Settings: the app's own settings; what needs a machine of your own (its
     // accounts, sharing, notifications and typing measurements) waits for one.
     const herd = share
-      ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.(), parts.federation ? "Pair your computer or add an SSH host" : "Open your approved machines")]) : null
+      ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.())]) : null
       : group("YOUR HERD", [...(served.accounts && administers() && !ordinary() ? [accountRow] : []), ...(served.sharedAccess && administers() && !ordinary() ? [sharedRow] : []), ...(served.notifications ? [notificationRow] : [])]);
     const herdShown = herd !== null && (share !== null || ((served.accounts || served.sharedAccess) && administers() && !ordinary()) || served.notifications);
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, ...(!ordinary() ? [chatPreferenceRow] : []), ...(!share && !ordinary() && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herdShown && herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, ...(!ordinary() ? [chatPreferenceRow, showDetailsRow] : []), ...(!share && !ordinary() && promptLogOffered() ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
@@ -517,7 +527,6 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (selected === "typingLatency") {
       const results = el("div");
       const instruction = el("p", "settings-latency-hint", "Type normally in a terminal, then come back here.");
-      const explanation = el("p", "settings-latency-hint", "Screen time ends when xterm renders; prediction time ends when the overlay draws. Output after a send is attributed as its echo.");
       const refreshLatency = () => {
         const reports = typingLatency.snapshot();
         results.replaceChildren(...reports.map(item => {
@@ -532,7 +541,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
         void Desk.gramCopyText(`herdrup typing latency — xterm render / overlay draw\n${reportText || "No typing measured yet."}`).then(() => { copy.textContent = "Copied"; }).catch(report);
       }); copy.className = "settings-plain-row action";
       const reset = button("Reset", () => { typingLatency.reset(); copy.textContent = "Copy report"; refreshLatency(); }); reset.className = "settings-plain-row action";
-      body.append(instruction, results, group("REPORT", [copy, reset]), explanation);
+      body.append(instruction, results, group("REPORT", [copy, reset]));
       refreshLatency(); if (visible) latencyTimer = window.setInterval(refreshLatency, 1000);
       return;
     }
@@ -643,7 +652,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       empty.append(el("p", "", "No saved machines yet."), el("p", "settings-row-subtitle", "Save an SSH machine on your home box, then opt it into federation here.")); rows.push(empty);
     }
     if (federationError) rows.push(el("p", "settings-inline-error", federationError));
-    rows.push(row("How to add a machine", "plus.circle", showFederationGuide, "Connect another computer to your home box"));
+    rows.push(row("How to add a machine", "plus.circle", showFederationGuide));
     return group("FEDERATION", rows);
   }
   function peerBadge(peer: PeerSummary) {
@@ -701,7 +710,11 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (machines.status === "rejected") federationError = String(machines.reason);
     if (saved.status === "rejected") report(saved.reason);
     guests.setMachines(name(), statuses, peers);
-    renderIndex(); renderPage();
+    onChatShowDetailsChanged(show => {
+    const toggle = index.querySelector<HTMLInputElement>("#settings-show-details");
+    if (toggle) toggle.checked = show;
+  });
+  renderIndex(); renderPage();
   }
   events.machineStatusChanged.on(next => {
     if (!visible || share) return;
@@ -730,6 +743,10 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const focused = (document.activeElement as HTMLElement | null)?.dataset.textControl;
     renderPage();
     if (focused) body.querySelector<HTMLButtonElement>(`[data-text-control="${focused}"]`)?.focus();
+  });
+  onChatShowDetailsChanged(show => {
+    const toggle = index.querySelector<HTMLInputElement>("#settings-show-details");
+    if (toggle) toggle.checked = show;
   });
   renderIndex(); renderPage();
   return {

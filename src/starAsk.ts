@@ -1,8 +1,8 @@
 // The GitHub star ask, design D (owner choice 2026-11-01, herdr-app 383403;
 // github-star-prompt-proposals.html section D): a capsule floating over the owner's
 // agents list just above the tab bar. Star opens the repository; Star and × both end it.
-import { Desk } from "./mygo";
 import { setPillVisible } from "./motion";
+import { openLink } from "./notices";
 import { dismissStarPrompt, onStarPromptChanged, showsStarPrompt, STAR_URL } from "./starPrompt";
 
 type SymbolFn = (name: string, size: number, weight: string) => Promise<HTMLElement>;
@@ -29,7 +29,7 @@ export function initStarAsk(sidebar: HTMLElement, symbol: SymbolFn, changed: () 
   const star = el("button", "star-ask-star", "Star");
   star.type = "button";
   star.onclick = () => {
-    void Desk.openExternalURL(STAR_URL).catch((error) => console.error("star ask: open GitHub", error));
+    openLink(STAR_URL);
     end();
   };
   const close = el("button", "star-ask-close");

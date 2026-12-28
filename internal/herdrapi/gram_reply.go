@@ -28,11 +28,14 @@ type GramMessageExtras struct {
 	ReplyPreview *GramReplyPreview `json:"reply_preview,omitempty"`
 	Notification *GramNotification `json:"notification,omitempty"`
 	ReplyTarget  string            `json:"reply_target,omitempty"`
+	// ReplyAllowed is false when herdr refuses every reply to the message from
+	// this session; nil otherwise and from an older herdr.
+	ReplyAllowed *bool `json:"reply_allowed,omitempty"`
 }
 
-// HasAny reports whether any herdr#808 field is populated.
+// HasAny reports whether any of these fields is populated.
 func (e GramMessageExtras) HasAny() bool {
-	return e.ReplyTo != "" || e.ReplyPreview != nil || e.Notification != nil || e.ReplyTarget != ""
+	return e.ReplyTo != "" || e.ReplyPreview != nil || e.Notification != nil || e.ReplyTarget != "" || e.ReplyAllowed != nil
 }
 
 // GramPostReplyParams extends GramPostParams on the wire with optional reply_to

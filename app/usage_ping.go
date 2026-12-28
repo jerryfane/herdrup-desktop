@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -31,11 +33,31 @@ const usagePingTimeout = 10 * time.Second
 // add one-day installs (jarvis 533595: 239 such desktop-linux installs).
 var release string
 
+// inTest is testing.Testing; tests replace it to exercise the non-test path.
+var inTest = testing.Testing
+
+// envDisabled reports whether an opt-out environment variable is set to a
+// truthy value (anything non-empty other than "0" or "false").
+func envDisabled(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "", "0", "false":
+		return false
+	default:
+		return true
+	}
+}
+
 // releaseTelemetry reports whether this run may send usage pings and crash
-// reports to the relay: a release build, not a smoke or reference run, and not
-// under CI.
+// reports to the relay: a release build, not a smoke or reference run, not a
+// Go test binary, not under CI, and not silenced by HERDRUP_NO_TELEMETRY.
 func releaseTelemetry() bool {
-	return release == "1" && !smokeEnabled() && os.Getenv("CI") == ""
+	if release != "1" || smokeEnabled() || inTest() {
+		return false
+	}
+	if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" {
+		return false
+	}
+	return !envDisabled("HERDRUP_NO_TELEMETRY")
 }
 
 // usagePingURL is where pings go. HERDRUP_USAGE_PING_URL (a full endpoint URL)
@@ -50,7 +72,7 @@ func usagePingURL() string {
 	return usagePingRelay
 }
 
-// usagePingApp is the relay's name for this desktop platform; "" sends nothing.
+// usagePingApp is the relay's name for this desktop or Android platform; "" sends nothing.
 func usagePingApp(goos string) string {
 	switch goos {
 	case "darwin":
@@ -59,6 +81,8 @@ func usagePingApp(goos string) string {
 		return "desktop-linux"
 	case "windows":
 		return "desktop-windows"
+	case "android":
+		return "android"
 	}
 	return ""
 }

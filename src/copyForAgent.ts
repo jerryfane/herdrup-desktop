@@ -41,6 +41,6 @@ function copyForAgentCard(prompt: string, glyph: Glyph, report: (error: unknown)
     revert = window.setTimeout(() => { copy.dataset.copied = "false"; paint(false); }, 1900);
   }).catch(report);
   // CopyForAgentButton.swift 30-34.
-  card.append(copy, el("p", "settings-agent-caption", "Paste into any agent — it'll do it for you and tell you each step."));
+  card.append(copy);
   return card;
 }

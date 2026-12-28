@@ -33,6 +33,91 @@ export function parseStepPrefix(raw: string): { status: StepStatus; rest: string
   return null;
 }
 
+/** Returns the inline container for a stat `<li>` (unwrapping a single `<p>` from loose lists). */
+function statItemSource(li: HTMLLIElement): Node {
+  const onlyChild = li.childNodes.length === 1 ? li.firstChild : null;
+  return onlyChild && onlyChild.nodeType === Node.ELEMENT_NODE && (onlyChild as Element).tagName === "P"
+    ? onlyChild
+    : li;
+}
+
+/** Read-only check: whether `li` has a `·` separator with no `<a>` link before or containing it.
+ *  Called for the entire list before moving any DOM node so a later fallback never drops earlier labels. */
+function canExtractStatLabel(li: HTMLLIElement): boolean {
+  let foundSep = false;
+  let linkBeforeSep = false;
+
+  const inspect = (parent: Node): void => {
+    for (const child of parent.childNodes) {
+      if (foundSep || linkBeforeSep) return;
+      if (child.nodeType === Node.TEXT_NODE) {
+        if ((child.nodeValue ?? "").includes("·")) foundSep = true;
+        continue;
+      }
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as HTMLElement;
+        const text = el.textContent ?? "";
+        if (!text.includes("·")) {
+          if (el.tagName === "A" || el.querySelector("a")) linkBeforeSep = true;
+          continue;
+        }
+        if (el.tagName === "A") {
+          linkBeforeSep = true;
+          foundSep = true;
+          return;
+        }
+        inspect(el);
+      }
+    }
+  };
+
+  inspect(statItemSource(li));
+  return foundSep && !linkBeforeSep;
+}
+
+/** Moves the DOM nodes after the first `·` separator into `target`, preserving links and inline
+ *  Markdown nodes. Caller must validate all items with `canExtractStatLabel` first. */
+function moveStatLabelNodes(li: HTMLLIElement, target: HTMLElement): void {
+  let foundSep = false;
+
+  const walk = (parent: Node, dest: HTMLElement): void => {
+    for (const child of [...parent.childNodes]) {
+      if (foundSep) {
+        dest.append(child);
+        continue;
+      }
+      if (child.nodeType === Node.TEXT_NODE) {
+        const text = child.nodeValue ?? "";
+        const idx = text.indexOf("·");
+        if (idx >= 0) {
+          foundSep = true;
+          const after = text.slice(idx + 1).replace(/^[ \t]+/, "");
+          if (after) dest.append(document.createTextNode(after));
+        }
+        continue;
+      }
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as HTMLElement;
+        const text = el.textContent ?? "";
+        if (!text.includes("·")) continue;
+        const clone = el.cloneNode(false) as HTMLElement;
+        walk(el, clone);
+        if (clone.childNodes.length > 0) dest.append(clone);
+      }
+    }
+  };
+
+  walk(statItemSource(li), target);
+  // Trim any leading whitespace from the first text node in target.
+  let first: Node | null = target.firstChild;
+  while (first && first.nodeType === Node.ELEMENT_NODE && first.firstChild) {
+    first = first.firstChild;
+  }
+  if (first && first.nodeType === Node.TEXT_NODE && first.nodeValue) {
+    first.nodeValue = first.nodeValue.replace(/^[ \t]+/, "");
+  }
+}
+
 function hydrateStats(section: HTMLElement): void {
   const list = section.querySelector<HTMLUListElement>(":scope > ul");
   if (!list) return;
@@ -41,7 +126,7 @@ function hydrateStats(section: HTMLElement): void {
   const items: StatItem[] = [];
   for (const li of lis) {
     const parsed = parseStatItem(li.textContent ?? "");
-    if (!parsed) return; // Keep plain list if not valid stats syntax.
+    if (!parsed || !canExtractStatLabel(li)) return; // Decide for the whole list before moving any node.
     items.push(parsed);
   }
   const grid = document.createElement("div");
@@ -49,7 +134,9 @@ function hydrateStats(section: HTMLElement): void {
   const cols = Math.min(items.length, 4);
   grid.style.setProperty("--stats-cols", String(cols));
 
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    const li = lis[i]!;
     const cell = document.createElement("div");
     cell.className = "chat-stat";
     const valueEl = document.createElement("div");
@@ -71,7 +158,7 @@ function hydrateStats(section: HTMLElement): void {
     }
     const labelEl = document.createElement("div");
     labelEl.className = "chat-stat-label";
-    labelEl.textContent = item.label;
+    moveStatLabelNodes(li, labelEl);
     cell.append(valueEl, labelEl);
     grid.append(cell);
   }
@@ -87,11 +174,14 @@ const STEP_GLYPHS: Record<StepStatus, { glyph: string; label: string }> = {
 function stripLeadingMarkerFromNode(li: HTMLLIElement, status: StepStatus): void {
   const marker = STEP_GLYPHS[status].glyph;
   const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
-  const firstText = walker.nextNode() as Text | null;
-  if (!firstText || !firstText.nodeValue) return;
-  const idx = firstText.nodeValue.indexOf(marker);
+  let textNode = walker.nextNode() as Text | null;
+  while (textNode && !(textNode.nodeValue ?? "").trim()) {
+    textNode = walker.nextNode() as Text | null;
+  }
+  if (!textNode || !textNode.nodeValue) return;
+  const idx = textNode.nodeValue.indexOf(marker);
   if (idx >= 0) {
-    firstText.nodeValue = firstText.nodeValue.slice(0, idx) + firstText.nodeValue.slice(idx + marker.length).replace(/^[ \t]+/, "");
+    textNode.nodeValue = textNode.nodeValue.slice(0, idx) + textNode.nodeValue.slice(idx + marker.length).replace(/^[ \t]+/, "");
   }
 }
 

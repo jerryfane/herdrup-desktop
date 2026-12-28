@@ -61,7 +61,7 @@ test("an account labelled Default isn't named as the harness's default, and acco
 test("the folder takes an absolute path or nothing, and walks up and down by name", () => {
   expect(folderProblem("")).toBe("");
   expect(folderProblem("  /home/dev/web ")).toBe("");
-  expect(folderProblem("home/dev")).toBe("Use an absolute path on the remote machine, or leave this empty.");
+  expect(folderProblem("home/dev")).toBe("Absolute path, or leave blank for current folder.");
   expect(parentFolder("/home/dev/web")).toBe("/home/dev");
   expect(parentFolder("/home/dev/")).toBe("/home");
   expect(parentFolder("/home")).toBe("/");

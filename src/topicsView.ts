@@ -9,7 +9,7 @@ import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
-import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
+import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
@@ -23,6 +23,8 @@ import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import { tooltip } from "./tooltip";
 import { setPillVisible } from "./motion";
+import { chatShowDetails } from "./chatPreference";
+import { liveStepLabel, shouldHideWorkingFooter, unshownWorking } from "./activityWords";
 import { barButton, barCapsule } from "./bars";
 
 const TOO_LONG = "Messages are limited to 32 KB. Send it in parts.";
@@ -34,7 +36,6 @@ const MAX_RETAINED_TOPIC_CHATS = 16;
 const ABOUT_TOPICS: readonly [string, string][] = [
  ["One subject each", "Topics are separate conversations with the same agent, one per subject (for example “Q4 board pack”). Each keeps its own history, so subjects don’t mix."],
  ["The Inbox", "The Inbox is the agent’s main conversation. Messages from outside (other agents, Gram, reviews) arrive there. Replies to something a topic started go back to that topic."],
- ["Starting a topic", "Tap New topic and give it a title and a first message. Topics are not created automatically. The short summary under each topic is written automatically after each reply."],
  ["Working in parallel", "Several topics can work at the same time. A topic can look at another topic’s conversation, and the Inbox knows what every topic is doing."],
  ["Closing", "Closing a topic keeps everything: it writes a closing note, and you can reopen it later. Nothing is deleted."],
 ];
@@ -73,7 +74,7 @@ export interface TopicsHost {
  topicSessions: readonly TopicSession[];
  /** The chat's renderer for one transcript row; a question in it is not answered here (#745
   *  ChatModel.answersQuestions: a topic's question is the Inbox's, in the terminal). */
- renderRow(row: ChatRow, unfolded: Set<string>, live: boolean, topicID?: string): HTMLElement;
+ renderRow(row: ChatRow, unfolded: Set<string>, live: boolean, topicID?: string, working?: TranscriptWorking | null): HTMLElement;
  /** The chat's to-do card, subagents card and Gitmoot review card (interaction.ts), drawn into a
   *  topic's transcript as into the Inbox's; a topic's subagents don't open, its reviews do (herdr
   *  pages a review within the topic it was requested from). */
@@ -566,7 +567,8 @@ export class TopicsPane {
   const query = this.searchInput.value;
   this.drawNotice();
   this.drawOrganise();
-  this.inboxActivity.textContent = this.inbox || "The agent's own conversation";
+  this.inboxActivity.textContent = this.inbox;
+  if (this.inboxActivity.parentElement) this.inboxActivity.parentElement.hidden = !this.inbox;
   if (inboxSelected(this.selected, this.drafting)) this.inboxRow.setAttribute("aria-current", "true"); else this.inboxRow.removeAttribute("aria-current");
   const nodes: HTMLElement[] = [this.inboxRow];
   const suggestions = this.suggestions();
@@ -596,7 +598,7 @@ export class TopicsPane {
   }
   for (const [id, kept] of this.rowNodes) if (kept.seq !== seq) this.rowNodes.delete(id);
   // The draft is a row: neither empty line applies beside it.
-  if (!draft && this.update?.loaded && !topics.length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet. A topic is a lasting line of work with its own conversation."));
+  if (!draft && this.update?.loaded && !topics.length && !this.update.problem && !this.update.stale) nodes.push(el("p", "topics-empty", "No topics yet."));
   else if (!draft && query.trim() !== "" && !shown.length) nodes.push(el("p", "topics-empty", "No topic matches."));
   const active = document.activeElement as HTMLElement | null;
   const held = active && this.rows.contains(active) ? active : null;
@@ -874,7 +876,7 @@ export class TopicsPane {
   *  back to New topic when the list shows, else to the toolbar's Topics button (a narrow page has
   *  put the list away, and what had the focus went with the draft). */
  private async discardDraft(draft: TopicDraft) {
-  if (draft.hasContent() && !await confirmAlert("Discard this draft?", "The title and first message you wrote are not kept.", "Discard")) return;
+  if (draft.hasContent() && !await confirmAlert("Discard this draft?", "Your draft will be deleted.", "Discard")) return;
   if (this.disposed || this.draft !== draft) return;
   this.draft = null;
   if (!this.drafting) { this.drawList(); return; }
@@ -991,7 +993,7 @@ class TopicDraft {
   const head = el("div", "topic-draft-head");
   head.append(this.list, this.title, discard);
   const empty = el("div", "topic-draft-empty");
-  empty.append(el("strong", "", agentName ? `New topic in ${agentName}` : "New topic"), el("p", "", "Its own conversation beside the Inbox. The first message starts its first turn."));
+  empty.append(el("strong", "", agentName ? `New topic in ${agentName}` : "New topic"));
   const body = el("div", "topic-draft-body");
   body.append(empty);
   this.problem.setAttribute("role", "alert"); this.problem.hidden = true;
@@ -1466,12 +1468,16 @@ class TopicChat {
   for (const node of this.messages.children) if (node instanceof HTMLElement && node.dataset.id) kept.set(node.dataset.id, node);
   const now = new Date();
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
-  const nodes = groupTranscript(this.entries, page?.working).map(row => {
-   const rowLive = row.kind === "work" && row.steps.length > 0 && row.live && working;
-   const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive] : rowShown(row, now));
+  const showDetails = chatShowDetails();
+  const rows = groupTranscript(this.entries, page?.working);
+  const freeWorking = unshownWorking(rows, working, page?.working);
+  const nodes = rows.map(row => {
+   const rowLive = row.kind === "work" && row.live && working;
+   const rowWorking = rowLive && !showDetails ? freeWorking : null;
+   const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null] : rowShown(row, now));
    const old = kept.get(row.id);
    if (old?.dataset.signature === signature) return old;
-   const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id);
+   const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id, rowWorking);
    node.dataset.id = row.id; node.dataset.signature = signature;
    if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
    node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
@@ -1490,7 +1496,17 @@ class TopicChat {
   const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id, ciSnap.checkingIds) ?? null;
   if (ciCard) nodes.push(ciCard);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
-  const tail = [this.tail.working(working, page?.working?.intent || ""), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
+  const hideWorking = shouldHideWorkingFooter({
+   lastRow: rows.at(-1),
+   live: working,
+   showDetails,
+   workingIntent: page?.working?.intent || "",
+   hasTrailingRows: this.outgoing.length > 0,
+  });
+  const workingLabel = showDetails
+   ? (page?.working?.intent || "")
+   : (freeWorking ? liveStepLabel(freeWorking.tool, false, freeWorking.intent) : "");
+  const tail = [this.tail.working(working && !hideWorking, workingLabel), this.tail.recap(page?.recap, !working && !this.outgoing.length), this.tail.model(page?.model, this.host.harness)];
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.
   placeRows(this.messages, [this.earlier, ...nodes]);

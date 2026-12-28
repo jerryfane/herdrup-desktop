@@ -519,6 +519,10 @@ type link struct {
 	// transcriptAgy is capabilities.transcript_agy from the same ping
 	// (read outside the pinned herdr schema until the pin carries it).
 	transcriptAgy bool
+	// transcriptClaude is capabilities.transcript_claude from the same ping.
+	transcriptClaude bool
+	// transcriptCodex is capabilities.transcript_codex from the same ping.
+	transcriptCodex bool
 	// transcriptImages is capabilities.transcript_images from the same ping (herdr#896).
 	transcriptImages bool
 	// gitmootMessageShow is capabilities.gitmoot_message_show from the same ping (herdr#943).
@@ -1678,9 +1682,7 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 		if listed {
 			backoff = 2 * time.Second
 		}
-		var changed *bridge.HostKeyChangedError
-		permanent := errors.As(err, &changed) || errors.Is(err, bridge.ErrHerdrNotInstalled) ||
-			errors.Is(err, bridge.ErrHerdrIncompatible) || isAuthError(err)
+		permanent := bridge.Permanent(err)
 		msg := err.Error()
 		if !permanent {
 			msg += fmt.Sprintf(" — retrying in %s", backoff)
@@ -1758,7 +1760,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		l.agentActionID = agentLinkIDs.Add(1)
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false, false, nil
+		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.transcriptClaude, l.transcriptCodex, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false, false, false, false, nil
 		d.mu.Unlock()
 		d.syncMobilePushAsync()
 		d.resolvePendingPushTap()
@@ -1829,7 +1831,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				d.mu.Unlock()
 				return
 			}
-			l.agents, l.caps, l.transcriptAgy, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork, l.hibernation, l.wakeFailed, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptImages, u.GitmootMessageShow, u.BackgroundWork, u.Hibernation, u.WakeFailed, peers
+			l.agents, l.caps, l.transcriptAgy, l.transcriptClaude, l.transcriptCodex, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork, l.hibernation, l.wakeFailed, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptClaude, u.TranscriptCodex, u.TranscriptImages, u.GitmootMessageShow, u.BackgroundWork, u.Hibernation, u.WakeFailed, peers
 			l.relabelVia = relabelRoute{view: view, caps: u.Pong.Capabilities, ctx: sctx}
 			var started []herdrapi.AgentInfo
 			l.needing, started = startedNeedingYou(l.needing, u.Agents)
@@ -1909,11 +1911,6 @@ func (d *Desk) setState(ctx context.Context, s ConnState) {
 	}
 	d.state = s
 	StateChanged.Broadcast(s)
-}
-
-func isAuthError(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "unable to authenticate") ||
-		strings.Contains(err.Error(), "read private key"))
 }
 
 // entriesNamed lists the entries of dir whose names start with prefix and

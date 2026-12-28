@@ -1,6 +1,7 @@
-import type { Access } from "./mygo";
+import { Desk, type Access } from "./mygo";
 import { motionMode, motionSeconds } from "./motion";
 import { CLOSE_GLYPH } from "./overlay";
+import { errorText } from "./errors";
 
 /** The window's notices, the Topics switch's (agentActions.ts) and a browser asking to be approved
  *  (webAccess.ts), as a stack of toasts (showToast; components/overlays.css .toast): one region
@@ -171,6 +172,12 @@ export function showToast(o: ToastOptions): Toast {
   return handle;
 }
 
+/** Opens url in the browser; a toast says why when it did not open. For links with no error line
+ *  of their own. */
+export function openLink(url: string): void {
+  void Desk.openExternalURL(url).catch(error => { showToast({ title: errorText(error), tone: "died", urgent: true }); });
+}
+
 /** What a bound grant's account write says (Access.accountShare, #596). Only "confirmed" says the
  *  share is in the account; "queued" says it goes with the next sync; "refused", the problem as
  *  the desk words it. A plain share, or one bound with no write known (accountBound alone says only
@@ -185,20 +192,27 @@ export function accountShareWords(access: Pick<Access, "accountShare" | "account
 }
 
 /** The words after a share went into the HerdrUp account (frame com-g3). */
-export const accountShareNotice = (agentName: string) => `${agentName} is in your HerdrUp account. Sign in on your other devices to open it there.`;
+export const accountShareNotice = (agentName: string) => `${agentName} is in your HerdrUp account.`;
+/** What to do next, for someone who has HerdrUp only here. */
+export const ACCOUNT_SHARE_NEXT = "Also on your phone or another computer: download HerdrUp and sign in with the same account.";
+/** The site's first page: the App Store and the Mac, Windows and Linux downloads. */
+export const DOWNLOAD_URL = "https://herdrup.app/";
 
 let accountNotice: Toast | null = null;
 /** After an accept its account took (Access.accountShare "confirmed"; accountBound alone isn't
  *  that): a toast among the window's notices, until dismissed. A second accept replaces the
  *  first's. */
 export function showAccountShareNotice(agentName: string): HTMLElement {
-  return showAccountNotice(accountShareNotice(agentName));
+  return showAccountNotice(accountShareNotice(agentName), "done", {
+    detail: ACCOUNT_SHARE_NEXT,
+    action: { label: "Download HerdrUp", run: () => openLink(DOWNLOAD_URL) },
+  });
 }
 
 /** The account notice with words of its own: browser accepts can still be
  * pending or refused, so only a confirmed account write gets a success tone. */
-export function showAccountNotice(words: string, tone: "done" | null = "done"): HTMLElement {
+export function showAccountNotice(words: string, tone: "done" | null = "done", more: Pick<ToastOptions, "detail" | "action"> = {}): HTMLElement {
   accountNotice?.dismiss();
-  accountNotice = showToast({ title: words, tone, duration: null, className: "account-share-notice" });
+  accountNotice = showToast({ title: words, tone, duration: null, className: "account-share-notice", ...more });
   return accountNotice.element;
 }

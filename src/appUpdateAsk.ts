@@ -6,6 +6,7 @@ import { Desk } from "./mygo";
 import type { AppUpdateState } from "./mygo";
 import { appReleaseURL, appUpdateNewer, appUpdatePercent, watchAppUpdate } from "./appUpdates";
 import { setPillVisible } from "./motion";
+import { openLink } from "./notices";
 import { setBusy } from "./spinner";
 
 type SymbolFn = (name: string, size: number, weight: string) => Promise<HTMLElement>;
@@ -90,7 +91,7 @@ export function initAppUpdateAsk(sidebar: HTMLElement, symbol: SymbolFn, changed
     const now = appUpdateAsk(state, dismissed());
     if (!now || now.busy || !state) return;
     if (now.action === "download") {
-      void Desk.openExternalURL(appReleaseURL(state.version)).catch((error) => console.error("update ask: open release", error));
+      openLink(appReleaseURL(state.version));
       dismiss();
     } else {
       void Desk.installAppUpdate().catch((error) => console.error("update ask: install", error));

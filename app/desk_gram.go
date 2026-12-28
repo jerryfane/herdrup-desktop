@@ -11,6 +11,7 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
+	"github.com/jerryfane/herdrup-desktop/internal/guest"
 	"github.com/jerryfane/herdrup-desktop/internal/herdr"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -138,6 +140,9 @@ type GramMessage struct {
 	// ReplyTarget is the server-computed live agent target hint for replying
 	// to this message; empty when the sender has no live agent target.
 	ReplyTarget string `json:"replyTarget,omitempty"`
+	// ReplyRefused is a message herdr refuses every reply to from this
+	// session, so the page offers no Reply on it.
+	ReplyRefused bool `json:"replyRefused,omitempty"`
 }
 
 // GramAgent is an agent that has written in Gram, for the @ list and the
@@ -494,6 +499,10 @@ func (d *Desk) gramEngine(l *link) (*engine.Client, error) {
 			d.mu.Unlock()
 			return nil, errors.New("Gram is not enabled for this shared agent")
 		}
+		if l.gram != nil && l.gramRevoked() {
+			d.mu.Unlock()
+			return nil, guest.ErrRevoked
+		}
 		client, err := l.engineLocked()
 		d.mu.Unlock()
 		return client, err
@@ -603,6 +612,7 @@ func gramRow(m herdrapi.GramMessageInfo, local string, saved, pending bool, extr
 		CreatedUnixMs: m.CreatedUnixMs, Unread: gramstore.IsUnread(m), File: gramFile(m.File),
 		AttachmentPreview: gramstore.AttachmentPreview(m), Saved: saved, Pending: pending,
 		ReplyTo: extra.ReplyTo, ReplyTarget: extra.ReplyTarget,
+		ReplyRefused: extra.ReplyAllowed != nil && !*extra.ReplyAllowed,
 	}
 	if extra.ReplyPreview != nil {
 		r.ReplyPreview = &GramReplyPreview{
@@ -710,6 +720,21 @@ const (
 	attachmentThumbRawFallback = 512 << 10
 )
 
+// readFileUpTo reads the file at path, or returns nil when it holds more than
+// limit bytes now: it can have grown since its size was taken.
+func readFileUpTo(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, err
+	}
+	return data, nil
+}
+
 func attachmentThumbnailDataURL(path, mime string, isImage bool, size int64) string {
 	if !isImage || path == "" || size <= 0 || size > attachmentThumbMaxFileSize {
 		return ""
@@ -726,8 +751,8 @@ func attachmentThumbnailDataURL(path, mime string, isImage bool, size int64) str
 	}
 	attachmentThumbMu.Unlock()
 
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) == 0 || len(raw) > attachmentThumbMaxFileSize {
+	raw, err := readFileUpTo(path, attachmentThumbMaxFileSize)
+	if err != nil || len(raw) == 0 {
 		return ""
 	}
 
@@ -841,10 +866,14 @@ func (d *Desk) gramSetVisibleOn(g *gramDesk, visible bool) {
 
 // sharesGram reports whether hub link l's owner still shares its Gram.
 func (l *link) sharesGram() bool {
+	return !l.gramRevoked() && l.guest.Features().Gram
+}
+
+// gramRevoked reports whether hub link l's host said the share is gone.
+func (l *link) gramRevoked() bool {
 	l.gram.mu.Lock()
-	revoked := l.gram.revoked
-	l.gram.mu.Unlock()
-	return !revoked && l.guest.Features().Gram
+	defer l.gram.mu.Unlock()
+	return l.gram.revoked
 }
 
 // watchGram polls Gram for connection ctx of l until it ends, or, for a

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { FakeDocument, type FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import type * as ChatToolTerminalsMod from "../src/chatToolTerminals";
@@ -474,6 +475,36 @@ describe("ChatToolTerminals", () => {
   expect(mountedTerms.map(t => t.focused)).toEqual([2, 0]);
 
   ctrl.dispose();
+ });
+
+ test("a link in a shell that cannot be opened says why in the panel", async () => {
+  handlers = {
+   "Desk.Terminals": () => ({ panes: [{ paneID: "pane-s1", label: "Shell 1" }], supported: true }),
+   "Desk.OpenTerminalView": (target: unknown, token: unknown) => ({ token, paneID: (target as { paneID: string }).paneID, plainTerminal: true }),
+   "Desk.OpenExternalURL": () => { throw new Error("no browser found"); },
+  };
+  // xterm finds links only in a drawn terminal: take the click handler the panel gives the addon.
+  let clickLink: (event: MouseEvent, uri: string) => void = () => {};
+  const realActivate = WebLinksAddon.prototype.activate;
+  WebLinksAddon.prototype.activate = function () { clickLink = (this as unknown as { _handler: typeof clickLink })._handler; };
+  try {
+   const ctrl = new mod.ChatToolTerminals({
+    target: { machineID: "m1", session: "", paneID: "pane-agent" },
+    agentPaneID: "pane-agent", agentTitle: "Agent",
+    canType: true, canList: true, canCreate: true,
+    reconnectAgent: () => {}, expandAgent: () => {}, onActiveChange: () => {},
+   });
+   doc.body.append(ctrl.element as unknown as FakeElement);
+   ctrl.setVisible(true);
+   await settle();
+   await ctrl.selectTerminal("pane-s1");
+   await settle();
+   clickLink({} as MouseEvent, "https://example.com/");
+   await settle();
+   const alerts = doc.body.all().filter(n => n.getAttribute("role") === "alert" && n.shown());
+   expect(alerts.some(n => n.text().includes("no browser found"))).toBe(true);
+   ctrl.dispose();
+  } finally { WebLinksAddon.prototype.activate = realActivate; }
  });
 
  test("scopes toolbar terminals to agent dirs with Show all / Show fewer, keeps selected outsider and newly created terminal visible, and handles none-belong", async () => {

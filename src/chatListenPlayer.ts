@@ -89,7 +89,6 @@ export function createListenButton(onClick: () => void): HTMLButtonElement {
 
 export class ChatListenPlayer {
   readonly root = el("div", "chat-listen-player");
-  private readonly draftNotice = el("div", "chat-listen-draft-kept", "Draft kept \u00b7 click \u00d7 to keep typing");
   private readonly body = el("div", "chat-listen-body");
 
   // Preparing row
@@ -118,15 +117,11 @@ export class ChatListenPlayer {
   constructor(
     private readonly composerCard: HTMLElement,
     private readonly listener: ReplyListener,
-    private readonly hasDraft: () => boolean,
     private readonly onLayoutChange: () => void,
     private readonly onOpenVoiceSettings?: () => void,
   ) {
     this.root.dataset.testid = "listen-player";
     this.root.hidden = true;
-
-    this.draftNotice.dataset.testid = "listen-draft-kept";
-    this.draftNotice.hidden = true;
 
     // Preparing UI
     const spinner = el("span", "chat-listen-spinner");
@@ -172,7 +167,7 @@ export class ChatListenPlayer {
     this.failedWrap.append(failedTop, failedActions);
 
     this.body.append(this.preparingRow, this.playbackRow, this.failedWrap);
-    this.root.append(this.draftNotice, this.body);
+    this.root.append(this.body);
     this.composerCard.append(this.root);
 
     this.unsubscribe = this.listener.subscribe(snap => this.render(snap));
@@ -208,8 +203,6 @@ export class ChatListenPlayer {
     const layoutChanged = !this.lastActive || this.lastPhase !== phaseKey;
     this.lastActive = true;
     this.lastPhase = phaseKey;
-
-    this.draftNotice.hidden = !this.hasDraft();
 
     this.preparingRow.hidden = snap.phase !== "preparing";
     this.playbackRow.hidden = snap.phase !== "playing" && snap.phase !== "paused";

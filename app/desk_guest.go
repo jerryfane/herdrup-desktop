@@ -834,6 +834,8 @@ type GuestChat struct {
 	Available                  bool `json:"available"`
 	OwnerOrigin                bool `json:"ownerOrigin"`
 	TranscriptAgy              bool `json:"transcriptAgy,omitempty"`
+	TranscriptClaude           bool `json:"transcriptClaude,omitempty"`
+	TranscriptCodex            bool `json:"transcriptCodex,omitempty"`
 	TopicTranscriptUnsupported bool `json:"topicTranscriptUnsupported,omitempty"`
 	// TranscriptOwnerOrigin: an owner link's pong advertises
 	// transcript_owner_origin (herdr #630, told to owner browsers, never to
@@ -861,6 +863,8 @@ func (d *Desk) GuestChatAvailable(ctx context.Context, token string) (GuestChat,
 	return GuestChat{
 		Available:                  err == nil && caps != nil && caps.AgentTranscript,
 		TranscriptAgy:              err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptAgy(),
+		TranscriptClaude:           err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptClaude(),
+		TranscriptCodex:            err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptCodex(),
 		TopicTranscriptUnsupported: err == nil && caps != nil && caps.AgentTopics && !caps.AgentTranscriptTopic,
 		TranscriptImages:           err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptImages(),
 		PaneShowTool:               err == nil && v.client.CachedPaneShowTool(),

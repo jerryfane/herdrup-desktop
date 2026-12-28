@@ -319,13 +319,41 @@ describe("hydrateReplyImages", () => {
   expect(fulls).toEqual([]);
   expect(thumbs).toEqual(["/tmp/anim.webp", "/tmp/shot.png"]);
   const shown = lightbox()!.querySelector("img.chat-reply-image-lightbox-img")!;
-  expect(shown.src).toBe(webp!.querySelector("img")!.src);
+  expect(shown.src).not.toBe("");
   expect(lightbox()!.querySelector("p.chat-reply-image-lightbox-status")!.hidden).toBe(true);
   (lightbox() as unknown as HTMLDialogElement).close();
 
   png!.click();
   await flush();
   expect(fulls).toEqual(["/tmp/shot.png"]);
+  (lightbox() as unknown as HTMLDialogElement).close();
+ });
+
+ // #1423: the filmstrip asks for every other picture's preview again, which can evict the opened one's.
+ test("an opened WebP keeps its URL when the filmstrip's previews fill the cache", async () => {
+  const { l } = loader();
+  const others = Promise.withResolvers<void>();
+  let opened = false;
+  l.loadThumbnail = async path => {
+   if (path.endsWith(".webp")) return { ...image(path), mime: "image/webp", full: true };
+   if (opened) await others.promise;
+   return image(path);
+  };
+  const log = doc.createElement("div");
+  log.className = "chat-log";
+  doc.body.append(log);
+  const body = reply(["/tmp/anim.webp", ...Array.from({ length: 130 }, (_, i) => `/tmp/shot-${i}.png`)], log);
+  hydrateReplyImages(body as unknown as HTMLElement, l);
+  await flush();
+  opened = true;
+  body.querySelector("button.chat-reply-image-btn")!.click();
+  await flush();
+  const shown = lightbox()!.querySelector("img.chat-reply-image-lightbox-img")!.src;
+  others.resolve();
+  await flush();
+  expect(shown).not.toBe("");
+  expect(revoked.has(shown)).toBe(false);
+  expect(lightbox()!.querySelector("a.chat-reply-image-lightbox-action")!.href).toBe(shown);
   (lightbox() as unknown as HTMLDialogElement).close();
  });
 

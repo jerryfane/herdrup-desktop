@@ -1002,6 +1002,93 @@ func TestIdentityChangingRenamesFollowTheItem(t *testing.T) {
 	}
 }
 
+// A machine's push that lands but whose answer never arrives, or that lands
+// after a later sync, is still this device's own write: a change made here
+// since then is an edit over it, kept here and sent, even back to what was
+// agreed before the push.
+func TestAMachineChangeAfterAnUnansweredPushIsKept(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		first           string // the name agreed before the push ("": a new machine)
+		pushed, changed string
+		late            bool
+	}{
+		{name: "new machine renamed", pushed: "pi", changed: "Attic"},
+		{name: "name switched back", first: "pi", pushed: "Attic", changed: "pi"},
+		{name: "name switched back, push lands late", first: "pi", pushed: "Attic", changed: "pi", late: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quietSync(t)
+			w, srv := newWorker(t, "")
+			mac := device(t, srv)
+			replacing := ""
+			save := func(nickname string) {
+				t.Helper()
+				if err := mac.SaveMachine(Machine{Nickname: nickname, Host: "pi", User: "root", KeyPath: "/k"}, replacing); err != nil {
+					t.Fatal(err)
+				}
+				replacing = "root@pi:22"
+			}
+			if tc.first != "" {
+				save(tc.first)
+				syncEach(t, mac)
+			}
+			save(tc.pushed)
+			if tc.late {
+				syncGivingUpTheUpload(t, w, mac)
+			} else {
+				w.mu.Lock()
+				w.losePush = true
+				w.mu.Unlock()
+				if err := mac.SyncMachines(context.Background()); err == nil {
+					t.Fatal("a sync whose push went unanswered reported success")
+				}
+			}
+			save(tc.changed)
+			if tc.late {
+				syncEach(t, mac)
+				w.landHeld()
+			}
+			syncEach(t, mac)
+			ms, err := mac.Machines()
+			if err != nil || len(ms) != 1 || ms[0].Nickname != tc.changed {
+				t.Fatalf("mac's machines: %+v, %v; want %q kept", ms, err, tc.changed)
+			}
+			if body := string(w.live()[ms[0].SyncID].Body); !strings.Contains(body, `"nickname":"`+tc.changed+`"`) {
+				t.Fatalf("the account's copy: %s; want %q", body, tc.changed)
+			}
+		})
+	}
+}
+
+// A machine removed here after its first push went unanswered stays removed
+// when that push lands after a later sync: the removal waits for a copy to
+// delete, and the round that leaves it waiting is incomplete.
+func TestALateFirstPushDoesNotBringBackAMachineRemovedHere(t *testing.T) {
+	quietSync(t)
+	w, srv := newWorker(t, "")
+	mac := device(t, srv)
+	if err := mac.SaveMachine(Machine{Nickname: "pi", Host: "pi", User: "root", KeyPath: "/k"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	syncGivingUpTheUpload(t, w, mac)
+	if err := mac.RemoveMachine("root@pi:22"); err != nil {
+		t.Fatal(err)
+	}
+	waited := mac.SyncMachines(context.Background())
+	w.landHeld()
+	syncEach(t, mac)
+	if back, err := mac.SyncedMachines(); err != nil || len(back) != 0 {
+		t.Fatalf("the account's machines: %+v, %v; want the removed one gone", back, err)
+	}
+	if live := w.live(); len(live) != 0 {
+		t.Fatalf("the account still holds %+v", live)
+	}
+	if !errors.Is(waited, errDeleteHeldBack) {
+		t.Fatalf("%v; want the round incomplete while the removal waits", waited)
+	}
+}
+
 // #257 review P2: the sync state belongs to one account. Signing in to
 // another doesn't read the first one's machines as deleted, and shows none
 // of them.

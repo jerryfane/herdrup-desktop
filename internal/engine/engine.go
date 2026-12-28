@@ -95,6 +95,8 @@ type Client struct {
 	probed              bool // a ping has answered; pong is its result
 	pong                herdrapi.ResponseResultPong
 	transcriptAgy       bool // capabilities.transcript_agy, until the herdr schema pin carries it
+	transcriptClaude    bool // capabilities.transcript_claude, until the herdr schema pin carries it
+	transcriptCodex     bool // capabilities.transcript_codex, until the herdr schema pin carries it
 	gramReply           bool // capabilities.gram_reply, until the herdr schema pin carries it
 	agentBackgroundWork bool // capabilities.agent_background_work, until the herdr schema pin carries it
 	guestFolderShare    bool // capabilities.guest_folder_share, until the herdr schema pin carries it
@@ -263,6 +265,22 @@ func (c *Client) CachedTranscriptAgy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.probed && c.transcriptAgy
+}
+
+// CachedTranscriptClaude reports whether the last successful Ping advertised
+// capabilities.transcript_claude (not yet in the pinned herdr schema).
+func (c *Client) CachedTranscriptClaude() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.transcriptClaude
+}
+
+// CachedTranscriptCodex reports whether the last successful Ping advertised
+// capabilities.transcript_codex (not yet in the pinned herdr schema).
+func (c *Client) CachedTranscriptCodex() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.transcriptCodex
 }
 
 // CachedGramReply reports whether the last successful Ping advertised
