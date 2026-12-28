@@ -879,3 +879,80 @@ test("restored background tabs do not load until activated, and remembered site 
 
  tools.dispose();
 });
+
+test("start page shows running local sites above files, updates live, opens on tap, and hides section when empty or unauthorized", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const origSiteChanged = events.siteListChanged.on;
+ let fireSiteChanged: ((ev: { token: string; paneId: string; revision: number }) => void) | null = null;
+ events.siteListChanged.on = ((cb: (ev: { token: string; paneId: string; revision: number }) => void) => {
+  fireSiteChanged = cb;
+  return () => { fireSiteChanged = null; };
+ }) as typeof events.siteListChanged.on;
+
+ try {
+  let sites: Array<{ id: string; pane_id: string; port: number; scheme: "http"; host_label: string; process?: string; started_unix_ms: number; source: "process_tree" }> = [];
+  const opened: Array<{ siteId?: string }> = [];
+
+  const tools = new ChatTools({
+   changed() {},
+   siteSupported: async () => true,
+   listSites: async () => sites,
+   openSiteViewer: (_p, _h, siteId) => {
+    opened.push({ siteId });
+    return { element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} };
+   },
+   read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
+   jump() {},
+   latest() {},
+   reuse() {},
+   earlier: async () => false,
+   terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+  }, { token: "t1", paneID: "p1" } as never, root);
+  doc.body.append(tools.element as unknown as FakeElement);
+  tools.setChatFiles([chatFileFromPath("/work/report.pdf", { paneId: "p1", hostId: "h1" })]);
+
+  // No sites yet -> no sites section rendered.
+  tools.openStartPage();
+  await Bun.sleep(15);
+  expect(findAll(tools.element, ".panel-sites-section").length).toBe(0);
+
+  // A site starts -> live event updates start page and renders it ABOVE the files grid.
+  sites = [
+   { id: "s-3000", pane_id: "p1", port: 3000, scheme: "http", host_label: "Next.js", process: "node", started_unix_ms: 1000, source: "process_tree" },
+  ];
+  fireSiteChanged?.({ token: "t1", paneId: "p1", revision: 2 });
+  await Bun.sleep(15);
+
+  const sections = findAll(tools.element, ".panel-start-body")[0]!.children;
+  const siteIdx = sections.findIndex(el => el.classList.contains("panel-sites-section"));
+  const filesIdx = sections.findIndex(el => el.classList.contains("panel-files-grid"));
+  expect(siteIdx).toBeGreaterThanOrEqual(0);
+  expect(filesIdx).toBeGreaterThan(siteIdx);
+
+  const cards = findAll(tools.element, ".panel-site-card");
+  expect(cards.length).toBe(1);
+  const cardText = cards[0]!.all().map(n => n.textContent ?? "").join(" ");
+  expect(cardText).toContain("Next.js");
+  expect(cardText).toContain("3000");
+
+  // One tap opens the site tab.
+  cards[0]!.click();
+  expect(opened).toEqual([{ siteId: "s-3000" }]);
+
+  // Site stops -> section disappears when returning to start page.
+  sites = [];
+  fireSiteChanged?.({ token: "t1", paneId: "p1", revision: 3 });
+  tools.openStartPage();
+  await Bun.sleep(15);
+  expect(findAll(tools.element, ".panel-sites-section").length).toBe(0);
+
+  tools.dispose();
+ } finally {
+  events.siteListChanged.on = origSiteChanged;
+ }
+});

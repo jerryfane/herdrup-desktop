@@ -224,10 +224,13 @@ export class ChatTools {
  private readonly hostId: string;
  private activeLoad: { tabId: string; key: string; unsubscribe: () => void } | null = null;
 
- /** Step 4 Browser row appears only when capabilities.site_proxy is advertised. */
+ /** Step 4 Browser row & running local sites section appear only when capabilities.site_proxy is advertised. */
  private siteProxySupported = false;
  private siteProxyChecking = false;
  private siteProxyChecked = false;
+ private runningSites: SiteInfo[] = [];
+ private unsubSiteListChanged: (() => void) | null = null;
+ private disposed = false;
 
  constructor(private readonly actions: Actions, view: AgentView, root: HTMLElement) {
   this.viewToken = view.token;
@@ -305,6 +308,17 @@ export class ChatTools {
 
   if (isAndroidApp() || document.documentElement?.classList?.contains("platform-android")) {
    this.setSheetMode(true, "half");
+  }
+
+  try {
+   this.unsubSiteListChanged = events.siteListChanged.on(ev => {
+    if (this.disposed) return;
+    if (ev.token && this.viewToken && ev.token !== this.viewToken) return;
+    if (ev.paneId && this.paneId && ev.paneId !== this.paneId) return;
+    if (this.siteProxySupported) void this.refreshRunningSites();
+   });
+  } catch {
+   // Outside MyGo runtime (e.g. unit tests without mocked events).
   }
 
   this.renderStartPage();
@@ -829,6 +843,9 @@ export class ChatTools {
  }
 
  dispose() {
+  this.disposed = true;
+  this.unsubSiteListChanged?.();
+  this.unsubSiteListChanged = null;
   this.cancelActiveLoad();
   this.disposeOpenTabs();
   this.openTabs.length = 0;
@@ -1182,14 +1199,36 @@ export class ChatTools {
   }
  }
 
+ private async refreshRunningSites() {
+  if (!this.siteProxySupported || this.disposed) {
+   this.runningSites = [];
+   return;
+  }
+  const list = await this.fetchRunningSites();
+  if (this.disposed) return;
+  this.runningSites = list;
+  if (this.activeId === "start" && !this.element.hidden) {
+   this.renderStartPage();
+  }
+ }
+
  private refreshSiteSupportIfNeeded() {
-  if (this.siteProxyChecked || this.siteProxyChecking) return;
+  if (this.siteProxyChecked) {
+   if (this.siteProxySupported) void this.refreshRunningSites();
+   return;
+  }
+  if (this.siteProxyChecking) return;
   this.siteProxyChecking = true;
   const check = this.actions.siteSupported ?? (() => Desk.siteSupported(this.viewToken).catch(() => false));
   void check()
    .then(supported => {
     this.siteProxySupported = Boolean(supported);
     this.siteProxyChecked = true;
+    if (this.siteProxySupported) {
+     void this.refreshRunningSites();
+    } else {
+     this.runningSites = [];
+    }
     if (this.activeId === "start" && !this.element.hidden) {
      this.renderStartPage();
     }
@@ -1197,6 +1236,7 @@ export class ChatTools {
    .catch(() => {
     this.siteProxySupported = false;
     this.siteProxyChecked = true;
+    this.runningSites = [];
    })
    .finally(() => {
     this.siteProxyChecking = false;
@@ -1205,6 +1245,30 @@ export class ChatTools {
 
  private renderStartPage() {
   const wrap = part("div", "panel-start-body");
+
+  if (this.siteProxySupported && this.runningSites.length > 0) {
+   const sitesSection = part("div", "panel-sites-section");
+   sitesSection.append(part("h3", "panel-section-label", "Running locally"));
+   const sitesList = part("div", "panel-sites-list");
+   for (const site of this.runningSites) {
+    const label = (site.host_label || site.process || "Local site").trim();
+    const card = part("button", "panel-site-card");
+    card.type = "button";
+    card.title = `${label} — localhost:${site.port}`;
+    card.setAttribute("aria-label", `Open ${label} on port ${site.port}`);
+    const body = part("span", "panel-site-body");
+    body.append(
+     part("span", "panel-site-name", label),
+     part("span", "panel-site-port", `localhost:${site.port}`),
+    );
+    card.append(part("span", "tool-icon ti-page"), body);
+    card.onclick = () => this.openBrowser({ siteId: site.id, port: site.port, label });
+    sitesList.append(card);
+   }
+   sitesSection.append(sitesList);
+   wrap.append(sitesSection);
+  }
+
   if (this.openTabs.length > 0) {
    wrap.append(part("h2", "panel-start-heading", "Made in this chat"));
   }
