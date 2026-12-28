@@ -488,4 +488,64 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       G.FileReader = saved.FileReader;
     }
   });
+
+  test("single comment Send opens the exact-message preview modal before calling onSend (SPEC §4)", async () => {
+    const { CommentOverlay } = await import("../src/commentOverlay");
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const G = globalThis as Record<string, unknown>;
+    const saved = { document: G.document, window: G.window, FileReader: G.FileReader };
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = { devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} };
+    G.FileReader = class {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() { this.result = "data:image/png;base64,AA=="; this.onload?.(); }
+    };
+
+    try {
+      const container = document.createElement("div") as unknown as HTMLElement;
+      const sent: string[] = [];
+      const overlay = new CommentOverlay({
+        kind: "pdf",
+        container,
+        getPdfPage: () => 1,
+        captureCrop: async () => new Blob(["png"], { type: "image/png" }),
+        onSend: (msg) => { sent.push(msg); },
+      });
+
+      overlay.setActive(true);
+      await overlay.pickAt({ x: 10, y: 20, w: 100, h: 40 }, "Page 1");
+
+      const rootEl = container as unknown as FakeElement;
+      const input = rootEl.all().find((n) => n.className === "lb-comment-input")!;
+      input.value = "Tighten this heading";
+      const popoverSend = rootEl.all().find((n) => n.tagName === "button" && n.textContent === "Send")!;
+      popoverSend.click();
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Must NOT have sent yet: preview modal must be open showing exact payload.
+      expect(sent).toEqual([]);
+      const previewModal = rootEl.all().find((n) => n.className.includes("lb-comment-preview-backdrop"))!;
+      expect(previewModal.hidden).toBe(false);
+      const previewText = previewModal.all().map((n) => n.textContent ?? "").join(" ");
+      expect(previewText).toContain("Tighten this heading");
+      expect(previewText).toContain("<untrusted-page-context");
+
+      // Confirming Send inside the preview modal actually sends the message.
+      const confirmSend = previewModal.all().find((n) => n.tagName === "button" && (n.textContent ?? "").includes("Send"))!;
+      expect(confirmSend).toBeDefined();
+      confirmSend.click();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Tighten this heading");
+
+      overlay.dispose();
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.FileReader = saved.FileReader;
+    }
+  });
 });

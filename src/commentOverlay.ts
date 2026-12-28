@@ -529,7 +529,6 @@ export class CommentOverlay {
     };
 
     sendBtn.onclick = async () => {
-      const hadExistingDrafts = this.drafts.length > 0;
       if (this.activeCapturePromise) {
         await this.activeCapturePromise;
       }
@@ -541,17 +540,8 @@ export class CommentOverlay {
         return;
       }
       this.hidePopover();
-      // Single comment with Send goes out directly (the Send click is the consent).
-      // Multiple collected comments open the review window.
-      if (!hadExistingDrafts && this.drafts.length === 1) {
-        sendBtn.disabled = true;
-        try {
-          await this.sendCurrentDrafts();
-        } finally {
-          sendBtn.disabled = false;
-        }
-        return;
-      }
+      // Always preview the exact message (including <untrusted-page-context> and crop)
+      // before sending, for both a single comment and batched comments (SPEC §4, §5#10).
       this.openPreviewModal();
     };
 
