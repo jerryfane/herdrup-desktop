@@ -30,7 +30,7 @@ import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciC
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
-import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, unsupportedResize, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
 import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
@@ -3469,7 +3469,9 @@ class Detail {
    void Desk.terminalSize(this.token, activeStreamID, term.cols, term.rows).catch(e => {
     if (this.lastSentTerminalSize === sent) this.lastSentTerminalSize = null;
     if (generation !== this.generation || activeStreamID !== this.terminalID || scopeAsked !== this.scopeGeneration) return;
-    if (this.view?.guest && refusesResize(String(e))) { this.resizeRefused = true; this.keepStreamGrid(); this.updateGuestQuestion(); return; }
+    const raw = String(e);
+    if (this.view?.guest && refusesResize(raw)) { this.resizeRefused = true; this.keepStreamGrid(); this.updateGuestQuestion(); return; }
+    if (unsupportedResize(raw)) { this.resizeRefused = true; this.keepStreamGrid(); return; }
     const message = errorText(e);
     if (this.view?.guest && isRelayRateLimited(message)) this.setConnectionStatus(RELAY_RECONNECTING);
     else this.setStatus("Resize: " + message);

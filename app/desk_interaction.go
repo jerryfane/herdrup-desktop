@@ -555,6 +555,39 @@ func formatPaneReadRedraw(text string) string {
 	return b.String()
 }
 
+// fetchRemotePaneGrid queries the remote pane's real grid size from pane.layout
+// (rect) and falls back to pane.list scroll.viewport_rows when layout has no
+// rows for the pane. Returns (0, 0) when neither is available.
+func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID string) (uint16, uint16) {
+	var cols, rows uint16
+	if layout, err := client.PaneLayout(ctx, paneID); err == nil {
+		for _, p := range layout.Layout.Panes {
+			if p.PaneID == paneID {
+				cols, rows = p.Rect.Width, p.Rect.Height
+				break
+			}
+		}
+	}
+	if rows == 0 {
+		if list, err := client.PaneList(ctx); err == nil {
+			for _, p := range list.Panes {
+				if p.PaneID == paneID && p.Scroll != nil && p.Scroll.ViewportRows > 0 {
+					vr := p.Scroll.ViewportRows
+					if vr > 500 {
+						vr = 500
+					}
+					rows = uint16(vr)
+					break
+				}
+			}
+		}
+	}
+	if rows > 0 && cols == 0 {
+		cols = 80
+	}
+	return cols, rows
+}
+
 // startPaneReadPoller polls pane.read (visible ANSI) when pane.stream is not
 // supported by the server. It emits the initial screen as a reset frame, then
 // redraws in place only when revision or text changes, slows down calmly when
@@ -565,6 +598,7 @@ func startPaneReadPoller(
 	client *engine.Client,
 	paneID string,
 	initial herdrapi.ResponseResultPaneRead,
+	initCols, initRows uint16,
 	token, streamID string,
 	visible *atomic.Bool,
 	nudge <-chan struct{},
@@ -576,17 +610,24 @@ func startPaneReadPoller(
 		var seq uint64 = 1
 		lastRev := initial.Read.Revision
 		lastText := initial.Read.Text
+		curCols, curRows := initCols, initRows
 		initData := base64.StdEncoding.EncodeToString([]byte(normalizePaneReadANSI(lastText)))
+		resetFrame := &herdrapi.PaneStreamFrame{
+			Stream:  herdrapi.PaneStreamTag,
+			Frame:   herdrapi.PaneStreamFrameReset,
+			Epoch:   1,
+			Seq:     seq,
+			DataB64: &initData,
+		}
+		if curCols > 0 && curRows > 0 {
+			c, r := curCols, curRows
+			resetFrame.Cols = &c
+			resetFrame.Rows = &r
+		}
 		emit(TerminalEvent{
 			Token:    token,
 			StreamID: streamID,
-			Frame: &herdrapi.PaneStreamFrame{
-				Stream:  herdrapi.PaneStreamTag,
-				Frame:   herdrapi.PaneStreamFrameReset,
-				Epoch:   1,
-				Seq:     seq,
-				DataB64: &initData,
-			},
+			Frame:    resetFrame,
 		})
 
 		idleStep := 0
@@ -677,6 +718,29 @@ func startPaneReadPoller(
 			}
 
 			if res.Read.Revision != lastRev || res.Read.Text != lastText {
+				gctx, gcancel := context.WithTimeout(ctx, 5*time.Second)
+				newCols, newRows := fetchRemotePaneGrid(gctx, client, paneID)
+				gcancel()
+				if ctx.Err() != nil {
+					return
+				}
+				if newCols > 0 && newRows > 0 && (newCols != curCols || newRows != curRows) {
+					curCols, curRows = newCols, newRows
+					seq++
+					c, r := curCols, curRows
+					emit(TerminalEvent{
+						Token:    token,
+						StreamID: streamID,
+						Frame: &herdrapi.PaneStreamFrame{
+							Stream: herdrapi.PaneStreamTag,
+							Frame:  herdrapi.PaneStreamFrameResize,
+							Epoch:  1,
+							Seq:    seq,
+							Cols:   &c,
+							Rows:   &r,
+						},
+					})
+				}
 				lastRev = res.Read.Revision
 				lastText = res.Read.Text
 				seq++
@@ -953,6 +1017,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	history := uint64(1000)
 	stream, err := client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: paneID, ScrollbackLines: &history, ViewerID: &streamID})
 	var pollInitial *herdrapi.ResponseResultPaneRead
+	var pollCols, pollRows uint16
 	if err != nil {
 		var unsupported *engine.ErrUnsupported
 		if errors.As(err, &unsupported) {
@@ -964,6 +1029,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 			})
 			if readErr == nil {
 				pollInitial = &readRes
+				pollCols, pollRows = fetchRemotePaneGrid(ctx, client, paneID)
 				err = nil
 			} else {
 				err = readErr
@@ -1011,7 +1077,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		nudge := make(chan struct{}, 1)
 		v.pollVisible = visible
 		v.pollNudge = nudge
-		startPaneReadPoller(ctx, client, paneID, *pollInitial, token, streamID, visible, nudge, emitTerminalEvent)
+		startPaneReadPoller(ctx, client, paneID, *pollInitial, pollCols, pollRows, token, streamID, visible, nudge, emitTerminalEvent)
 	} else {
 		v.pollVisible = nil
 		v.pollNudge = nil
@@ -1220,12 +1286,7 @@ func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, r
 	}
 	ctx, cancel := viewRequest(ctx, terminalCtx)
 	defer cancel()
-	err = v.client.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &target, Cols: uint16(cols), Rows: uint16(rows), Lock: true, ViewerID: &streamID})
-	var unsupported *engine.ErrUnsupported
-	if errors.As(err, &unsupported) {
-		return nil
-	}
-	return err
+	return v.client.PaneSize(ctx, herdrapi.PaneSetPtySizeParams{PaneID: &target, Cols: uint16(cols), Rows: uint16(rows), Lock: true, ViewerID: &streamID})
 }
 
 // TerminalHistoryPage distinguishes an expired/unsupported server cursor from a

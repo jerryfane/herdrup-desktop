@@ -163,9 +163,9 @@ func TestOrdinaryHerdrConnectsAndPollsTerminal(t *testing.T) {
 		t.Fatalf("initial screen = %q, want %q", string(decoded), "$ ready\r\n")
 	}
 
-	// TerminalSize ignores unsupported pane.set_pty_size without error.
-	if err := d.TerminalSize(context.Background(), "tok1", "stream1", 80, 24); err != nil {
-		t.Fatalf("TerminalSize returned error on ordinary herdr: %v", err)
+	// TerminalSize reports unsupported pane.set_pty_size so the client locks to the remote grid.
+	if err := d.TerminalSize(context.Background(), "tok1", "stream1", 80, 24); err == nil {
+		t.Fatal("TerminalSize returned nil on ordinary herdr; want unsupported error")
 	}
 
 	// Typing sends via pane.send_text and nudges the poller to emit the updated screen.
@@ -273,5 +273,146 @@ func TestOrdinaryHerdrUpgradeWhileConnected(t *testing.T) {
 	}
 	if st := d.State(); st.OrdinaryHerdr {
 		t.Fatalf("ConnState still has OrdinaryHerdr=true after upgrade refresh: %+v", st)
+	}
+}
+
+func TestOrdinaryHerdrPolledTerminalCarriesRemoteGrid(t *testing.T) {
+	origFast, origCalm, origNudge := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
+	panePollFastInterval = 25 * time.Millisecond
+	panePollCalmSteps = []time.Duration{40 * time.Millisecond, 60 * time.Millisecond}
+	panePollNudgeDelay = 5 * time.Millisecond
+	t.Cleanup(func() {
+		panePollFastInterval = origFast
+		panePollCalmSteps = origCalm
+		panePollNudgeDelay = origNudge
+	})
+
+	var (
+		mu          sync.Mutex
+		screenRev   uint64 = 1
+		screenText         = "$ ready\n"
+		paneWidth   uint16 = 120
+		paneHeight  uint16 = 40
+		eventsMu    sync.Mutex
+		termEvents  []TerminalEvent
+		eventNotify = make(chan struct{}, 32)
+	)
+
+	origEmit := emitTerminalEvent
+	emitTerminalEvent = func(ev TerminalEvent) {
+		eventsMu.Lock()
+		termEvents = append(termEvents, ev)
+		eventsMu.Unlock()
+		select {
+		case eventNotify <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { emitTerminalEvent = origEmit })
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{
+					"type": "agent_list",
+					"agents": []map[string]any{{
+						"pane_id": "w1:p1", "name": "atlas", "agent": "omp", "status": "idle", "cwd": "/tmp/demo",
+					}},
+				}, nil
+			case "pane.layout":
+				mu.Lock()
+				w, h := paneWidth, paneHeight
+				mu.Unlock()
+				return map[string]any{
+					"type": "pane_layout",
+					"layout": map[string]any{
+						"workspace_id": "w1", "tab_id": "t1", "focused_pane_id": "w1:p1", "zoomed": false,
+						"area":   map[string]any{"x": 0, "y": 0, "width": w, "height": h},
+						"splits": []any{},
+						"panes": []map[string]any{{
+							"pane_id": "w1:p1", "focused": true,
+							"rect": map[string]any{"x": 0, "y": 0, "width": w, "height": h},
+						}},
+					},
+				}, nil
+			case "pane.read":
+				mu.Lock()
+				rev, txt := screenRev, screenText
+				mu.Unlock()
+				return map[string]any{
+					"type": "pane_read",
+					"read": map[string]any{
+						"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1",
+						"source": "visible", "format": "ansi", "revision": rev, "text": txt, "truncated": false,
+					},
+				}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "tok-grid"); err != nil {
+		t.Fatalf("OpenAgentView: %v", err)
+	}
+	if err := d.StartTerminal("tok-grid", "stream-grid"); err != nil {
+		t.Fatalf("StartTerminal: %v", err)
+	}
+	defer d.StopTerminal("tok-grid", "stream-grid")
+
+	waitForFrames := func(want int) []TerminalEvent {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			eventsMu.Lock()
+			n := len(termEvents)
+			out := append([]TerminalEvent(nil), termEvents...)
+			eventsMu.Unlock()
+			if n >= want {
+				return out
+			}
+			select {
+			case <-eventNotify:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %d terminal events, got %d", want, n)
+			}
+		}
+	}
+
+	evs := waitForFrames(1)
+	f0 := evs[0].Frame
+	if f0 == nil || f0.Frame != "reset" || f0.Cols == nil || f0.Rows == nil || *f0.Cols != 120 || *f0.Rows != 40 {
+		t.Fatalf("reset frame = %+v, want cols=120 rows=40", f0)
+	}
+
+	// TerminalSize must report unsupported so the client keeps streamGrid.
+	if err := d.TerminalSize(context.Background(), "tok-grid", "stream-grid", 80, 24); err == nil {
+		t.Fatal("TerminalSize returned nil on ordinary herdr; want unsupported error so client keeps remote grid")
+	}
+
+	// When the remote pane resizes and redraws, a resize frame must precede the data frame.
+	mu.Lock()
+	paneWidth, paneHeight = 100, 30
+	screenRev++
+	screenText = "$ resized\n"
+	mu.Unlock()
+
+	evs = waitForFrames(3)
+	if evs[1].Frame == nil || evs[1].Frame.Frame != "resize" || evs[1].Frame.Cols == nil || evs[1].Frame.Rows == nil || *evs[1].Frame.Cols != 100 || *evs[1].Frame.Rows != 30 {
+		t.Fatalf("second frame = %+v, want resize 100x30", evs[1].Frame)
+	}
+	if evs[2].Frame == nil || evs[2].Frame.Frame != "data" {
+		t.Fatalf("third frame = %+v, want data", evs[2].Frame)
 	}
 }
