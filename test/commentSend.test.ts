@@ -207,6 +207,7 @@ function setupHandlers(overrides: Record<string, (...args: unknown[]) => unknown
 
 beforeEach(() => {
  pageMod.closeInteraction();
+ localStorage.clear(); // the panel remembers its open tabs per chat; each test starts on its start page
  emitEvent("state:changed", { phase: "idle" });
  calls = [];
 });

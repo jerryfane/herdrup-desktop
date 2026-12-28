@@ -10,6 +10,7 @@ import { CommentOverlay } from "./commentOverlay";
 import { Desk, events } from "./mygo";
 import { isAndroidApp } from "./platform";
 import { SiteHistory, normalizeSitePath } from "./siteHistory";
+import { subscribeSiteList } from "./siteWatch";
 import type {
   AgentOpenedNotice,
   ChatFileViewer,
@@ -178,16 +179,7 @@ function createDefaultBackend(): SiteBrowserBackend {
     },
     onSiteListChanged(tokenOrPaneId: string, cb: () => void) {
       if (!isNative) return () => {};
-      const off = events.siteListChanged.on((ev) => {
-        if (ev.token === tokenOrPaneId || ev.paneId === tokenOrPaneId) {
-          cb();
-        }
-      });
-      void Desk.siteWatchList(tokenOrPaneId).catch(() => {});
-      return () => {
-        off();
-        void Desk.siteUnwatchList(tokenOrPaneId).catch(() => {});
-      };
+      return subscribeSiteList(tokenOrPaneId, "", cb);
     },
     onTabNavigated(tabId: string, cb: (path: string, loadId: number) => void) {
       if (!isNative) return () => {};
@@ -227,8 +219,9 @@ export function openSiteTab(
   addrInput.type = "text";
   addrInput.placeholder = "localhost:5173 or https://…";
   addrInput.setAttribute("aria-label", "Website address");
-  addrForm.append(addrInput);
-  topBar.append(siteSelect, addrForm);
+  // One address field: the list of running sites is the arrow at its end.
+  addrForm.append(addrInput, siteSelect);
+  topBar.append(addrForm);
 
   // Visible banner when an agent requested opening a URL (SPEC §3.3).
   const agentBanner = el("div", "lb-agent-banner");

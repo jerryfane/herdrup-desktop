@@ -45,26 +45,52 @@
   background: var(--color-ground);
 }
 
+/* The arrow at the end of the address field; its names show only in the opened list. */
 .lb-site-select {
-  height: 32px;
-  line-height: 30px;
-  max-width: 190px;
-  padding: 0 26px 0 10px;
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 34px;
+  height: 100%;
+  padding: 0;
+  border: none;
   border-radius: 999px;
-  border: var(--size-hairline) solid var(--color-hairline);
-  background-color: var(--color-surface);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 9px center;
-  color: var(--color-text);
+  background-color: transparent;
+  color: transparent;
   font-family: var(--font-machine);
   font-size: 12px;
   appearance: none;
   -webkit-appearance: none;
-  vertical-align: middle;
+}
+
+.lb-addr-form:has(> .lb-site-select:not([hidden]))::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 6px);
+  right: 11px;
+  width: 12px;
+  height: 12px;
+  background: var(--color-text-dim);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  pointer-events: none;
+}
+
+.lb-site-select option {
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.lb-site-select:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: -2px;
+}
+
+.lb-addr-input:has(+ .lb-site-select:not([hidden])) {
+  padding-right: 34px;
 }
 
 .lb-addr-form {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
