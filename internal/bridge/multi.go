@@ -171,7 +171,6 @@ func (c *Client) probeCapability() {
 func (c *Client) learnCapability(reply []byte) {
 	var r struct {
 		Result *struct {
-			Version      string `json:"version"`
 			Capabilities *struct {
 				APIBridgeMulti  bool `json:"api_bridge_multi"`
 				APIBridgeFrames bool `json:"api_bridge_frames"`
