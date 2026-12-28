@@ -68,6 +68,7 @@ export interface SiteBrowserBackend {
   /** Renews a single-use start URL on the same TabProxy (never closes the tab). */
   navigateTab(tabId: string, path: string): Promise<string>;
   closeTab(tabId: string): Promise<void>;
+  openPublicTab?(paneId: string, origin: string, appOrigin: string): Promise<SiteTabHandle>;
   openPublicSite(url: string): Promise<void>;
   openExternalBrowser(url: string): void;
   /** Captures a cropped native screenshot at OUR physical-pixel coordinates. */

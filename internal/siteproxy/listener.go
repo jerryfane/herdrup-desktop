@@ -124,6 +124,7 @@ type TabProxy struct {
 	jar            *tabCookieJar
 
 	backend Backend
+	public  *http.Transport
 	ln      net.Listener
 	srv     *http.Server
 
@@ -173,6 +174,10 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	if backend == nil {
 		return nil, errors.New("siteproxy: nil backend")
 	}
+	return newTabProxy(backend, nil, opts)
+}
+
+func newTabProxy(backend Backend, public *http.Transport, opts TabOptions) (*TabProxy, error) {
 	if strings.TrimSpace(opts.PaneID) == "" || strings.TrimSpace(opts.SiteID) == "" {
 		return nil, errors.New("siteproxy: pane_id and site_id are required")
 	}
@@ -211,6 +216,7 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		onNavigate:     opts.OnNavigate,
 		jar:            newTabCookieJar(),
 		backend:        backend,
+		public:         public,
 		ln:             ln,
 		ctx:            ctx,
 		cancel:         cancel,
@@ -306,6 +312,10 @@ func (p *TabProxy) Close() error {
 		_ = p.srv.Shutdown(shutCtx)
 		_ = p.ln.Close()
 
+		if p.public != nil {
+			p.public.CloseIdleConnections()
+			return
+		}
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer closeCancel()
 		if _, err := p.backend.CloseSite(closeCtx, p.paneID, p.siteID); err != nil {
@@ -349,6 +359,10 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 3. WebSocket upgrade path: browsers always send Origin (Chromium omits
 	// Sec-Fetch-Site on WebSocket upgrades, while WebKit sends same-origin).
 	if isWebSocketUpgrade(r) {
+		if p.public != nil {
+			http.Error(w, "Website previews do not support WebSockets.", http.StatusForbidden)
+			return
+		}
 		orig := strings.TrimSpace(r.Header.Get("Origin"))
 		if orig == "" || strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
 			http.Error(w, "forbidden websocket origin", http.StatusForbidden)
@@ -547,6 +561,10 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	headers := forwardRequestHeaders(r.Header, p.origin, p.upstreamOrigin, r.Method, isDocLoad)
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
+	}
+	if p.public != nil {
+		p.servePublic(reqCtx, w, r, headers, reportDoc)
+		return
 	}
 	var bodyB64 *string
 
@@ -825,6 +843,10 @@ func (p *TabProxy) streamHTMLWithHelper(
 		defer closeDec()
 	}
 
+	p.writeHTMLWithHelper(w, reader, status, scriptNonce, loadID)
+}
+
+func (p *TabProxy) writeHTMLWithHelper(w http.ResponseWriter, reader io.Reader, status int, scriptNonce string, loadID uint64) {
 	helper := buildHelperScript(p.appOrigin, p.cookieToken, scriptNonce, loadID)
 	flusher, canFlush := w.(http.Flusher)
 
@@ -1323,11 +1345,15 @@ func (m *Manager) OpenTab(backend Backend, opts TabOptions) (TabHandle, error) {
 	if err != nil {
 		return TabHandle{}, err
 	}
+	return m.register(proxy), nil
+}
+
+func (m *Manager) register(proxy *TabProxy) TabHandle {
 	h := proxy.Handle()
 	m.mu.Lock()
 	m.tabs[h.TabID] = proxy
 	m.mu.Unlock()
-	return h, nil
+	return h
 }
 
 // RenewStartURL issues a fresh single-use, short-lived start address for
