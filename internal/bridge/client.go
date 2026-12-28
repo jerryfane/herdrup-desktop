@@ -37,6 +37,8 @@ const (
 	// stats, ranges, and thumbnails so default OpenSSH MaxSessions (10)
 	// always keeps room for terminals, event streams, and chat RPCs.
 	maxFileChannels = 3
+	// maxSessionWait bounds how long a new session waits for a free channel.
+	maxSessionWait = 20 * time.Second
 )
 
 // Config describes one machine and how to log in to it.
@@ -616,6 +618,7 @@ func (c *Client) newSession(ctx context.Context) (*ssh.Session, error) {
 	}
 	backoff := 25 * time.Millisecond
 	const maxBackoff = 250 * time.Millisecond
+	giveUp := time.Now().Add(maxSessionWait) // for callers whose ctx has no end
 	var lastErr error
 	for {
 		done := make(chan opened, 1)
@@ -628,7 +631,7 @@ func (c *Client) newSession(ctx context.Context) (*ssh.Session, error) {
 			if o.err == nil {
 				return o.sess, nil
 			}
-			if !isSessionLimitError(o.err) {
+			if !isSessionLimitError(o.err) || time.Now().After(giveUp) {
 				return nil, Unsent(ctx, o.err)
 			}
 			lastErr = o.err

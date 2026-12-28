@@ -943,6 +943,22 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
+  test("the last of several very large XLSX sheets still shows its rows, also after going back and forth", async () => {
+    const names = ["One", "Two", "Three", "Four", "Five", "Six"];
+    const filler = `<!--${"x".repeat(17 * 1024 * 1024)}-->`;
+    const parts: Record<string, string> = {
+      "xl/workbook.xml": `<workbook xmlns:r="r"><sheets>${names.map((n, i) => `<sheet name="${n}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships>${names.map((_, i) => `<Relationship Id="rId${i + 1}" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`,
+    };
+    names.forEach((_, i) => {
+      parts[`xl/worksheets/sheet${i + 1}.xml`] = `<worksheet><sheetData><row r="1"><c r="A1"><v>${i + 1}</v></c></row></sheetData>${filler}</worksheet>`;
+    });
+    const workbook = await openXlsxWorkbook(makeStoredZip(parts));
+    for (const index of [0, 1, 2, 3, 4, 5, 0, 5]) {
+      expect((await workbook.loadSheet(index)).rows).toEqual([[String(index + 1)]]);
+    }
+  });
+
   test("XLSX streams oversized sheets up to a bound, handles truncated sharedStrings safely, and shows plain errors for broken later sheets", async () => {
     // 1. Sheet exceeding maxSheetBytes stops at last full row instead of throwing technical entry error.
     const rowXml = `<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>42</v></c></row>`;

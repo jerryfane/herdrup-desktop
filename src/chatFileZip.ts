@@ -66,15 +66,13 @@ export class ZipArchive {
     return out;
   }
 
-  /** Stream up to maxEntryBytes (capped by remaining MAX_ZIP_TOTAL_BYTES) without failing on oversized entries. */
+  /** The start of an entry, at most maxEntryBytes of it. The caller asks for one entry at a time and
+   *  drops the text once parsed, so this counts per call and not towards MAX_ZIP_TOTAL_BYTES: a
+   *  workbook with many large sheets still shows the start of its last one. */
   async readBytesPrefix(name: string, maxEntryBytes = MAX_ZIP_ENTRY_BYTES): Promise<{ bytes: Uint8Array; truncated: boolean } | null> {
     const entry = this.get(name);
     if (!entry || entry.isDir) return null;
-    const remaining = Math.max(0, MAX_ZIP_TOTAL_BYTES - this.unpackedTotal);
-    const limit = Math.min(maxEntryBytes, remaining);
-    if (limit <= 0) {
-      return { bytes: new Uint8Array(0), truncated: true };
-    }
+    const limit = Math.min(maxEntryBytes, MAX_ZIP_ENTRY_BYTES);
     const raw = this.rawEntryBytes(entry);
 
     let bytes: Uint8Array;
@@ -90,7 +88,6 @@ export class ZipArchive {
       throw new Error("This file uses an unsupported compression method.");
     }
 
-    this.unpackedTotal += bytes.length;
     return { bytes, truncated };
   }
 

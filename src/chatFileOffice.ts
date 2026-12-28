@@ -6,6 +6,7 @@ import { MAX_ZIP_ENTRY_BYTES, openZip } from "./chatFileZip";
 import { MAX_SHEET_CELL_CHARS, MAX_SHEET_CELLS, MAX_SHEET_COLS, MAX_SHEET_ROWS, type ParsedSheet } from "./chatFileCsv";
 
 const MAX_XLSX_SHEETS = 50;
+const MAX_CACHED_SHEETS = 4; // parsed sheets kept for going back and forth; up to MAX_SHEET_CELLS each
 const MAX_DOCX_BLOCKS = 5000;
 const MAX_PPTX_SLIDES = 300;
 
@@ -394,7 +395,8 @@ export async function openXlsxWorkbook(
     async loadSheet(index: number): Promise<ParsedSheet> {
       const def = sheetDefs[index];
       if (!def) throw new Error("Sheet index out of range.");
-      if (cache.has(index)) return cache.get(index)!;
+      const known = cache.get(index);
+      if (known) return known;
       const sheetRes = await zip.readTextPrefix(def.target, maxEntryBytes);
       if (!sheetRes) {
         const empty: ParsedSheet = { name: def.name, rows: [], truncated: false };
@@ -413,6 +415,7 @@ export async function openXlsxWorkbook(
         MAX_SHEET_CELLS,
       );
       if (sheetRes.truncated) sheet.truncated = true;
+      if (cache.size >= MAX_CACHED_SHEETS) cache.delete(cache.keys().next().value!);
       cache.set(index, sheet);
       return sheet;
     },

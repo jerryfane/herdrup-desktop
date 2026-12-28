@@ -300,40 +300,8 @@ func (d *Desk) ChatFileStat(ctx context.Context, token, filePath string) (ChatFi
 	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
 	defer cancelTimeout()
 
-	// Prefer the multiplexed herdr fs.stat_file RPC over the existing --multi bridge
-	// so file cards and viewers do not consume extra SSH session channels.
-	if v.client != nil && v.client.SupportsFsReadRange(reqCtx) {
-		if target, terr := v.viewTarget(); terr == nil {
-			res, err := v.client.FsStatFile(reqCtx, engine.FsStatFileParams{Path: spec.reqPath, Target: &target})
-			if err != nil {
-				return ChatFileStat{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
-			}
-			if _, err := d.agentView(token); err != nil {
-				return ChatFileStat{}, err
-			}
-			resolvedPath := strings.TrimSpace(res.Path)
-			if resolvedPath != "" {
-				if _, err := validateResolvedChatFile(resolvedPath, cwd, spec.isRelative); err != nil {
-					return ChatFileStat{}, err
-				}
-			}
-			mime := strings.TrimSpace(res.Mime)
-			if mime == "" || mime == "application/octet-stream" {
-				mime = spec.mime
-			}
-			name := strings.TrimSpace(res.Name)
-			if name == "" {
-				name = path.Base(spec.reqPath)
-			}
-			return ChatFileStat{
-				Path:           resolvedPath,
-				Name:           name,
-				Mime:           mime,
-				Size:           int64(res.Size),
-				ModifiedUnixMs: res.ModifiedUnixMs,
-				Version:        res.Version,
-			}, nil
-		}
+	if st, done, err := d.bridgeFileStat(reqCtx, token, v, spec, cwd); done {
+		return st, err
 	}
 
 	res, err := l.client.StatFile(reqCtx, spec.cwd, spec.reqPath)
@@ -390,35 +358,8 @@ func (d *Desk) ChatFileRange(ctx context.Context, token, filePath string, offset
 	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
 	defer cancelTimeout()
 
-	// Prefer the multiplexed herdr fs.read_range RPC over the existing --multi bridge
-	// so concurrent range reads share the single bridge channel.
-	if v.client != nil && v.client.SupportsFsReadRange(reqCtx) {
-		if target, terr := v.viewTarget(); terr == nil {
-			res, err := v.client.FsReadRange(reqCtx, engine.FsReadRangeParams{
-				Path:    spec.reqPath,
-				Target:  &target,
-				Offset:  uint64(offset),
-				Length:  uint64(length),
-				Version: version,
-			})
-			if err != nil {
-				var api *bridge.APIError
-				if errors.As(err, &api) && api.Code == "file_changed" {
-					return ChatFileRange{}, errors.New("file_changed")
-				}
-				return ChatFileRange{}, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
-			}
-			if _, err := d.agentView(token); err != nil {
-				return ChatFileRange{}, err
-			}
-			return ChatFileRange{
-				Offset:     int64(res.Offset),
-				Size:       int64(res.Size),
-				DataBase64: res.BytesBase64,
-				EOF:        res.EOF,
-				Version:    res.Version,
-			}, nil
-		}
+	if r, done, err := d.bridgeFileRange(reqCtx, token, v, spec, cwd, offset, length, version); done {
+		return r, err
 	}
 
 	res, err := l.client.ReadFileRange(reqCtx, spec.cwd, spec.reqPath, offset, length, version)
@@ -441,6 +382,130 @@ func (d *Desk) ChatFileRange(ctx context.Context, token, filePath string, offset
 		EOF:        res.EOF,
 		Version:    res.Version,
 	}, nil
+}
+
+// bridgeFileStat stats an owner's file with fs.stat_file on the open --multi
+// bridge, so that file cards take no SSH session channel of their own. The
+// server resolves links, and the resolved path passes the same checks as the
+// SSH route's. done is false when the SSH route must answer: an older herdr, or
+// a relative path whose working directory may itself be a link.
+func (d *Desk) bridgeFileStat(ctx context.Context, token string, v *interaction, spec chatFileSpec, cwd string) (st ChatFileStat, done bool, err error) {
+	if v.client == nil || !v.client.SupportsFsReadRange(ctx) {
+		return ChatFileStat{}, false, nil
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return ChatFileStat{}, false, nil
+	}
+	res, err := v.client.FsStatFile(ctx, engine.FsStatFileParams{Path: spec.reqPath, Target: &target})
+	if err != nil {
+		if spec.isRelative && ctx.Err() == nil {
+			return ChatFileStat{}, false, nil // a sleeping agent has no working directory there
+		}
+		return ChatFileStat{}, true, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+	}
+	if _, err := d.agentView(token); err != nil {
+		return ChatFileStat{}, true, err
+	}
+	realSpec, err := validateResolvedChatFile(res.Path, cwd, spec.isRelative)
+	if err != nil {
+		if spec.isRelative {
+			return ChatFileStat{}, false, nil
+		}
+		return ChatFileStat{}, true, err
+	}
+	mime := strings.TrimSpace(res.Mime)
+	if mime == "" || mime == "application/octet-stream" {
+		mime = realSpec.mime
+	}
+	v.rememberCheckedFile(spec.reqPath, res.Version)
+	return ChatFileStat{
+		Path:           res.Path,
+		Name:           path.Base(res.Path),
+		Mime:           mime,
+		Size:           int64(res.Size),
+		ModifiedUnixMs: res.ModifiedUnixMs,
+		Version:        res.Version,
+	}, true, nil
+}
+
+// bridgeFileRange reads a range of an owner's file with fs.read_range on the
+// open --multi bridge. That reply names no path, so a range is only asked for
+// with the version of a file whose resolved path passed bridgeFileStat: the
+// version holds the file's identity (device and inode), and the server refuses
+// any other file. done is as in bridgeFileStat.
+func (d *Desk) bridgeFileRange(ctx context.Context, token string, v *interaction, spec chatFileSpec, cwd string, offset, length int64, version string) (r ChatFileRange, done bool, err error) {
+	if v.client == nil || !v.client.SupportsFsReadRange(ctx) {
+		return ChatFileRange{}, false, nil
+	}
+	target, err := v.viewTarget()
+	if err != nil {
+		return ChatFileRange{}, false, nil
+	}
+	for {
+		checked := v.checkedFile(spec.reqPath)
+		fresh := checked == "" || version != "" && version != checked
+		if fresh {
+			st, done, err := d.bridgeFileStat(ctx, token, v, spec, cwd)
+			if !done || err != nil {
+				return ChatFileRange{}, done, err
+			}
+			if checked = st.Version; checked == "" {
+				return ChatFileRange{}, false, nil
+			}
+			if version != "" && version != checked {
+				return ChatFileRange{}, true, errors.New("file_changed")
+			}
+		}
+		res, err := v.client.FsReadRange(ctx, engine.FsReadRangeParams{
+			Path: spec.reqPath, Target: &target, Offset: uint64(offset), Length: uint64(length), Version: checked,
+		})
+		if err != nil {
+			var api *bridge.APIError
+			if errors.As(err, &api) && api.Code == "file_changed" {
+				v.rememberCheckedFile(spec.reqPath, "")
+				if version == "" && !fresh {
+					continue // the caller takes any version: check the new file once
+				}
+				return ChatFileRange{}, true, errors.New("file_changed")
+			}
+			return ChatFileRange{}, true, mapFsReadFileError(err, path.Base(spec.reqPath), spec.maxBytes)
+		}
+		if _, err := d.agentView(token); err != nil {
+			return ChatFileRange{}, true, err
+		}
+		return ChatFileRange{
+			Offset:     int64(res.Offset),
+			Size:       int64(res.Size),
+			DataBase64: res.BytesBase64,
+			EOF:        res.EOF,
+			Version:    res.Version,
+		}, true, nil
+	}
+}
+
+// maxCheckedFiles bounds the files one view remembers as checked.
+const maxCheckedFiles = 256
+
+func (v *interaction) checkedFile(reqPath string) string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.checkedFiles[reqPath]
+}
+
+// rememberCheckedFile keeps the version whose resolved path was checked; an
+// empty version forgets the file.
+func (v *interaction) rememberCheckedFile(reqPath, version string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if version == "" {
+		delete(v.checkedFiles, reqPath)
+		return
+	}
+	if v.checkedFiles == nil || len(v.checkedFiles) >= maxCheckedFiles {
+		v.checkedFiles = make(map[string]string)
+	}
+	v.checkedFiles[reqPath] = version
 }
 
 func (d *Desk) guestChatFileStat(ctx context.Context, v *interaction, cwd, filePath string) (ChatFileStat, error) {
