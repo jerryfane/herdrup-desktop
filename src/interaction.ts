@@ -45,7 +45,7 @@ import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory, writeResetHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
-import { changeChatShowDetails, chatShowDetails, defaultChatMode, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
+import { changeChatShowDetails, chatShowDetails, defaultChatMode, keepChatToolsOpen, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
 import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps, unshownWorking } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
@@ -621,6 +621,7 @@ class Detail {
  private toolTerminals?: ChatToolTerminals;
  private toolsToggle?: HTMLButtonElement;
  private toolsOverlay = false;
+ private toolsDismissed = false;
  private suppressToolFocus = false;
  keyRow = el("div", "terminal-key-row");
  // A guest's question line above the composer (GuestPaneView.noteRow, GuestPaneView.swift:557-581).
@@ -2913,6 +2914,7 @@ class Detail {
     const focus = opts?.focus !== false && !this.suppressToolFocus;
     const open = !tools.element.hidden;
     if (open) {
+     this.toolsDismissed = false;
      const k = this.agentToolKey();
      if (k) toolMemory.rememberOpen(k, tools.activeTab, {
       terminalID: toolTerminals.selectedTerminalID,
@@ -2931,7 +2933,11 @@ class Detail {
     this.relayout();
     if (!open && focus && hadKeyboardInput() && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
    },
-   closedByUser: () => { const k = this.agentToolKey(); if (k) toolMemory.forget(k); },
+   closedByUser: () => {
+    this.toolsDismissed = true;
+    const k = this.agentToolKey();
+    if (k) toolMemory.forget(k);
+   },
    previewChanged: path => { const k = this.agentToolKey(); if (k) toolMemory.rememberPreview(k, path); },
    tabsChanged: (openTabs, activeTabId) => { const k = this.agentToolKey(); if (k) toolMemory.rememberTabs(k, openTabs, activeTabId); },
    widthChanged: width => { const k = this.agentToolKey(); if (k) toolMemory.rememberWidth(k, width); },
@@ -3086,15 +3092,18 @@ class Detail {
  private restoreRememberedTools(key: string) {
   if (!this.toolsToggle || this.sidebar || !this.isChatOnScreen()) return;
   if (this.tools && !this.tools.element.hidden) return;
-  const plan = toolMemory.planRestore(key, {
-   hasPendingRequest: false,
-   narrow: this.toolsWouldOverlay(this.tools),
-  });
-  if (plan.kind !== "open") return;
+  const narrow = this.toolsWouldOverlay(this.tools);
+  const plan = toolMemory.planRestore(key, { hasPendingRequest: false, narrow });
+  // A manual close lasts for this visit, including mode changes and returning from Settings.
+  if (narrow || (plan.kind !== "open" && (this.toolsDismissed || !keepChatToolsOpen()))) return;
   this.suppressToolFocus = true;
   try {
    const tools = this.chatTools();
    if (this.toolsWouldOverlay(tools)) return;
+   if (plan.kind !== "open") {
+    tools.openStartPage({ focus: false });
+    return;
+   }
    if (plan.openTabs?.length || plan.activeTabId === "start") {
     tools.restoreState(plan);
     return;

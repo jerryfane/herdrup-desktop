@@ -4,7 +4,7 @@ import { changeTextSize, changeUIFontScale, onTextSizeChanged, textSize, uiFontS
 import { predictionMode, changePredictionMode } from "./typingPreference";
 import type { PredictionMode } from "./predictiveEcho";
 import { typingLatency, latencyLines } from "./typingLatency";
-import { chatModeOf, defaultChatMode, changeDefaultChatMode, chatShowDetails, changeChatShowDetails, onChatShowDetailsChanged } from "./chatPreference";
+import { chatModeOf, defaultChatMode, changeDefaultChatMode, chatShowDetails, changeChatShowDetails, onChatShowDetailsChanged, keepChatToolsOpen, changeKeepChatToolsOpen } from "./chatPreference";
 import { AccountSettings } from "./settingsAccounts";
 import { ACCOUNT_TITLE, HerdrUpAccountPanel } from "./herdrupAccount";
 import accountIcon from "../third_party/phosphor/web/key.svg?url";
@@ -414,17 +414,24 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     chatPreferenceLines.append(el("span", "settings-row-label", "Agents open in"), el("span", "settings-row-subtitle", "Agents without a chat open in the terminal. Topics is for omp."));
     // glyphRow("omp agents open in", systemImage: "bubble.left.and.bubble.right") (HerdrApp.swift 8198): outlined.
     chatPreferenceRow.append(glyph("bubble.left.and.bubble.right", 18), chatPreferenceLines, menuPicker(chatChoice));
-    const showDetailsRow = el("label", "settings-row"), showDetailsLines = el("span", "settings-row-lines");
-    showDetailsLines.append(el("span", "settings-row-label", "Show details"), el("span", "settings-row-subtitle", "Show every step, command and path in chat."));
-    const showDetailsSwitch = el("input", "settings-switch");
-    showDetailsSwitch.type = "checkbox"; showDetailsSwitch.id = "settings-show-details";
-    showDetailsSwitch.setAttribute("role", "switch"); showDetailsSwitch.setAttribute("aria-label", "Show details");
-    showDetailsSwitch.checked = chatShowDetails();
-    showDetailsSwitch.onchange = () => {
-      try { changeChatShowDetails(showDetailsSwitch.checked); }
-      catch (error) { showDetailsSwitch.checked = chatShowDetails(); report(error); }
-    };
-    showDetailsRow.append(glyph("doc.text", 18), showDetailsLines, showDetailsSwitch);
+    function chatSwitch(id: string, icon: string, label: string, subtitle: string, read: () => boolean, write: (value: boolean) => void) {
+      const row = el("label", "settings-row"), lines = el("span", "settings-row-lines");
+      lines.append(el("span", "settings-row-label", label), el("span", "settings-row-subtitle", subtitle));
+      const toggle = el("input", "settings-switch");
+      toggle.type = "checkbox"; toggle.id = id;
+      toggle.setAttribute("role", "switch"); toggle.setAttribute("aria-label", label);
+      toggle.checked = read();
+      toggle.onchange = () => {
+        try { write(toggle.checked); }
+        catch (error) { toggle.checked = read(); report(error); }
+      };
+      row.append(glyph(icon, 18), lines, toggle);
+      return row;
+    }
+    const keepToolsRow = chatSwitch("settings-keep-tools-open", "text.bubble", "Keep panel open",
+      "Open the right panel in every agent chat when it fits beside the conversation.", keepChatToolsOpen, changeKeepChatToolsOpen);
+    const showDetailsRow = chatSwitch("settings-show-details", "doc.text", "Show details",
+      "Show every step, command and path in chat.", chatShowDetails, changeChatShowDetails);
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
     typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows keystrokes before the server replies."));
     const typingChoice = el("select", "settings-choice"); typingChoice.setAttribute("aria-label", "Instant typing"); typingChoice.id = "settings-instant-typing";
@@ -451,7 +458,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const herd = share
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.())]) : null
       : herdRows.length ? group("YOUR HERD", herdRows) : null;
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, ...(host.chatPreferences ? [chatPreferenceRow, showDetailsRow] : []), ...(host.guestPrompts ? [guestPrompts.root] : [])]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, ...(host.chatPreferences ? [chatPreferenceRow, keepToolsRow, showDetailsRow] : []), ...(host.guestPrompts ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
