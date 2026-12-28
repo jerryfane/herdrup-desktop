@@ -4,6 +4,8 @@ import { webGuest } from "./platform";
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
 import { saveChatFile } from "./chatFileReader";
+import { fileAccessMessage } from "./chatFilePolicy";
+import { errorText } from "./errors";
 import { CommentOverlay } from "./commentOverlay";
 import {
   DEFAULT_WEB_SANDBOX_URL,
@@ -109,6 +111,7 @@ export function openInteractivePageViewer(
   };
   let narrowPanel = measureNarrowPanel();
   let stopped = false;
+  let accessDenied = false;
   let loading = false;
   let loadSeq = 0;
   let activeToken = "";
@@ -202,7 +205,7 @@ export function openInteractivePageViewer(
   }
 
   async function loadPage() {
-    if (disposed) return;
+    if (disposed || accessDenied) return;
     const seq = ++loadSeq;
     teardownFrame();
     stopped = false;
@@ -260,6 +263,14 @@ export function openInteractivePageViewer(
       }
     } catch (err) {
       if (!disposed && seq === loadSeq) {
+        const blocked = fileAccessMessage(errorText(err));
+        if (blocked) {
+          accessDenied = true;
+          commentOverlay.setActive(false);
+          bannerReload.hidden = true;
+          showBanner(blocked);
+          return;
+        }
         const raw = err instanceof Error ? err.message.trim() : "";
         const msg = raw && raw.length <= 160 && !raw.includes("\n")
           ? raw
@@ -326,6 +337,7 @@ export function openInteractivePageViewer(
   return {
     element: root,
     controls(): ViewerControl[] {
+      if (accessDenied) return [];
       const list: ViewerControl[] = [];
       if (!narrowPanel) {
         list.push({

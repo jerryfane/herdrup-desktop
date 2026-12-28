@@ -203,7 +203,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     }
   });
 
-  test("interactivePageViewer refusal banner shows one plain sentence with Save button (no dead end)", async () => {
+  test("page-only refusals allow saving but a denied file read removes page and file actions", async () => {
     const { FakeDocument, FakeElement } = await import("./fakeDom");
     const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
     const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
@@ -213,6 +213,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     G.window = doc.defaultView;
     G.HTMLElement = FakeElement;
     try {
+      let denied = false;
       const viewer = openInteractivePageViewer(
         {
           id: "f1",
@@ -227,6 +228,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
           viewToken: "tok",
           desktopBridge: {
             async openInteractivePage() {
+              if (denied) throw new Error("System files outside the workspace cannot be previewed.");
               throw new Error("This page is in a protected folder and can't open here.");
             },
             async closeInteractivePage() {},
@@ -243,6 +245,14 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       const saveBtn = root.all().find((n) => n.tagName === "button" && n.textContent === "Save");
       expect(saveBtn).toBeDefined();
       expect(saveBtn?.hidden).toBe(false);
+      const reload = root.all().find(n => n.tagName === "button" && n.textContent === "Reload")!;
+      denied = true;
+      reload.click();
+      await Bun.sleep(0);
+      expect(root.querySelector(".ipv-banner-text")?.textContent).toContain("protected system folder");
+      expect(saveBtn?.hidden).toBe(true);
+      expect(reload.hidden).toBe(true);
+      expect(viewer.controls()).toEqual([]);
       viewer.dispose();
     } finally {
       G.document = saved.document;

@@ -4,6 +4,19 @@
 
 import policy from "../internal/filepolicy/secret_filenames.json";
 
+// The bridge returns only text. These refusals also prevent saving and sharing the file.
+const accessMessages = new Map([
+  ["System files outside the workspace cannot be previewed.", "This file is in a protected system folder outside the agent’s workspace. HerdrUp can’t open, save or share it."],
+  ["Hidden files and dotfiles cannot be previewed.", "HerdrUp can’t open, save or share hidden files."],
+  ["Sensitive or secret files cannot be previewed.", "HerdrUp can’t open, save or share sensitive files."],
+  ["Symbolic link escapes the agent working directory.", "This link points outside the agent’s workspace. HerdrUp can’t open, save or share it."],
+  ["Symbolic links cannot be previewed.", "HerdrUp can’t open, save or share symbolic links."],
+]);
+
+export function fileAccessMessage(message: string): string | undefined {
+  return accessMessages.get(message);
+}
+
 /** The single-read web bridge and range viewers must accept the same documents. */
 export const DOCUMENT_SIZE_LIMITS = {
   pdf: 50 * 1024 * 1024,
