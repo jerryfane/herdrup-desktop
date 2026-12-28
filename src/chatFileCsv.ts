@@ -50,77 +50,155 @@ function countOutsideQuotes(line: string, delim: string): number {
 
 export const MAX_SHEET_CELL_CHARS = 8192;
 
-export function parseCsv(text: string, name = "Sheet 1", hintMime?: string): ParsedSheet {
+export function parseCsv(
+  text: string,
+  name = "Sheet 1",
+  hintMime?: string,
+  maxRowsOverride?: number,
+): ParsedSheet {
   const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const delim = detectDelimiter(clean, hintMime);
+  const delimCode = delim.charCodeAt(0);
+  const rowCap = maxRowsOverride ? Math.min(maxRowsOverride, MAX_SHEET_ROWS) : MAX_SHEET_ROWS;
+
   const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let inQuotes = false;
   let totalCells = 0;
   let truncated = false;
-  let limitReached = false;
-
-  const pushCell = () => {
-    if (row.length < MAX_SHEET_COLS) {
-      row.push(field);
-      totalCells++;
-    }
-    field = "";
-  };
-
-  const pushRow = () => {
-    pushCell();
-    if (rows.length < MAX_SHEET_ROWS) {
-      rows.push(row);
-    } else {
-      truncated = true;
-      limitReached = true;
-    }
-    row = [];
-  };
-
   const len = clean.length;
-  for (let i = 0; i < len; i++) {
-    if (rows.length >= MAX_SHEET_ROWS || totalCells >= MAX_SHEET_CELLS) {
+  let i = 0;
+
+  while (i < len) {
+    if (rows.length >= rowCap || totalCells >= MAX_SHEET_CELLS) {
       truncated = true;
-      limitReached = true;
       break;
     }
-    const ch = clean[i]!;
-    if (inQuotes) {
-      if (ch === "\"") {
-        if (clean[i + 1] === "\"") {
-          if (field.length < MAX_SHEET_CELL_CHARS) field += "\"";
-          else truncated = true;
+
+    const row: string[] = [];
+    while (i <= len) {
+      if (totalCells >= MAX_SHEET_CELLS) {
+        truncated = true;
+        break;
+      }
+
+      let val: string;
+      if (i < len && clean.charCodeAt(i) === 34 /* " */) {
+        i++; // skip opening quote
+        let segStart = i;
+        let parts: string[] | null = null;
+        let outLen = 0;
+        while (i < len) {
+          const code = clean.charCodeAt(i);
+          if (code === 34 /* " */) {
+            if (i + 1 < len && clean.charCodeAt(i + 1) === 34) {
+              const seg = clean.slice(segStart, i + 1);
+              if (outLen < MAX_SHEET_CELL_CHARS) {
+                const take = seg.slice(0, MAX_SHEET_CELL_CHARS - outLen);
+                if (!parts) parts = [take];
+                else parts.push(take);
+                outLen += take.length;
+                if (take.length < seg.length) truncated = true;
+              } else {
+                truncated = true;
+              }
+              i += 2;
+              segStart = i;
+              continue;
+            }
+            const seg = clean.slice(segStart, i);
+            if (!parts) {
+              if (seg.length > MAX_SHEET_CELL_CHARS) {
+                val = seg.slice(0, MAX_SHEET_CELL_CHARS);
+                truncated = true;
+              } else {
+                val = seg;
+              }
+            } else {
+              if (outLen < MAX_SHEET_CELL_CHARS) {
+                const take = seg.slice(0, MAX_SHEET_CELL_CHARS - outLen);
+                parts.push(take);
+                if (take.length < seg.length) truncated = true;
+              } else if (seg.length > 0) {
+                truncated = true;
+              }
+              val = parts.join("");
+            }
+            i++; // skip closing quote
+            // Skip any trailing chars before delimiter/newline
+            while (i < len) {
+              const c = clean.charCodeAt(i);
+              if (c === delimCode || c === 10 || c === 13) break;
+              i++;
+            }
+            break;
+          }
           i++;
-        } else {
-          inQuotes = false;
+        }
+        // Unterminated quote at EOF
+        if (i >= len && parts === null) {
+          const seg = clean.slice(segStart, i);
+          if (seg.length > MAX_SHEET_CELL_CHARS) {
+            val = seg.slice(0, MAX_SHEET_CELL_CHARS);
+            truncated = true;
+          } else {
+            val = seg;
+          }
+        } else if (parts !== null && val! === undefined) {
+          const seg = clean.slice(segStart, i);
+          if (outLen < MAX_SHEET_CELL_CHARS) parts.push(seg.slice(0, MAX_SHEET_CELL_CHARS - outLen));
+          val = parts.join("");
         }
       } else {
-        if (field.length < MAX_SHEET_CELL_CHARS) field += ch;
-        else truncated = true;
+        const fieldStart = i;
+        while (i < len) {
+          const code = clean.charCodeAt(i);
+          if (code === delimCode || code === 10 || code === 13) break;
+          i++;
+        }
+        const fieldLen = i - fieldStart;
+        if (fieldLen > MAX_SHEET_CELL_CHARS) {
+          val = clean.slice(fieldStart, fieldStart + MAX_SHEET_CELL_CHARS);
+          truncated = true;
+        } else {
+          val = clean.slice(fieldStart, i);
+        }
       }
-      continue;
+
+      if (row.length < MAX_SHEET_COLS) {
+        row.push(val!);
+        totalCells++;
+      }
+
+      if (i >= len) {
+        break;
+      }
+      const sep = clean.charCodeAt(i);
+      if (sep === delimCode) {
+        i++;
+        if (i === len) {
+          // Trailing delimiter produces an empty final field on this row.
+          if (row.length < MAX_SHEET_COLS) {
+            row.push("");
+            totalCells++;
+          }
+          break;
+        }
+        continue;
+      }
+      if (sep === 13 /* \r */) {
+        i++;
+        if (i < len && clean.charCodeAt(i) === 10 /* \n */) i++;
+        break;
+      }
+      if (sep === 10 /* \n */) {
+        i++;
+        break;
+      }
+      break;
     }
-    if (ch === "\"" && field.length === 0) {
-      inQuotes = true;
-    } else if (ch === delim) {
-      pushCell();
-    } else if (ch === "\r") {
-      if (clean[i + 1] === "\n") i++;
-      pushRow();
-    } else if (ch === "\n") {
-      pushRow();
-    } else {
-      if (field.length < MAX_SHEET_CELL_CHARS) field += ch;
-      else truncated = true;
-    }
+
+    rows.push(row);
   }
 
-  if (!limitReached && (field.length > 0 || row.length > 0)) {
-    pushRow();
-  }
   // Drop trailing empty line from final newline.
   while (rows.length > 1) {
     const last = rows[rows.length - 1]!;

@@ -11,7 +11,8 @@ export const MAX_PDF_PAGES = 500;
 export const MAX_PDF_CANVAS_SIDE = 4096;
 export const MAX_PDF_CANVAS_PIXELS = MAX_PDF_CANVAS_SIDE * MAX_PDF_CANVAS_SIDE;
 const MAX_PDF_RANGE_CHUNK_BYTES = 1024 * 1024; // 1 MiB server cap per fs.read_range call
-const PDF_RANGE_CHUNK_SIZE = 512 * 1024; // 512 KiB pdf.js chunk granularity
+const PDF_RANGE_CHUNK_SIZE = 256 * 1024; // 256 KiB pdf.js chunk granularity for fast header/xref reads
+const PDF_RANGE_CONCURRENCY = 4;
 const MAX_PDF_SINGLE_RANGE_BYTES = 50 * 1024 * 1024; // Matches FILE_SIZE_LIMITS.pdf
 const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5];
 
@@ -149,9 +150,11 @@ export function attachPdfRangeTransport(
   initialVersion: string,
   signal: AbortSignal,
   onError: (err: unknown) => void,
+  onProgress?: (loadedBytes: number, totalSize: number) => void,
 ): void {
   let version = initialVersion;
   let failed = false;
+  let cumulativeRead = 0;
   const onAbort = () => {
     try { transport.abort?.(); } catch {}
   };
@@ -174,37 +177,56 @@ export function attachPdfRangeTransport(
       if (expectedLen > MAX_PDF_SINGLE_RANGE_BYTES) {
         throw new Error(`Requested PDF range (${expectedLen} bytes) exceeds the viewer limit.`);
       }
-      const pieces: Uint8Array[] = [];
+      const numSub = Math.ceil(expectedLen / MAX_PDF_RANGE_CHUNK_BYTES);
+      const pieces = new Array<Uint8Array>(numSub);
       let totalRead = 0;
-      let cursor = start;
-      while (cursor < targetEnd) {
-        if (signal.aborted || failed) return;
-        const want = Math.min(MAX_PDF_RANGE_CHUNK_BYTES, targetEnd - cursor);
-        const res = await source.readRange(file, cursor, want, version, signal);
+
+      if (numSub === 1) {
+        const res = await source.readRange(file, start, expectedLen, version, signal);
         if (signal.aborted || failed) return;
         if (res.version) version = res.version;
-        if (res.bytes.length > 0) {
-          const take = Math.min(res.bytes.length, targetEnd - cursor);
-          pieces.push(take === res.bytes.length ? res.bytes : res.bytes.subarray(0, take));
-          totalRead += take;
-          cursor += take;
-        }
-        if (res.eof || cursor >= targetEnd) break;
-        if (res.bytes.length === 0) {
-          throw new Error("Unexpected empty range read.");
-        }
+        const take = Math.min(res.bytes.length, expectedLen);
+        if (take === 0) throw new Error("Unexpected empty range read.");
+        pieces[0] = take === res.bytes.length ? res.bytes : res.bytes.subarray(0, take);
+        totalRead = take;
+        cumulativeRead += take;
+        onProgress?.(cumulativeRead, totalSize);
+      } else {
+        let nextIdx = 0;
+        const worker = async () => {
+          while (true) {
+            if (signal.aborted || failed) return;
+            const idx = nextIdx++;
+            if (idx >= numSub) return;
+            const subStart = start + idx * MAX_PDF_RANGE_CHUNK_BYTES;
+            const want = Math.min(MAX_PDF_RANGE_CHUNK_BYTES, targetEnd - subStart);
+            const res = await source.readRange(file, subStart, want, version, signal);
+            if (signal.aborted || failed) return;
+            if (res.version) version = res.version;
+            const take = Math.min(res.bytes.length, want);
+            if (take > 0) {
+              pieces[idx] = take === res.bytes.length ? res.bytes : res.bytes.subarray(0, take);
+              totalRead += take;
+              cumulativeRead += take;
+              onProgress?.(cumulativeRead, totalSize);
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(PDF_RANGE_CONCURRENCY, numSub) }, () => worker()));
+        if (signal.aborted || failed) return;
       }
-      if (signal.aborted || failed) return;
+
       if (totalRead === 0) {
         throw new Error("Unexpected empty range read.");
       }
       let joined: Uint8Array;
-      if (pieces.length === 1) {
-        joined = pieces[0]!;
+      if (pieces.length === 1 && pieces[0]) {
+        joined = pieces[0];
       } else {
         joined = new Uint8Array(totalRead);
         let pos = 0;
         for (const p of pieces) {
+          if (!p) continue;
           joined.set(p, pos);
           pos += p.length;
         }
@@ -224,6 +246,7 @@ async function openPdfDocument(
   file: ChatFile,
   signal: AbortSignal,
   onRangeError?: (err: unknown) => void,
+  onProgress?: (loadedBytes: number, totalSize: number) => void,
 ): Promise<{ doc: PdfDoc; task: PdfTask; cachedBytes?: Uint8Array }> {
   const source = getChatFileSource();
   const assetOpts = pdfjsAssetUrls();
@@ -239,7 +262,19 @@ async function openPdfDocument(
   }
 
   if (statSize > 1024 * 1024 && typeof pdfjs.PDFDataRangeTransport === "function") {
-    const rangeTransport = new pdfjs.PDFDataRangeTransport(statSize, null);
+    // Prefetch first chunk so pdf.js skips the initial header round-trip.
+    let initialData: Uint8Array | null = null;
+    try {
+      const first = await source.readRange(file, 0, Math.min(PDF_RANGE_CHUNK_SIZE, statSize), version, signal);
+      if (first.version) version = first.version;
+      if (first.bytes.length > 0) {
+        initialData = first.bytes;
+        onProgress?.(first.bytes.length, statSize);
+      }
+    } catch {
+      initialData = null;
+    }
+    const rangeTransport = new pdfjs.PDFDataRangeTransport(statSize, initialData);
     let task: PdfTask | null = null;
     let rejectOpen: ((err: unknown) => void) | null = null;
     const rangeErrorPromise = new Promise<never>((_resolve, reject) => {
@@ -252,7 +287,7 @@ async function openPdfDocument(
       if (task) void task.destroy();
       rejectOpen?.(err);
       onRangeError?.(err);
-    });
+    }, onProgress);
     task = pdfjs.getDocument({
       range: rangeTransport,
       rangeChunkSize: PDF_RANGE_CHUNK_SIZE,
@@ -265,7 +300,7 @@ async function openPdfDocument(
     return { doc, task };
   }
 
-  const loaded = await loadFileBytes(file, signal);
+  const loaded = await loadFileBytes(file, signal, onProgress);
   const copy = new Uint8Array(loaded.bytes.length);
   copy.set(loaded.bytes);
   const task = pdfjs.getDocument({
@@ -326,12 +361,14 @@ export function createPdfViewer(
   const pageNodes: HTMLElement[] = [];
   let io: IntersectionObserver | null = null;
 
-  const showLoading = () => {
+  let loadingMsgEl: HTMLParagraphElement | null = null;
+  const showLoading = (msg = "Opening PDF…") => {
     const loading = document.createElement("div");
     loading.className = "cf-state";
     const loadingMsg = document.createElement("p");
     loadingMsg.className = "cf-state-msg";
-    loadingMsg.textContent = "Opening PDF…";
+    loadingMsg.textContent = msg;
+    loadingMsgEl = loadingMsg;
     loading.append(loadingMsg);
     root.replaceChildren(loading);
   };
@@ -604,9 +641,22 @@ export function createPdfViewer(
     try {
       const pdfjs = await loadPdfJs();
       if (disposed || seq !== loadSeq) return;
-      const opened = await openPdfDocument(pdfjs, file, abort.signal, err => {
-        if (seq === loadSeq) showBroken(err);
-      });
+      const opened = await openPdfDocument(
+        pdfjs,
+        file,
+        abort.signal,
+        err => {
+          if (seq === loadSeq) showBroken(err);
+        },
+        (loadedCount, total) => {
+          if (disposed || seq !== loadSeq || !loadingMsgEl) return;
+          const kb = loadedCount >= 1024 * 1024
+            ? `${(loadedCount / (1024 * 1024)).toFixed(1)} MB`
+            : `${Math.max(1, Math.round(loadedCount / 1024))} KB`;
+          const totalMb = total >= 1024 * 1024 ? ` of ${(total / (1024 * 1024)).toFixed(1)} MB` : "";
+          loadingMsgEl.textContent = `Opening PDF… (${kb}${totalMb} read)`;
+        },
+      );
       if (disposed || seq !== loadSeq) {
         void opened.task.destroy();
         return;
@@ -655,8 +705,11 @@ export function createPdfViewer(
         pageHost.style.height = "700px";
         pageNodes.push(pageHost);
         scroller.append(pageHost);
-        io?.observe(pageHost);
       }
+      // Render page 1 first before observing subsequent pages so page 1 never competes with page 2.
+      await renderPage(1);
+      if (disposed || seq !== loadSeq) return;
+      for (const pageHost of pageNodes) io?.observe(pageHost);
 
       await renderPage(1);
       if (totalPages > 1) void renderPage(2);

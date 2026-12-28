@@ -185,6 +185,8 @@ export function getCachedFileBytes(file: ChatFile): FileFullResult | null {
   return byteCache.get(cacheKey(file)) ?? null;
 }
 
+const RANGE_CONCURRENCY = 4;
+
 export async function readFullViaRanges(
   source: ChatFileByteSource,
   file: ChatFile,
@@ -198,30 +200,89 @@ export async function readFullViaRanges(
     if (st.size > maxBytes) {
       throw new Error(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
     }
+    const version = st.version;
+    const total = st.size;
+
+    // Known multi-chunk size: pipeline up to RANGE_CONCURRENCY range reads in parallel.
+    if (total > RANGE_CHUNK_BYTES) {
+      const numChunks = Math.ceil(total / RANGE_CHUNK_BYTES);
+      const chunks = new Array<Uint8Array>(numChunks);
+      let nextIdx = 0;
+      let loadedBytes = 0;
+      let fileChanged = false;
+      let firstError: unknown = null;
+
+      const worker = async () => {
+        while (!fileChanged && !firstError) {
+          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          const idx = nextIdx++;
+          if (idx >= numChunks) return;
+          const offset = idx * RANGE_CHUNK_BYTES;
+          const want = Math.min(RANGE_CHUNK_BYTES, total - offset);
+          try {
+            const res = await source.readRange(file, offset, want, version, signal);
+            if (res.size > maxBytes) {
+              throw new Error(`This file (${formatFileSize(res.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+            }
+            chunks[idx] = res.bytes;
+            loadedBytes += res.bytes.length;
+            onProgress?.(Math.min(loadedBytes, total), total);
+          } catch (err) {
+            if (!retry && err instanceof Error && err.message === "file_changed") {
+              fileChanged = true;
+              return;
+            }
+            firstError = err;
+            return;
+          }
+        }
+      };
+
+      const workers = Array.from({ length: Math.min(RANGE_CONCURRENCY, numChunks) }, () => worker());
+      await Promise.all(workers);
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (fileChanged) return attempt(true);
+      if (firstError) throw firstError;
+
+      let totalLen = 0;
+      for (const c of chunks) if (c) totalLen += c.length;
+      if (totalLen > maxBytes) {
+        throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      }
+      const merged = new Uint8Array(totalLen);
+      let pos = 0;
+      for (const c of chunks) {
+        if (!c) continue;
+        merged.set(c, pos);
+        pos += c.length;
+      }
+      return { bytes: merged, mime: st.mime || file.mime, size: merged.length, version };
+    }
+
     const parts: Uint8Array[] = [];
     let offset = 0;
-    let version = st.version;
-    let total = st.size;
+    let curVersion = version;
+    let curTotal = total;
     while (true) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       let chunk: FileRangeResult;
       try {
-        chunk = await source.readRange(file, offset, RANGE_CHUNK_BYTES, version, signal);
+        chunk = await source.readRange(file, offset, RANGE_CHUNK_BYTES, curVersion, signal);
       } catch (err) {
         if (!retry && err instanceof Error && err.message === "file_changed") {
           return attempt(true);
         }
         throw err;
       }
-      if (chunk.version) version = chunk.version;
+      if (chunk.version) curVersion = chunk.version;
       if (chunk.size > maxBytes) {
         throw new Error(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
       }
-      total = chunk.size || total;
+      curTotal = chunk.size || curTotal;
       if (chunk.bytes.length > 0) {
         parts.push(chunk.bytes);
         offset += chunk.bytes.length;
-        onProgress?.(offset, total);
+        onProgress?.(offset, curTotal);
       }
       if (offset > maxBytes) {
         throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
@@ -234,7 +295,7 @@ export async function readFullViaRanges(
       merged.set(p, pos);
       pos += p.length;
     }
-    return { bytes: merged, mime: st.mime || file.mime, size: merged.length, version };
+    return { bytes: merged, mime: st.mime || file.mime, size: merged.length, version: curVersion };
   };
   return attempt(false);
 }

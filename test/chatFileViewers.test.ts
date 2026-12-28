@@ -791,4 +791,60 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       setChatFileSource(null);
     }
   });
+
+  test("large CSV renders first rows before full download completes and shows visible progress", async () => {
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+    const enc = new TextEncoder();
+    const header = "id,name,amount\n";
+    const row = "1001,widget_alpha,42.50\n";
+    const body = header + row.repeat(20_000); // ~480 KiB (> 256 KiB preview threshold)
+    const fullBytes = enc.encode(body);
+
+    let releaseSecondRead!: () => void;
+    const secondReadGate = new Promise<void>(resolve => { releaseSecondRead = resolve; });
+    const reads: Array<[number, number]> = [];
+    let readCallCount = 0;
+
+    setChatFileSource({
+      async stat() { return { size: fullBytes.length, mime: "text/csv", version: "v1" }; },
+      async readRange(_file, offset, length) {
+        readCallCount++;
+        reads.push([offset, length]);
+        if (readCallCount > 1) await secondReadGate;
+        const slice = fullBytes.subarray(offset, Math.min(fullBytes.length, offset + length));
+        return { bytes: slice, size: fullBytes.length, eof: offset + slice.length >= fullBytes.length, version: "v1" };
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("big.csv", { paneId: "p1", hostId: "h1", mime: "text/csv", size: fullBytes.length });
+      const viewer = openViewer(file);
+      await Bun.sleep(25);
+
+      // First rows MUST already be rendered as a real table BEFORE the second chunk resolves!
+      const allNodes = (viewer.element as unknown as FakeElement).all();
+      const table = allNodes.find(n => n.tagName === "table");
+      expect(table).toBeDefined();
+      const statusText = allNodes.find(n => n.className.includes("cf-sheet-status"))?.textContent ?? "";
+      expect(statusText.toLowerCase()).toContain("loading");
+      expect(reads.length).toBeGreaterThanOrEqual(1);
+      expect(reads[0]![0]).toBe(0);
+      expect(reads[0]![1]).toBeLessThan(fullBytes.length);
+
+      // Now let the rest finish; full row count replaces the loading status.
+      releaseSecondRead();
+      await Bun.sleep(40);
+      const finalStatus = (viewer.element as unknown as FakeElement).all().find(n => n.className.includes("cf-sheet-status"))?.textContent ?? "";
+      expect(finalStatus).toContain("20,000");
+      expect(finalStatus.toLowerCase()).not.toContain("loading");
+
+      viewer.dispose();
+    } finally {
+      releaseSecondRead?.();
+      docAny.createDocumentFragment = origFrag;
+      setChatFileSource(null);
+    }
+  });
 });

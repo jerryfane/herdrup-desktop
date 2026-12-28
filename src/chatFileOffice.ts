@@ -159,10 +159,169 @@ function formatExcelSerialDate(serial: number, date1904: boolean): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-export async function parseXlsx(
+function unescapeXmlEntities(s: string): string {
+  if (!s.includes("&")) return s;
+  return s.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g, (m, hex, dec, named) => {
+    if (named === "amp") return "&";
+    if (named === "lt") return "<";
+    if (named === "gt") return ">";
+    if (named === "quot") return "\"";
+    if (named === "apos") return "'";
+    const code = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+    if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return m;
+    try { return String.fromCodePoint(code); } catch { return m; }
+  });
+}
+
+/** Fast zero-DOM scanner for xl/sharedStrings.xml: avoids building millions of DOM nodes on large workbooks. */
+function scanSharedStringsXml(xml: string): string[] {
+  const out: string[] = [];
+  const siRe = /<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g;
+  const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+  let siMatch: RegExpExecArray | null;
+  while ((siMatch = siRe.exec(xml)) !== null) {
+    const body = siMatch[1]!;
+    if (!body.includes("<t")) {
+      out.push("");
+      continue;
+    }
+    tRe.lastIndex = 0;
+    let first: string | null = null;
+    let parts: string[] | null = null;
+    let tMatch: RegExpExecArray | null;
+    while ((tMatch = tRe.exec(body)) !== null) {
+      const piece = unescapeXmlEntities(tMatch[1]!);
+      if (first === null) first = piece;
+      else {
+        if (!parts) parts = [first, piece];
+        else parts.push(piece);
+      }
+    }
+    out.push(parts ? parts.join("") : (first ?? ""));
+  }
+  return out;
+}
+
+function readXmlAttr(attrs: string, name: string): string {
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`);
+  const m = re.exec(attrs);
+  return m ? m[1]! : "";
+}
+
+/** Fast zero-DOM scanner for xl/worksheets/sheetN.xml. */
+function scanXlsxSheetXml(
+  xml: string,
+  name: string,
+  sharedStrings: readonly string[],
+  dateStyleIndices: ReadonlySet<number>,
+  date1904: boolean,
+  maxRows: number,
+  maxCols: number,
+  remainingCells: number,
+): { sheet: ParsedSheet; cellsRead: number } {
+  const dataStart = xml.indexOf("<sheetData");
+  if (dataStart < 0) {
+    return { sheet: { name, rows: [], truncated: false }, cellsRead: 0 };
+  }
+  const openEnd = xml.indexOf(">", dataStart);
+  if (openEnd < 0 || xml.charCodeAt(openEnd - 1) === 47 /* / */) {
+    return { sheet: { name, rows: [], truncated: false }, cellsRead: 0 };
+  }
+  const dataEnd = xml.indexOf("</sheetData>", openEnd);
+  const body = dataEnd >= 0 ? xml.slice(openEnd + 1, dataEnd) : xml.slice(openEnd + 1);
+
+  const rows: string[][] = [];
+  let truncated = false;
+  let cellsRead = 0;
+
+  const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+  const vRe = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/;
+  const fRe = /<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/;
+  const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowRe.exec(body)) !== null) {
+    if (rows.length >= maxRows || cellsRead >= remainingCells) {
+      truncated = true;
+      break;
+    }
+    const rowBody = rowMatch[1]!;
+    const outRow: string[] = [];
+    let nextCol = 0;
+    cellRe.lastIndex = 0;
+    let cMatch: RegExpExecArray | null;
+    while ((cMatch = cellRe.exec(rowBody)) !== null) {
+      const attrs = cMatch[1]!;
+      const cBody = cMatch[2];
+      const ref = readXmlAttr(attrs, "r");
+      const colIdx = ref ? colRefToIndex(ref) : nextCol;
+      nextCol = colIdx + 1;
+      if (colIdx >= maxCols) continue;
+      if (cBody === undefined) continue;
+
+      const type = readXmlAttr(attrs, "t");
+      const styleStr = readXmlAttr(attrs, "s");
+      const styleIdx = styleStr ? Number(styleStr) : NaN;
+      let val = "";
+      if (type === "s") {
+        const vm = vRe.exec(cBody);
+        const sIdx = vm ? Number(vm[1]) : -1;
+        val = Number.isInteger(sIdx) && sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx]! : "";
+      } else if (type === "inlineStr") {
+        tRe.lastIndex = 0;
+        const parts: string[] = [];
+        let tm: RegExpExecArray | null;
+        while ((tm = tRe.exec(cBody)) !== null) parts.push(unescapeXmlEntities(tm[1]!));
+        val = parts.join("");
+      } else if (type === "b") {
+        const vm = vRe.exec(cBody);
+        val = vm && vm[1] === "1" ? "TRUE" : "FALSE";
+      } else {
+        const vm = vRe.exec(cBody);
+        const vText = vm ? unescapeXmlEntities(vm[1]!) : "";
+        if (vText !== "") {
+          if ((!type || type === "n") && Number.isInteger(styleIdx) && dateStyleIndices.has(styleIdx)) {
+            const num = Number(vText);
+            val = Number.isFinite(num) ? formatExcelSerialDate(num, date1904) : vText;
+          } else {
+            val = vText;
+          }
+        } else {
+          const fm = fRe.exec(cBody);
+          const fText = fm ? unescapeXmlEntities(fm[1]!).trim() : "";
+          if (fText) val = fText.startsWith("=") ? fText : `=${fText}`;
+        }
+      }
+
+      if (val.length > MAX_SHEET_CELL_CHARS) {
+        val = val.slice(0, MAX_SHEET_CELL_CHARS);
+        truncated = true;
+      }
+      while (outRow.length < colIdx) outRow.push("");
+      outRow[colIdx] = val;
+      cellsRead++;
+      if (cellsRead >= remainingCells) {
+        truncated = true;
+        break;
+      }
+    }
+    rows.push(outRow);
+  }
+  return { sheet: { name, rows, truncated }, cellsRead };
+}
+
+export interface LazyXlsxWorkbook {
+  readonly sheetNames: readonly string[];
+  loadSheet(index: number, maxRowsOverride?: number): Promise<ParsedSheet>;
+}
+
+/** Open an XLSX workbook and parse only shared metadata (workbook, rels, styles, sharedStrings).
+ *  Individual sheets are inflated and scanned on demand so Sheet 1 renders immediately. */
+export async function openXlsxWorkbook(
   bytes: Uint8Array,
   opts: { maxSheets?: number; maxRows?: number; maxCols?: number } = {},
-): Promise<ParsedSheet[]> {
+): Promise<LazyXlsxWorkbook> {
   const maxSheets = Math.min(opts.maxSheets ?? MAX_XLSX_SHEETS, MAX_XLSX_SHEETS);
   const maxRows = Math.min(opts.maxRows ?? MAX_SHEET_ROWS, MAX_SHEET_ROWS);
   const maxCols = Math.min(opts.maxCols ?? MAX_SHEET_COLS, MAX_SHEET_COLS);
@@ -175,87 +334,52 @@ export async function parseXlsx(
   const wbPr = elementsByLocalName(wbDoc, "workbookPr")[0];
   const date1904 = wbPr ? attrAny(wbPr, "date1904") === "1" || attrAny(wbPr, "date1904") === "true" : false;
 
-  const sharedStrings: string[] = [];
   const ssXml = await zip.readText("xl/sharedStrings.xml");
-  if (ssXml) {
-    const ssDoc = parseXml(ssXml);
-    for (const si of elementsByLocalName(ssDoc, "si")) {
-      const texts = elementsByLocalName(si, "t").map(t => t.textContent ?? "");
-      sharedStrings.push(texts.join(""));
-    }
-  }
+  const sharedStrings = ssXml ? scanSharedStringsXml(ssXml) : [];
 
   const sheetEls = elementsByLocalName(wbDoc, "sheet").slice(0, maxSheets);
-  const sheets: ParsedSheet[] = [];
-  let totalCells = 0;
-
-  for (let idx = 0; idx < sheetEls.length; idx++) {
-    const sEl = sheetEls[idx]!;
+  const sheetDefs = sheetEls.map((sEl, idx) => {
     const name = attrAny(sEl, "name") || `Sheet ${idx + 1}`;
     const rId = attrAny(sEl, "id");
     const target = rels.get(rId) ?? `xl/worksheets/sheet${idx + 1}.xml`;
-    const sheetXml = await zip.readText(target);
-    if (!sheetXml) continue;
+    return { name, target };
+  });
 
-    const sheetDoc = parseXml(sheetXml);
-    const rowEls = elementsByLocalName(sheetDoc, "row");
-    const rows: string[][] = [];
-    let truncated = false;
-
-    for (const rowEl of rowEls) {
-      if (rows.length >= maxRows || totalCells >= MAX_SHEET_CELLS) {
-        truncated = true;
-        break;
-      }
-      const cells = directChildrenByLocalName(rowEl, "c");
-      const outRow: string[] = [];
-      let nextCol = 0;
-      for (const c of cells) {
-        const ref = attrAny(c, "r");
-        const colIdx = ref ? colRefToIndex(ref) : nextCol;
-        nextCol = colIdx + 1;
-        if (colIdx >= maxCols) continue;
-
-        const type = attrAny(c, "t");
-        const styleIdx = Number(attrAny(c, "s"));
-        let val = "";
-        if (type === "s") {
-          const v = firstChildByLocalName(c, "v")?.textContent ?? "";
-          const sIdx = Number(v);
-          val = Number.isInteger(sIdx) && sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx]! : "";
-        } else if (type === "inlineStr") {
-          val = elementsByLocalName(c, "t").map(t => t.textContent ?? "").join("");
-        } else if (type === "b") {
-          val = firstChildByLocalName(c, "v")?.textContent === "1" ? "TRUE" : "FALSE";
-        } else {
-          const vText = firstChildByLocalName(c, "v")?.textContent ?? "";
-          if (vText !== "") {
-            if ((!type || type === "n") && Number.isInteger(styleIdx) && dateStyleIndices.has(styleIdx)) {
-              const num = Number(vText);
-              val = Number.isFinite(num) ? formatExcelSerialDate(num, date1904) : vText;
-            } else {
-              val = vText;
-            }
-          } else {
-            const fText = firstChildByLocalName(c, "f")?.textContent?.trim() ?? "";
-            if (fText) val = fText.startsWith("=") ? fText : `=${fText}`;
-          }
-        }
-
-        if (val.length > MAX_SHEET_CELL_CHARS) {
-          val = val.slice(0, MAX_SHEET_CELL_CHARS);
-          truncated = true;
-        }
-        while (outRow.length < colIdx) outRow.push("");
-        outRow[colIdx] = val;
-        totalCells++;
-      }
-      rows.push(outRow);
-    }
-
-    sheets.push({ name, rows, truncated });
+  if (sheetDefs.length === 0) {
+    throw new Error("No readable sheets were found in this file.");
   }
 
+  const cache = new Map<number, ParsedSheet>();
+
+  return {
+    sheetNames: sheetDefs.map(d => d.name),
+    async loadSheet(index: number, maxRowsOverride?: number): Promise<ParsedSheet> {
+      const def = sheetDefs[index];
+      if (!def) throw new Error("Sheet index out of range.");
+      if (!maxRowsOverride && cache.has(index)) return cache.get(index)!;
+      const sheetXml = await zip.readText(def.target);
+      if (!sheetXml) {
+        const empty: ParsedSheet = { name: def.name, rows: [], truncated: false };
+        if (!maxRowsOverride) cache.set(index, empty);
+        return empty;
+      }
+      const cap = maxRowsOverride ? Math.min(maxRowsOverride, maxRows) : maxRows;
+      const { sheet } = scanXlsxSheetXml(sheetXml, def.name, sharedStrings, dateStyleIndices, date1904, cap, maxCols, MAX_SHEET_CELLS);
+      if (!maxRowsOverride) cache.set(index, sheet);
+      return sheet;
+    },
+  };
+}
+
+export async function parseXlsx(
+  bytes: Uint8Array,
+  opts: { maxSheets?: number; maxRows?: number; maxCols?: number } = {},
+): Promise<ParsedSheet[]> {
+  const wb = await openXlsxWorkbook(bytes, opts);
+  const sheets: ParsedSheet[] = [];
+  for (let i = 0; i < wb.sheetNames.length; i++) {
+    sheets.push(await wb.loadSheet(i));
+  }
   if (sheets.length === 0) {
     throw new Error("No readable sheets were found in this file.");
   }

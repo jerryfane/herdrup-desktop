@@ -26,7 +26,7 @@ import { attachImageZoom } from "./imageZoom";
 import { accessibilityLabel, sanitizeSVG, svgVariables } from "./svgDiagram";
 import { createPdfViewer, renderPdfThumbnail } from "./chatFilePdf";
 import { parseCsv, type ParsedSheet } from "./chatFileCsv";
-import { parseDocx, parsePptx, parseXlsx, type DocRun } from "./chatFileOffice";
+import { openXlsxWorkbook, parseDocx, parsePptx, parseXlsx, type DocRun, type LazyXlsxWorkbook } from "./chatFileOffice";
 import { openZip } from "./chatFileZip";
 import { ChatFilePreview, decodeTextBytes } from "./chatFilePreview";
 import { errorText } from "./errors";
@@ -347,11 +347,21 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
 
   let scrollCleanup: (() => void) | null = null;
 
-  const renderActiveSheet = () => {
+  const CSV_PREVIEW_BYTES = 256 * 1024;
+  let lazyWorkbook: LazyXlsxWorkbook | null = null;
+  let loadingProgressSuffix = "";
+
+  const updateStatusBar = (sheet: ParsedSheet, colCount: number, dataRowCount: number) => {
+    const rowLabel = `${dataRowCount.toLocaleString()} row${dataRowCount === 1 ? "" : "s"}`;
+    const colLabel = `${colCount} column${colCount === 1 ? "" : "s"}`;
+    const suffix = loadingProgressSuffix || (sheet.truncated ? " · showing first rows" : "");
+    statusBar.textContent = `${rowLabel} · ${colLabel}${suffix}`;
+  };
+
+  const renderSheetNow = (sheet: ParsedSheet, preserveScroll = false) => {
+    const prevScrollTop = preserveScroll ? wrap.scrollTop : 0;
     scrollCleanup?.();
     scrollCleanup = null;
-    const sheet = sheets[activeIndex];
-    if (!sheet) return;
 
     const headerRow = sheet.rows[0] ?? [];
     const dataRows = sheet.rows.slice(1);
@@ -391,7 +401,7 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
     const tbody = document.createElement("tbody");
     table.append(thead, tbody);
     wrap.replaceChildren(table);
-    wrap.scrollTop = 0;
+    wrap.scrollTop = prevScrollTop;
 
     const makeRow = (rowIndex: number, cells: readonly string[]): HTMLTableRowElement => {
       const tr = document.createElement("tr");
@@ -452,10 +462,13 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
       renderWindow();
     }
 
-    const rowLabel = `${dataRows.length.toLocaleString()} row${dataRows.length === 1 ? "" : "s"}`;
-    const colLabel = `${colCount} column${colCount === 1 ? "" : "s"}`;
-    const suffix = sheet.truncated ? " · showing first rows" : "";
-    statusBar.textContent = `${rowLabel} · ${colLabel}${suffix}`;
+    updateStatusBar(sheet, colCount, dataRows.length);
+  };
+
+  const renderActiveSheet = () => {
+    const sheet = sheets[activeIndex];
+    if (!sheet) return;
+    renderSheetNow(sheet, false);
   };
 
   const loadSheet = async () => {
@@ -465,17 +478,81 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
     abort = new AbortController();
     broken = false;
     activeIndex = 0;
+    lazyWorkbook = null;
+    loadingProgressSuffix = "";
     renderMessageState(root, "", "Opening table…");
+    const updateLoadingProgress = (loadedCount: number, total: number) => {
+      if (disposed || seq !== loadSeq) return;
+      const msgEl = root.querySelector<HTMLElement>(".cf-state-msg");
+      if (!msgEl) return;
+      if (total > 0) {
+        const pct = Math.min(100, Math.round((loadedCount / total) * 100));
+        msgEl.textContent = `Opening table… (${formatFileSize(loadedCount)} / ${formatFileSize(total)}, ${pct}%)`;
+      } else {
+        msgEl.textContent = `Opening table… (${formatFileSize(loadedCount)})`;
+      }
+    };
     notify();
 
     try {
-      const loaded = await loadFileBytes(file, abort.signal);
+      const lower = file.path.toLowerCase();
+      const isXlsx = lower.endsWith(".xlsx") || file.mime.includes("spreadsheetml");
+
+      // Fast first-rows streaming for large CSV/TSV files: render first 256 KiB immediately
+      // without waiting for the full file download.
+      if (!isXlsx) {
+        const source = getChatFileSource();
+        if (!source.readAll) {
+          let st: { size: number; mime: string; version: string } | null = null;
+          try { st = await source.stat(file, abort.signal); } catch { st = null; }
+          if (disposed || seq !== loadSeq) return;
+          if (st && st.size > CSV_PREVIEW_BYTES) {
+            const firstChunk = await source.readRange(file, 0, CSV_PREVIEW_BYTES, st.version, abort.signal);
+            if (disposed || seq !== loadSeq) return;
+            let previewText = decodeTextBytes(firstChunk.bytes);
+            if (!firstChunk.eof) {
+              const lastNl = previewText.lastIndexOf("\n");
+              if (lastNl > 0) previewText = previewText.slice(0, lastNl);
+            }
+            const previewSheet = parseCsv(previewText, file.title || "Table", file.mime);
+            sheets = [previewSheet];
+            const pct0 = Math.min(99, Math.round((firstChunk.bytes.length / st.size) * 100));
+            loadingProgressSuffix = ` · loading full file (${pct0}%)…`;
+            root.replaceChildren(wrap, statusBar);
+            renderSheetNow(previewSheet, false);
+            notify();
+
+            // Load full file in the background with live progress, then swap seamlessly.
+            const loaded = await loadFileBytes(file, abort.signal, (done, total) => {
+              if (disposed || seq !== loadSeq) return;
+              const pct = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 0;
+              loadingProgressSuffix = ` · loading full file (${pct}%)…`;
+              const rowCount = Math.max(0, previewSheet.rows.length - 1);
+              const colCount = Math.max(1, previewSheet.rows[0]?.length ?? 1);
+              updateStatusBar(previewSheet, colCount, rowCount);
+            });
+            if (disposed || seq !== loadSeq) return;
+            loadedBytes = loaded.bytes;
+            loadingProgressSuffix = "";
+            const fullText = decodeTextBytes(loaded.bytes);
+            sheets = [parseCsv(fullText, file.title || "Table", file.mime)];
+            renderSheetNow(sheets[0]!, true);
+            notify();
+            return;
+          }
+        }
+      }
+
+      const loaded = await loadFileBytes(file, abort.signal, updateLoadingProgress);
       if (disposed || seq !== loadSeq) return;
       loadedBytes = loaded.bytes;
 
-      const lower = file.path.toLowerCase();
-      if (lower.endsWith(".xlsx") || file.mime.includes("spreadsheetml")) {
-        sheets = await parseXlsx(loaded.bytes);
+      if (isXlsx) {
+        lazyWorkbook = await openXlsxWorkbook(loaded.bytes);
+        if (disposed || seq !== loadSeq) return;
+        const firstSheet = await lazyWorkbook.loadSheet(0);
+        if (disposed || seq !== loadSeq) return;
+        sheets = lazyWorkbook.sheetNames.map((n, i) => (i === 0 ? firstSheet : { name: n, rows: [], truncated: false }));
       } else {
         const text = decodeTextBytes(loaded.bytes);
         sheets = [parseCsv(text, file.title || "Table", file.mime)];
@@ -494,6 +571,16 @@ function createSheetViewer(file: ChatFile): ChatFileViewer {
             activeIndex = i;
             for (const [j, child] of Array.from(tabsBar.children).entries()) {
               child.setAttribute("aria-selected", String(j === i));
+            }
+            if (lazyWorkbook && sheets[i]!.rows.length === 0) {
+              const targetIdx = i;
+              wrap.replaceChildren(el("p", "cf-state-msg", "Opening sheet…"));
+              void lazyWorkbook.loadSheet(targetIdx).then(loadedSheet => {
+                if (disposed || seq !== loadSeq) return;
+                sheets[targetIdx] = loadedSheet;
+                if (activeIndex === targetIdx) renderActiveSheet();
+              }).catch(() => {});
+              return;
             }
             renderActiveSheet();
           };
