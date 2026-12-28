@@ -449,7 +449,14 @@ export function createPdfViewer(
     getMediaAt: (x, y) => {
       for (const element of document.elementsFromPoint(x, y)) {
         if (element instanceof HTMLCanvasElement && scroller.contains(element)) {
-          return { element, page: Number(element.dataset.page), viewport: scroller };
+          // Zoom replaces the canvas while a comment drag may still be in progress.
+          // Keep the original page host, not its render or the page under release.
+          const page = Number(element.dataset.page);
+          const host = pageNodes[page - 1]!;
+          return {
+            page, viewport: scroller,
+            get element() { return host.querySelector("canvas"); },
+          };
         }
       }
       return null;

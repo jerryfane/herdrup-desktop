@@ -22,7 +22,7 @@ import {
   type RectTuple,
 } from "./commentModeModel";
 
-type CommentMedia = { element: HTMLImageElement | HTMLCanvasElement; page?: number; viewport?: HTMLElement };
+type CommentMedia = { readonly element: HTMLImageElement | HTMLCanvasElement | null; page?: number; viewport?: HTMLElement };
 
 export interface CommentSurfaceDescriptor {
   kind: CommentTargetKind;
@@ -444,8 +444,9 @@ export class CommentOverlay {
       const media = snapOpts?.media === undefined
         ? this.desc.getMediaAt?.(bounds.left + clickX, bounds.top + clickY)
         : snapOpts.media;
-      if (!media) return this.hidePopover();
-      const box = media.element.getBoundingClientRect();
+      const element = media?.element;
+      if (!element) return this.hidePopover();
+      const box = element.getBoundingClientRect();
       const left = box.left - bounds.left;
       const top = box.top - bounds.top;
       const viewport = media.viewport;
@@ -462,7 +463,7 @@ export class CommentOverlay {
         x: (x - left) / box.width, y: (y - top) / box.height,
         w: w / box.width, h: h / box.height,
       };
-      crop = { element: media.element, normalizedRect };
+      crop = { element, normalizedRect };
       if (this.desc.kind === "pdf") {
         if (!media.page) return this.hidePopover();
         this.activeTarget = buildPdfCommentTarget({ page: media.page, normalizedRect });
