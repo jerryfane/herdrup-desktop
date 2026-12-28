@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 )
@@ -35,6 +38,9 @@ type mediaRegistry struct {
 	entries        map[string]mediaEntry
 	order          []string
 	maxPinnedBytes int64
+	loopbackAddr   string
+	loopbackSecret string
+	loopbackServer *http.Server
 }
 
 type previewCancelEntry struct {
@@ -149,6 +155,62 @@ func mediaTokenFromURL(rawURL string) string {
 	return ""
 }
 
+func (d *Desk) ensureMediaLoopbackLocked() (string, string, error) {
+	if d.media.loopbackAddr != "" {
+		return d.media.loopbackAddr, d.media.loopbackSecret, nil
+	}
+	var raw [mediaTokenByteCount]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", "", err
+	}
+	secret := hex.EncodeToString(raw[:])
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", "", err
+	}
+	srv := &http.Server{
+		Handler:           d.mediaLoopbackHandler(secret),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	addr := ln.Addr().String()
+	d.media.loopbackAddr = addr
+	d.media.loopbackSecret = secret
+	d.media.loopbackServer = srv
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return addr, secret, nil
+}
+
+func (d *Desk) closeMediaServer() {
+	d.media.mu.Lock()
+	srv := d.media.loopbackServer
+	d.media.loopbackServer = nil
+	d.media.loopbackAddr = ""
+	d.media.loopbackSecret = ""
+	d.media.mu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+}
+
+func (d *Desk) mediaTokenFromURL(rawURL string) string {
+	if tok := mediaTokenFromURL(rawURL); tok != "" {
+		return tok
+	}
+	d.media.mu.Lock()
+	addr, secret := d.media.loopbackAddr, d.media.loopbackSecret
+	d.media.mu.Unlock()
+	if addr == "" || secret == "" {
+		return ""
+	}
+	prefix := "http://" + addr + "/" + secret + "/"
+	if tok, ok := strings.CutPrefix(rawURL, prefix); ok && tok != "" && !strings.Contains(tok, "/") {
+		return tok
+	}
+	return ""
+}
+
 func (d *Desk) registerMediaFile(filePath, name, mime string, size int64) (string, error) {
 	var raw [mediaTokenByteCount]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -165,6 +227,17 @@ func (d *Desk) registerMediaFile(filePath, name, mime string, size int64) (strin
 		pinned: true,
 	}
 	d.media.mu.Lock()
+	var url string
+	if runtime.GOOS == "linux" {
+		addr, secret, err := d.ensureMediaLoopbackLocked()
+		if err != nil {
+			d.media.mu.Unlock()
+			return "", err
+		}
+		url = "http://" + addr + "/" + secret + "/" + token
+	} else {
+		url = mediaURLForToken(token)
+	}
 	if d.media.entries == nil {
 		d.media.entries = make(map[string]mediaEntry)
 	}
@@ -177,7 +250,7 @@ func (d *Desk) registerMediaFile(filePath, name, mime string, size int64) (strin
 	}
 	d.enforceMediaPinCapLocked(gen)
 	d.media.mu.Unlock()
-	return mediaURLForToken(token), nil
+	return url, nil
 }
 
 // ReleaseChatMedia unpins and removes local media URLs whose preview snapshot
@@ -188,7 +261,7 @@ func (d *Desk) ReleaseChatMedia(mediaURLs []string) {
 	}
 	tokens := make(map[string]bool, len(mediaURLs))
 	for _, u := range mediaURLs {
-		if tok := mediaTokenFromURL(u); tok != "" {
+		if tok := d.mediaTokenFromURL(u); tok != "" {
 			tokens[tok] = true
 		}
 	}
@@ -218,6 +291,30 @@ func (d *Desk) clearMediaRegistry() {
 	d.media.mu.Unlock()
 }
 
+func (d *Desk) mediaLoopbackHandler(secret string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		rest, ok := strings.CutPrefix(r.URL.Path, "/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		gotSecret, token, ok := strings.Cut(rest, "/")
+		if !ok || token == "" || strings.Contains(token, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(gotSecret), []byte(secret)) != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		d.serveMediaToken(w, r, token)
+	})
+}
+
 func (d *Desk) mediaHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -229,29 +326,33 @@ func (d *Desk) mediaHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		d.media.mu.Lock()
-		entry, ok := d.media.entries[token]
-		d.media.mu.Unlock()
-		if !ok || entry.gen != d.gramCacheGen.Load() {
-			http.NotFound(w, r)
-			return
-		}
-		f, err := os.Open(entry.path)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", entry.mime)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		http.ServeContent(w, r, entry.name, info.ModTime(), f)
+		d.serveMediaToken(w, r, token)
 	})
+}
+
+func (d *Desk) serveMediaToken(w http.ResponseWriter, r *http.Request, token string) {
+	d.media.mu.Lock()
+	entry, ok := d.media.entries[token]
+	d.media.mu.Unlock()
+	if !ok || entry.gen != d.gramCacheGen.Load() {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(entry.path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", entry.mime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, entry.name, info.ModTime(), f)
 }
 
 func previewCancelKey(token, key string) string {

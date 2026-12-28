@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -364,5 +367,101 @@ func TestMediaPinCapBoundsPinnedBytesAndReleasesOldestFirst(t *testing.T) {
 	cache.Evict(1)
 	if got := cache.TotalBytes(); got != 0 {
 		t.Fatalf("expected 0 cached bytes after releasing all pins and evicting, got %d", got)
+	}
+}
+
+func TestLinuxMediaLoopbackRequiresSecretSupportsRangeAndReleases(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("loopback media server is Linux-only")
+	}
+	d := &Desk{dir: t.TempDir()}
+	t.Cleanup(d.closeMediaServer)
+
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 64)
+	filePath := filepath.Join(t.TempDir(), "clip.mp4")
+	if err := os.WriteFile(filePath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rawURL, err := d.registerMediaFile(filePath, "clip.mp4", "video/mp4", int64(len(payload)))
+	if err != nil {
+		t.Fatalf("registerMediaFile: %v", err)
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", rawURL, err)
+	}
+	if parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.Port() == "" {
+		t.Fatalf("expected http://127.0.0.1:<port>/... URL on Linux, got %q", rawURL)
+	}
+	parts := strings.Split(strings.TrimPrefix(parsed.Path, "/"), "/")
+	if len(parts) != 2 || len(parts[0]) != 32 || len(parts[1]) != 32 {
+		t.Fatalf("expected /<32-hex-secret>/<32-hex-token>, got %q", parsed.Path)
+	}
+	secret, token := parts[0], parts[1]
+	base := "http://" + parsed.Host
+
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Valid Range request returns 206 with exact slice and security headers.
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=16-47")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET range: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("range status = %d, want 206", resp.StatusCode)
+	}
+	if !bytes.Equal(body, payload[16:48]) {
+		t.Fatalf("range body mismatch: got %q want %q", body, payload[16:48])
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "video/mp4" {
+		t.Fatalf("Content-Type = %q, want video/mp4", ct)
+	}
+	if nosniff := resp.Header.Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", nosniff)
+	}
+
+	// Wrong secret, missing secret, and extra path segments all 404.
+	for _, bad := range []string{
+		base + "/00000000000000000000000000000000/" + token,
+		base + "/" + token,
+		base + "/" + secret + "/" + token + "/extra",
+	} {
+		r, err := client.Get(bad)
+		if err != nil {
+			t.Fatalf("GET %s: %v", bad, err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", bad, r.StatusCode)
+		}
+	}
+
+	// Non-GET/HEAD methods are rejected with 405.
+	postResp, err := client.Post(rawURL, "application/octet-stream", nil)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST status = %d, want 405", postResp.StatusCode)
+	}
+
+	// ReleaseChatMedia invalidates the loopback URL.
+	d.ReleaseChatMedia([]string{rawURL})
+	afterRelease, err := client.Get(rawURL)
+	if err != nil {
+		t.Fatalf("GET after release: %v", err)
+	}
+	afterRelease.Body.Close()
+	if afterRelease.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET after release status = %d, want 404", afterRelease.StatusCode)
 	}
 }
