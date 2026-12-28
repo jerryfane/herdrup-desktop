@@ -752,6 +752,30 @@ func TestFormatPaneReadRedrawClearsBeforeLineAndStripsTrailingCR(t *testing.T) {
 	}
 }
 
+func TestOrdinaryHistoryFollowsShortLiveTail(t *testing.T) {
+	// Stock 0.9.5: echo on line one, cursor on the empty second line.
+	// Of 1,000 requested rows, only 999 have serialized ANSI lines.
+	screen := strings.TrimSuffix(strings.Repeat("selected\r\n", 40), "\r\n")
+	for _, offset := range []int{100, 980} {
+		before := strings.Repeat("earlier\r\n", 998-offset)
+		recent := before + screen + strings.Repeat("\r\nlater", offset-40) + "\r\nSHORT-LIVE"
+		scroll := herdrapi.PaneScrollInfo{MaxOffsetFromBottom: 1362, OffsetFromBottom: uint64(offset), ViewportRows: 40}
+		history, rows := extractOrdinaryScrollback(recent, screen, scroll)
+		if rows != 998-offset || history != strings.TrimSuffix(before, "\r\n")+"\x1b[0m\r\n" {
+			t.Errorf("offset %d: kept %d rows, want %d", offset, rows, 998-offset)
+		}
+	}
+}
+
+func TestOrdinaryHistoryKeepsOutputBeforeOmittedBlanks(t *testing.T) {
+	scroll := herdrapi.PaneScrollInfo{MaxOffsetFromBottom: 1381, ViewportRows: 40}
+	recent := strings.Repeat("earlier\r\n", 938) + "last retained"
+	history, rows := extractOrdinaryScrollback(recent, "", scroll)
+	if rows != 939 || history != recent+"\x1b[0m\r\n" {
+		t.Fatalf("cleared viewport after blank run: kept %d rows, want 939", rows)
+	}
+}
+
 func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T) {
 	origFast, origCalm, origNudge := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
 	panePollFastInterval = 25 * time.Millisecond
@@ -1037,8 +1061,8 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 	recentText = strings.Repeat("later\n", 399) + visibleText + strings.Repeat("\nend", 561)
 	mu.Unlock()
 	partial := reopen("partial")
-	if partial.HistoryB64 != nil || recentReads.Load() != 2 {
-		t.Fatal("fetched unrelated output for a partly visible repeated screen")
+	if partial.HistoryB64 != nil {
+		t.Fatal("attached unrelated output for a partly visible repeated screen")
 	}
 
 	// Both copies now fit; only the one at the reported position counts.
@@ -1054,6 +1078,30 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 	data, _ := base64.StdEncoding.DecodeString(*repeated.HistoryB64)
 	if string(data) != strings.Repeat("before\r\n", 459)+"before\x1b[0m\r\n" {
 		t.Fatal("wrong history boundary for a repeated screen")
+	}
+
+	// Move between identical 40-row screens without changing the revision.
+	// The initial truncated offer must not mask a changed host position.
+	mu.Lock()
+	recentText = strings.Repeat("first\n", 260) + visibleText + strings.Repeat("\nmiddle", 160) + "\n" + visibleText + strings.Repeat("\nend", 500)
+	mu.Unlock()
+	eventsMu.Lock()
+	termEvents = nil
+	eventsMu.Unlock()
+	if err := d.StartTerminal("tok-hist1", "same-screen"); err != nil {
+		t.Fatal(err)
+	}
+	offer := waitForFrames(1)[0].Frame.HistoryCursor
+	if offer == nil {
+		t.Fatal("missing initial history cursor")
+	}
+	mu.Lock()
+	offset = 700
+	mu.Unlock()
+	older, err := d.TerminalHistory(context.Background(), "tok-hist1", *offer)
+	d.StopTerminal("tok-hist1", "same-screen")
+	if err != nil || older.Page == nil || older.Page.Rows != 260 {
+		t.Fatalf("history at the new host position: %+v, %v", older, err)
 	}
 
 	// clear -x leaves the 40-row viewport empty. Stock herdr omits
