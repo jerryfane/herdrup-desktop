@@ -267,6 +267,7 @@ export function openSiteTab(
   const siteHistory = new SiteHistory();
   let unsubTabNav: (() => void) | null = null;
   let openSeq = 0;
+  let pendingPort: number | null = null;
   let listSeq = 0;
   let openingSite: { siteId: string; promise: Promise<void> } | null = null;
   let navSeq = 0;
@@ -567,6 +568,10 @@ export function openSiteTab(
       }
       return;
     }
+    if (publicOrigin) {
+      void openSite(new URL(publicOrigin), currentVisitedPath());
+      return;
+    }
     void refreshSites();
   };
 
@@ -699,6 +704,7 @@ export function openSiteTab(
       return;
     }
     const seq = ++openSeq;
+    pendingPort = seq;
     try {
       const opened = await backend.openPort(paneId, parsed.port);
       if (disposed || seq !== openSeq) return;
@@ -711,6 +717,8 @@ export function openSiteTab(
       if (disposed || seq !== openSeq) return;
       const msg = err instanceof Error ? err.message : "Port could not be opened.";
       showStatus("Port unavailable", msg);
+    } finally {
+      if (pendingPort === seq) pendingPort = null;
     }
   };
 
@@ -852,7 +860,8 @@ export function openSiteTab(
   };
 
   const showIdleOrOpenSite = async () => {
-    if (publicOrigin) return;
+    // A site announcement must not replace an address the user just approved.
+    if (publicOrigin || pendingPort === openSeq) return;
     if (activeSite) {
       const exact = sites.find((s) => s.id === activeSite!.id);
       if (exact) {
@@ -941,7 +950,7 @@ export function openSiteTab(
       }
       await showIdleOrOpenSite();
     } catch (err) {
-      if (disposed || listSeq !== seq || publicOrigin) return;
+      if (disposed || listSeq !== seq || publicOrigin || pendingPort === openSeq) return;
       const msg = err instanceof Error ? err.message : "Could not list sites.";
       showStatus("Sites unavailable", msg, {
         label: "Retry",

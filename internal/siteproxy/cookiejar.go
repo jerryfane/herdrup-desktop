@@ -2,6 +2,7 @@ package siteproxy
 
 import (
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -27,9 +28,10 @@ type storedCookie struct {
 //   - Browser Cookie headers are stripped and only this tab's jar is forwarded.
 //   - Cookies disappear immediately when the tab closes.
 type tabCookieJar struct {
-	mu      sync.Mutex
-	cookies map[cookieKey]storedCookie
-	seq     uint64
+	mu         sync.Mutex
+	cookies    map[cookieKey]storedCookie
+	seq        uint64
+	publicHost string
 }
 
 type cookieKey struct {
@@ -82,7 +84,7 @@ func (j *tabCookieJar) storeCookieLocked(reqPath string, c *http.Cookie, fromScr
 	if c == nil || c.Name == "" {
 		return
 	}
-	if !cookieDomainAllowedOnLoopback(c.Domain) {
+	if !j.allowsDomain(c.Domain) {
 		return
 	}
 	path := c.Path
@@ -211,9 +213,23 @@ func (j *tabCookieJar) evictOldestLocked() {
 	}
 }
 
-func cookieDomainAllowedOnLoopback(domain string) bool {
+func (j *tabCookieJar) allowsDomain(domain string) bool {
+	if domain == "" {
+		return true
+	}
 	d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "."))
-	return d == "" || d == "localhost" || d == "127.0.0.1"
+	if j.publicHost == "" {
+		return d == "localhost" || d == "127.0.0.1"
+	}
+	// A tab only ever serves one host. A matching parent domain never
+	// broadens delivery to another host or another tab.
+	if d == j.publicHost {
+		return true
+	}
+	if _, err := netip.ParseAddr(j.publicHost); err == nil {
+		return false
+	}
+	return strings.Contains(d, ".") && strings.HasSuffix(j.publicHost, "."+d)
 }
 
 // defaultCookiePath implements RFC 6265 section 5.1.4.
