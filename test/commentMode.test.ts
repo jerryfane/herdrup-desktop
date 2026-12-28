@@ -516,8 +516,8 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       });
       overlay.setActive(true);
       const surface = (container as unknown as FakeElement).all().find(n => n.className === "lb-comment-overlay")!;
-      const point = (type: string, x: number, y: number) => surface.dispatchEvent(
-        Object.assign(new Event(type, { bubbles: true }), { button: 0, pointerId: 1, clientX: x, clientY: y }),
+      const point = (type: string, x: number, y: number, pointerId = 1) => surface.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true }), { button: 0, pointerId, clientX: x, clientY: y }),
       );
       point("pointerdown", 10, 54);
       point("pointerup", 50, 74);
@@ -525,6 +525,14 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       point("pointerdown", 50, 74);
       point("pointerup", 10, 10);
       expect(crops).toHaveLength(1);
+
+      // A PDF read fails mid-press. The finger lifts over the error screen, then the reader retries.
+      point("pointerdown", 5, 5);
+      container.replaceChildren();
+      overlay.reattach();
+      point("pointerdown", 20, 10, 2);
+      point("pointerup", 60, 40, 2);
+      expect(crops.slice(1)).toEqual([{ x: 20, y: 10, width: 40, height: 30 }]);
       overlay.dispose();
     } finally {
       globalThis.document = saved;
