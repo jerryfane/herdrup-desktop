@@ -49,7 +49,8 @@ jobs:
           Add-AppxPackage -Path (Resolve-Path probe.msix).Path
           $pkg = Get-AppxPackage -Name HerdrupCI
           if (!$pkg) { throw 'package not installed' }
-          $exe = Join-Path $pkg.InstallLocation 'herdrup-mcp.exe'
+          $aliases = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          $exe = Join-Path $aliases "$($pkg.PackageFamilyName)\herdrup-mcp.exe"
           function Check-List($path, $dataDir) {
             # Windows PowerShell can prepend a BOM even on redirected stdin.
             $requestFile = "$env:RUNNER_TEMP\request.json"
@@ -86,9 +87,15 @@ jobs:
             $outside = Test-Path "$env:APPDATA\herdrup\machines.json"
             $lock = (Test-Path "$env:APPDATA\herdrup\account-refresh.lock") -and ((Get-Content -Raw "$env:APPDATA\herdrup\account-refresh.lock") -eq 'synthetic-msix-marker')
             Write-Host "Desktop readback OK; shell sees machines=$outside and marker=$lock"
-            $found = Check-List $exe
-            Write-Host "Packaged MCP sees the machine: $found"
-            if (!$found) { throw 'packaged MCP missed the synthetic machine' }
+            $matched = 0
+            foreach ($target in @("$aliases\herdrup-mcp.exe", $exe)) {
+              if (!(Test-Path $target)) { Write-Host "Not installed: $target"; continue }
+              $found = Check-List $target
+              Write-Host "Packaged MCP via $target sees the machine: $found"
+              if (!$found) { throw 'packaged MCP missed the synthetic machine' }
+              $matched++
+            }
+            if ($matched -lt 1) { throw 'No registered alias' }
           } finally {
             Remove-AppxPackage -Package $pkg.PackageFullName
           }
