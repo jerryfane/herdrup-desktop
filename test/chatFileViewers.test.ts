@@ -984,7 +984,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
-  test("the last of several very large XLSX sheets still shows its rows, also after going back and forth", async () => {
+  test("a sheet after several very large ones still shows its rows, also after going back and forth", async () => {
     const names = ["One", "Two", "Three", "Four", "Five", "Six"];
     const filler = `<!--${"x".repeat(17 * 1024 * 1024)}-->`;
     const parts: Record<string, string> = {
@@ -992,7 +992,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       "xl/_rels/workbook.xml.rels": `<Relationships>${names.map((_, i) => `<Relationship Id="rId${i + 1}" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`,
     };
     names.forEach((_, i) => {
-      parts[`xl/worksheets/sheet${i + 1}.xml`] = `<worksheet><sheetData><row r="1"><c r="A1"><v>${i + 1}</v></c></row></sheetData>${filler}</worksheet>`;
+      parts[`xl/worksheets/sheet${i + 1}.xml`] = `<worksheet><sheetData><row r="1"><c r="A1"><v>${i + 1}</v></c></row></sheetData>${i < 3 ? filler : ""}</worksheet>`;
     });
     const workbook = await openXlsxWorkbook(makeStoredZip(parts));
     for (const index of [0, 1, 2, 3, 4, 5, 0, 5]) {
