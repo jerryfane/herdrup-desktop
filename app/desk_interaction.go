@@ -150,7 +150,7 @@ type interaction struct {
 	pollNudge           chan struct{}
 	pollVisSeq          uint64
 	pollLastText        string
-	pollRows            uint16
+	pollOffset          uint64
 	checkedFiles        map[string]string // file path asked for -> version whose resolved path was checked
 	composer            *gramstore.Composer
 	topicComposers      map[string]*gramstore.Composer
@@ -600,35 +600,7 @@ func maxVisibleANSICols(text string) uint16 {
 			continue
 		}
 		if b == 0x1b {
-			i++
-			if i >= len(text) {
-				break
-			}
-			switch text[i] {
-			case '[':
-				i++
-				for i < len(text) && (text[i] < 0x40 || text[i] > 0x7e) {
-					i++
-				}
-				if i < len(text) {
-					i++
-				}
-			case ']':
-				i++
-				for i < len(text) {
-					if text[i] == 0x07 {
-						i++
-						break
-					}
-					if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
-						i += 2
-						break
-					}
-					i++
-				}
-			default:
-				i++
-			}
+			i = skipANSISequence(text, i)
 			continue
 		}
 		if b < 0x20 || b == 0x7f {
@@ -717,64 +689,47 @@ func resolveRemotePaneGrid(paneID string, list *herdrapi.ResponseResultPaneList,
 	return cols, rows
 }
 
-// resolveRemotePaneScrollback returns the remote pane's reported scrollback
-// depth (max_offset_from_bottom) from pane.list, or 0 if unavailable or in
-// alternate screen.
-func resolveRemotePaneScrollback(paneID string, list *herdrapi.ResponseResultPaneList) uint64 {
-	if list == nil {
-		return 0
+func skipANSISequence(s string, i int) int {
+	i++
+	if i == len(s) {
+		return i
 	}
-	for _, p := range list.Panes {
-		if p.PaneID == paneID && p.Scroll != nil {
-			return p.Scroll.MaxOffsetFromBottom
+	switch s[i] {
+	case '[':
+		i++
+		for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+			i++
 		}
+		return min(i+1, len(s))
+	case ']':
+		i++
+		for i < len(s) {
+			if s[i] == 0x07 {
+				return i + 1
+			}
+			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+				return i + 2
+			}
+			i++
+		}
+		return i
+	default:
+		return i + 1
 	}
-	return 0
 }
 
-// stripANSIForMatch strips CSI/OSC/ESC sequences so blank-row checks ignore
-// trailing SGR resets.
-func stripANSIForMatch(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		if s[i] == 0x1b {
-			i++
-			if i >= len(s) {
-				break
-			}
-			switch s[i] {
-			case '[':
-				i++
-				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
-					i++
-				}
-				if i < len(s) {
-					i++
-				}
-			case ']':
-				i++
-				for i < len(s) {
-					if s[i] == 0x07 {
-						i++
-						break
-					}
-					if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-						i += 2
-						break
-					}
-					i++
-				}
-			default:
-				i++
-			}
-			continue
+func blankANSILine(s string) bool {
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t\r")
+		if len(s) == 0 {
+			return true
 		}
-		b.WriteByte(s[i])
-		i++
+		if s[0] != 0x1b {
+			return false
+		}
+		s = s[skipANSISequence(s, 0):]
 	}
-	return b.String()
+	return true
 }
 
 func splitNormalizedLines(text string) []string {
@@ -791,7 +746,7 @@ func splitNormalizedLines(text string) []string {
 
 func trimTrailingBlankLines(lines []string) []string {
 	end := len(lines)
-	for end > 0 && strings.TrimSpace(stripANSIForMatch(lines[end-1])) == "" {
+	for end > 0 && blankANSILine(lines[end-1]) {
 		end--
 	}
 	return lines[:end]
@@ -814,65 +769,43 @@ func equalLineSlice(a, b []string) bool {
 // without moving the shared host viewport. Returns CRLF-normalized ANSI ending
 // with an SGR reset and CRLF (ready for reset.history_b64 or prependTerminalHistory)
 // and the number of extracted rows.
-func extractOrdinaryScrollback(recentText, visibleText string, viewportRows uint16) (string, int) {
-	recent := trimTrailingBlankLines(splitNormalizedLines(recentText))
-	if len(recent) == 0 {
+func extractOrdinaryScrollback(recentText, visibleText string, offset uint64) (string, int) {
+	// Recent is anchored to the live tail, not to the host's viewport. Never
+	// guess from the grid height or a shared prefix when the reads disagree.
+	if offset >= uint64(ordinaryHistoryMaxLines) {
 		return "", 0
 	}
 	visible := trimTrailingBlankLines(splitNormalizedLines(visibleText))
-	var history []string
-	switch {
-	case len(visible) == 0:
-		history = recent
-	case len(recent) >= len(visible) && equalLineSlice(recent[len(recent)-len(visible):], visible):
-		history = recent[:len(recent)-len(visible)]
-	default:
-		// If visible raced slightly with recent (or host viewport was scrolled up),
-		// locate the last occurrence of visible (or its leading anchor lines) inside recent.
-		matched := -1
-		if len(recent) >= len(visible) {
-			for i := len(recent) - len(visible); i >= 0; i-- {
-				if equalLineSlice(recent[i:i+len(visible)], visible) {
-					matched = i
-					break
-				}
-			}
-		}
-		if matched < 0 && len(visible) >= 2 {
-			anchorLen := len(visible)
-			if anchorLen > 3 {
-				anchorLen = 3
-			}
-			anchor := visible[:anchorLen]
-			minStart := len(recent) - len(visible) - 16
-			if minStart < 0 {
-				minStart = 0
-			}
-			for i := len(recent) - anchorLen; i >= minStart; i-- {
-				if equalLineSlice(recent[i:i+anchorLen], anchor) {
-					matched = i
-					break
-				}
-			}
-		}
-		if matched >= 0 {
-			history = recent[:matched]
-		} else if viewportRows > 0 && len(recent) > int(viewportRows) {
-			history = recent[:len(recent)-int(viewportRows)]
-		} else {
-			return "", 0
-		}
-	}
-	if len(history) == 0 {
+	if len(visible) == 0 {
 		return "", 0
 	}
-	return strings.Join(history, "\r\n") + "\x1b[0m\r\n", len(history)
+	recent := trimTrailingBlankLines(splitNormalizedLines(recentText))
+	start := len(recent) - len(visible)
+	if offset != 0 {
+		// In a scrolled pane, repeated screens are ambiguous.
+		match := -1
+		for i := start; i >= 0; i-- {
+			if equalLineSlice(recent[i:i+len(visible)], visible) {
+				if match >= 0 {
+					return "", 0
+				}
+				match = i
+			}
+		}
+		start = match
+	} else if start > 0 && !equalLineSlice(recent[start:], visible) {
+		return "", 0
+	}
+	if start <= 0 {
+		return "", 0
+	}
+	return strings.Join(recent[:start], "\r\n") + "\x1b[0m\r\n", start
 }
 
 // fetchRemotePaneGrid queries the remote pane's real grid size and scrollback
 // depth from pane.list (scroll.viewport_rows, scroll.max_offset_from_bottom)
 // and pane.layout (area/rect/zoomed).
-func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID, text string) (uint16, uint16, uint64) {
+func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID, text string) (uint16, uint16, herdrapi.PaneScrollInfo) {
 	var listPtr *herdrapi.ResponseResultPaneList
 	if list, err := client.PaneList(ctx); err == nil {
 		listPtr = &list
@@ -882,7 +815,14 @@ func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID, tex
 		layoutPtr = &layout
 	}
 	cols, rows := resolveRemotePaneGrid(paneID, listPtr, layoutPtr, text)
-	return cols, rows, resolveRemotePaneScrollback(paneID, listPtr)
+	if listPtr != nil {
+		for _, p := range listPtr.Panes {
+			if p.PaneID == paneID && p.Scroll != nil {
+				return cols, rows, *p.Scroll
+			}
+		}
+	}
+	return cols, rows, herdrapi.PaneScrollInfo{}
 }
 
 // startPaneReadPoller polls pane.read (visible ANSI) when pane.stream is not
@@ -902,7 +842,7 @@ func startPaneReadPoller(
 	token, streamID string,
 	visible *atomic.Bool,
 	nudge <-chan struct{},
-	onSnapshot func(text string, rows uint16),
+	onSnapshot func(text string, offset uint64),
 	emit func(TerminalEvent),
 ) {
 	// Read once here: the poller outlives its caller, tests set these.
@@ -1031,7 +971,7 @@ func startPaneReadPoller(
 
 			if res.Read.Revision != lastRev || res.Read.Text != lastText {
 				gctx, gcancel := context.WithTimeout(ctx, 5*time.Second)
-				newCols, newRows, maxScrollback := fetchRemotePaneGrid(gctx, client, paneID, res.Read.Text)
+				newCols, newRows, scroll := fetchRemotePaneGrid(gctx, client, paneID, res.Read.Text)
 				gcancel()
 				if ctx.Err() != nil {
 					return
@@ -1055,7 +995,7 @@ func startPaneReadPoller(
 				}
 				lastRev = res.Read.Revision
 				lastText = res.Read.Text
-				onSnapshot(lastText, curRows)
+				onSnapshot(lastText, scroll.OffsetFromBottom)
 				seq++
 				data := base64.StdEncoding.EncodeToString([]byte(formatPaneReadRedraw(lastText)))
 				dataFrame := &herdrapi.PaneStreamFrame{
@@ -1067,7 +1007,7 @@ func startPaneReadPoller(
 				}
 				// A snapshot is not a page: output can move more rows off screen
 				// even after the host's scrollback has reached its limit.
-				if maxScrollback > 0 {
+				if scroll.MaxOffsetFromBottom > 0 {
 					c := ordinaryHistoryRecentCursor
 					dataFrame.HistoryCursor = &c
 				}
@@ -1338,6 +1278,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	stream, err := client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: paneID, ScrollbackLines: &history, ViewerID: &streamID})
 	var pollInitial *herdrapi.ResponseResultPaneRead
 	var pollCols, pollRows uint16
+	var pollScroll herdrapi.PaneScrollInfo
 	var pollInitHistory, pollInitCursor string
 	if err != nil {
 		var unsupported *engine.ErrUnsupported
@@ -1350,9 +1291,10 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 			})
 			if readErr == nil {
 				pollInitial = &readRes
-				var maxScrollback uint64
-				pollCols, pollRows, maxScrollback = fetchRemotePaneGrid(ctx, client, paneID, readRes.Read.Text)
-				if maxScrollback > 0 {
+				pollCols, pollRows, pollScroll = fetchRemotePaneGrid(ctx, client, paneID, readRes.Read.Text)
+				if pollScroll.OffsetFromBottom >= uint64(ordinaryHistoryMaxLines) {
+					pollInitCursor = ordinaryHistoryTruncatedCursor
+				} else if pollScroll.MaxOffsetFromBottom > 0 {
 					lines := ordinaryHistoryMaxLines
 					recentRes, recentErr := client.PaneRead(ctx, herdrapi.PaneReadParams{
 						PaneID: paneID,
@@ -1361,12 +1303,11 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 						Lines:  &lines,
 					})
 					if recentErr == nil {
-						hist, histRows := extractOrdinaryScrollback(recentRes.Read.Text, readRes.Read.Text, pollRows)
-						if histRows > 0 {
-							pollInitHistory = hist
-							if recentRes.Read.Truncated {
-								pollInitCursor = ordinaryHistoryTruncatedCursor
-							}
+						pollInitHistory, _ = extractOrdinaryScrollback(recentRes.Read.Text, readRes.Read.Text, pollScroll.OffsetFromBottom)
+						if recentRes.Read.Truncated {
+							pollInitCursor = ordinaryHistoryTruncatedCursor
+						} else if pollInitHistory == "" {
+							pollInitCursor = ordinaryHistoryRecentCursor
 						}
 					} else {
 						pollInitCursor = ordinaryHistoryRecentCursor
@@ -1423,13 +1364,13 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		v.pollNudge = pollNudge
 		v.pollVisSeq = 0
 		v.pollLastText = pollInitial.Read.Text
-		v.pollRows = pollRows
+		v.pollOffset = pollScroll.OffsetFromBottom
 	} else {
 		v.pollVisible = nil
 		v.pollNudge = nil
 		v.pollVisSeq = 0
 		v.pollLastText = ""
-		v.pollRows = 0
+		v.pollOffset = 0
 	}
 	v.input = client.OpenPaneInputAsync(ctx, paneID, func(err error) {
 		if ctx.Err() != nil {
@@ -1443,11 +1384,11 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	})
 	v.mu.Unlock()
 	if pollInitial != nil {
-		onSnapshot := func(text string, rows uint16) {
+		onSnapshot := func(text string, offset uint64) {
 			v.mu.Lock()
 			if v.terminalID == streamID {
 				v.pollLastText = text
-				v.pollRows = rows
+				v.pollOffset = offset
 			}
 			v.mu.Unlock()
 		}
@@ -1522,7 +1463,7 @@ func (d *Desk) StopTerminal(token, streamID string) {
 	v.pollVisible = nil
 	v.pollNudge = nil
 	v.pollLastText = ""
-	v.pollRows = 0
+	v.pollOffset = 0
 	v.terminalID, v.terminalCtx = "", nil
 	v.mu.Unlock()
 	if unconfirmed != nil {
@@ -1684,9 +1625,9 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 	v.mu.Lock()
 	polled := v.pollVisible != nil
 	visibleText := v.pollLastText
-	rows := v.pollRows
+	offset := v.pollOffset
 	v.mu.Unlock()
-	if polled && cursor == ordinaryHistoryTruncatedCursor {
+	if polled && (cursor == ordinaryHistoryTruncatedCursor || offset >= uint64(ordinaryHistoryMaxLines)) {
 		return TerminalHistoryPage{Unavailable: ordinaryHistoryLimitMessage}, nil
 	}
 	if polled && cursor == ordinaryHistoryRecentCursor {
@@ -1711,7 +1652,10 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 		if readErr != nil {
 			return TerminalHistoryPage{}, readErr
 		}
-		historyANSI, historyRows := extractOrdinaryScrollback(recentRes.Read.Text, visibleText, rows)
+		historyANSI, historyRows := extractOrdinaryScrollback(recentRes.Read.Text, visibleText, offset)
+		if historyRows == 0 {
+			return TerminalHistoryPage{Unavailable: "No earlier output matches the current screen."}, nil
+		}
 		var nextCursor *string
 		if recentRes.Read.Truncated {
 			c := ordinaryHistoryTruncatedCursor

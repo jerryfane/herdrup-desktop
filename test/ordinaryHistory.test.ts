@@ -167,6 +167,70 @@ test("ordinary herdr polled terminal loads on-demand history from data cursor an
   .toEqual(["OLD_4", "LIVE_4", "LIVE_5", "LIVE_6", "LIVE_7", "LIVE_8", "LIVE_9"]);
 });
 
+test("short polled screen starts on row one and cached history never takes the editor's Home key", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ fx.answers = baseAnswers();
+ await page.selectInteraction(target);
+ await settle();
+ const [token, streamID] = calls.find(c => c.method === "Desk.StartTerminal")!.args as [string, string];
+ const term = mountedTerms[0]!.instance;
+ const drain = () => new Promise<void>(resolve => term.write("", resolve));
+ emit("terminal:changed", {
+  token, streamID, hostGrid: true,
+  frame: { stream: "pane.bytes", frame: "reset", epoch: 1, seq: 1, cols: 40, rows: 40,
+   history_b64: b64("old\r\n".repeat(998)), data_b64: b64("marker\r\n$ ") },
+ });
+ await drain();
+ const screen = term.buffer.active;
+ expect(screen.baseY).toBe(998);
+ expect(screen.getLine(screen.baseY)?.translateToString(true)).toBe("marker");
+ expect(screen.getLine(screen.baseY + 2)?.translateToString(true)).toBe("");
+ const top = findByAriaLabel(doc.body, "Jump to top")!;
+ top.click();
+ expect(screen.viewportY).toBe(0);
+ emit("terminal:changed", {
+  token, streamID,
+  frame: { stream: "pane.bytes", frame: "data", epoch: 1, seq: 2, data_b64: b64("\x1b[Hnano\x1b[J") },
+ });
+ await drain();
+ top.click();
+ await settle();
+ expect(calls.filter(c => c.method === "Desk.TerminalInput").map(c => c.args[2])).toEqual(["\x1b[1;5H"]);
+ expect(screen.viewportY).toBe(screen.baseY);
+ expect(screen.getLine(screen.baseY)?.translateToString(true)).toBe("nano");
+});
+
+test("a late history response cannot consume the next snapshot's offer", async () => {
+ stored.set("chat.defaultMode", "terminal");
+ const late = Promise.withResolvers<unknown>();
+ const requests: string[] = [];
+ fx.answers = baseAnswers({
+  "Desk.TerminalHistory": (_token, cursor) => {
+   requests.push(String(cursor));
+   return requests.length === 1 ? late.promise : { unavailable: "No earlier output" };
+  },
+ });
+ await page.selectInteraction(target);
+ await settle();
+ const [token, streamID] = calls.find(c => c.method === "Desk.StartTerminal")!.args as [string, string];
+ const offer = (seq: number) => emit("terminal:changed", {
+  token, streamID, hostGrid: true,
+  frame: { stream: "pane.bytes", frame: seq === 1 ? "reset" : "data", epoch: 1, seq, cols: 40, rows: 3,
+   history_cursor: "ordinary:recent", data_b64: b64(`\x1b[Hlive ${seq}`) },
+ });
+ offer(1);
+ await settle();
+ const top = findByAriaLabel(doc.body, "Jump to top")!;
+ top.click();
+ await settle();
+ offer(2);
+ late.resolve({ unavailable: "old offer expired" });
+ await settle();
+ top.click();
+ await settle();
+ expect(requests).toEqual(["ordinary:recent", "ordinary:recent"]);
+});
+
 test("Jump to top preserves Ctrl+Home app key when no local scrollback exists or in alternate screen", async () => {
  stored.set("chat.defaultMode", "terminal");
  fx.answers = baseAnswers();

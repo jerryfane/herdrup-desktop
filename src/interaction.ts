@@ -42,7 +42,7 @@ import { beginChatWriteAll, commitChatWrite, forgetChatsOnIdle, observeAccountCh
 import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, firstDrawnIndex, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
-import { HISTORY_ROWS, prependTerminalHistory } from "./terminalHistory";
+import { HISTORY_ROWS, prependTerminalHistory, writeResetHistory } from "./terminalHistory";
 import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, chatShowDetails, defaultChatMode, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
@@ -742,6 +742,7 @@ class Detail {
  inputFailed = false;
  sequence = new TerminalSequence();
  historyCursor: string | null = null;
+ hostHasHistory = false;
  historyRequest = 0;
  historyLoading = false;
  historyArmed = false;
@@ -2689,12 +2690,15 @@ class Detail {
   if (!term) return;
   this.setCtrl(false);
   const appScrolls = term.buffer.active.type === "alternate" || term.modes.mouseTrackingMode !== "none";
-  const hasLocalHistory = term.buffer.active.type === "normal" && (term.buffer.active.baseY > 0 || !!this.historyCursor);
+  // Polled redraws don't signal alternate-buffer entry. The current host
+  // depth, not cached shell rows, tells us whether the app owns the key.
+  const hasLocalHistory = this.hostGrid ? this.hostHasHistory : term.buffer.active.baseY > 0 || !!this.historyCursor;
   if (this.terminalTyping && !this.sending && (appScrolls || !hasLocalHistory)) {
    if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
    this.queueTerminalInput("\x1b[1;5H");
   }
-  if (term.buffer.active.type === "normal") {
+  if (this.hostGrid && !hasLocalHistory) term.scrollToBottom();
+  else if (term.buffer.active.type === "normal") {
    term.scrollToTop();
    if (this.historyCursor) {
     this.historyArmed = true;
@@ -3739,7 +3743,8 @@ class Detail {
      resetHostGridViewport(this.terminalCanvas, this.terminal, textSize("terminal"));
      if (f.cols && f.rows) this.terminal.resize(f.cols, f.rows);
     }
-    if (f.history_b64) { this.terminal.write(bytes(f.history_b64)); triggersWriteParsed = true; }
+    this.hostHasHistory = !!(f.history_b64 || f.history_cursor);
+    if (f.history_b64) { writeResetHistory(this.terminal, bytes(f.history_b64), this.hostGrid); triggersWriteParsed = true; }
     const data = bytes(f.data_b64);
     if (data.length) triggersWriteParsed = true;
     this.terminal.write(data); this.historyCursor = f.history_cursor ?? null;
@@ -3747,8 +3752,10 @@ class Detail {
     const prediction = this.prediction, data = bytes(f.data_b64);
     if (data.length) prediction?.outputReceived();
     if (this.hostGrid) {
+     this.hostHasHistory = !!f.history_cursor;
      this.historyCursor = f.history_cursor ?? null;
      this.historyArmed = false;
+     this.pendingHistoryScroll = null;
     }
     this.terminal.write(data, () => { if (data.length) prediction?.outputParsed(); });
     triggersWriteParsed = true;
@@ -3794,8 +3801,8 @@ class Detail {
  async olderTerminal() {
   const term = this.terminal, cursor = this.historyCursor;
   if (!term || !this.isTerminalReady() || !cursor || this.historyLoading || !this.terminalVisible || term.buffer.active.type !== "normal" || term.buffer.active.viewportY >= term.rows) return;
-  const request = ++this.historyRequest, stream = this.terminalID;
-  const current = () => !this.disposed && request === this.historyRequest && term === this.terminal && stream === this.terminalID && cursor === this.historyCursor;
+  const request = ++this.historyRequest, stream = this.terminalID, seq = this.sequence.seq;
+  const current = () => !this.disposed && request === this.historyRequest && term === this.terminal && stream === this.terminalID && cursor === this.historyCursor && (!this.hostGrid || seq === this.sequence.seq);
   this.historyLoading = true; this.updateHistoryPaging();
   try {
    const result = await Desk.terminalHistory(this.token, cursor);
