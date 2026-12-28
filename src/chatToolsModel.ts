@@ -247,7 +247,8 @@ export class PreviewHistory {
 export type RememberedTab =
  | { kind: "file"; file: ChatFile }
  | { kind: "preview"; path: string }
- | { kind: "tool"; tool: Exclude<ChatToolName, "preview"> };
+ | { kind: "site"; port: number; label?: string }
+ | { kind: "tool"; tool: Exclude<ChatToolName, "preview" | "browser"> };
 
 const EXT_TO_KIND: Readonly<Record<string, ChatFileKind>> = {
  // image

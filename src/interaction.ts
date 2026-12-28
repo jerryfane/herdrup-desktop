@@ -76,7 +76,7 @@ import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind 
 import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools } from "./chatTools";
-import { ChatToolsMemory } from "./chatToolsMemory";
+import { defaultToolMemory as toolMemory } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
 import {
@@ -160,7 +160,6 @@ let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
 const modeChoices = new Map<string, PageChoice>();
 const toolRouter = new ChatToolRouter();
-const toolMemory = new ChatToolsMemory();
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
@@ -2884,6 +2883,14 @@ class Detail {
    paneId: this.view?.paneID ?? this.target.paneID,
    agentName: this.view?.name || this.target.paneID,
    siteSupported: () => Desk.siteSupported(this.token).catch(() => false),
+   listSites: async () => {
+    try {
+     const res = await Desk.siteList(this.token);
+     return (res?.sites ?? []) as unknown as import("./siteApiTypes").SiteInfo[];
+    } catch {
+     return [];
+    }
+   },
    sendComment: async (message, attachments) => {
     if (this.input.disabled || this.topicOpen || this.sendBlocked() || this.inputFailed) {
      this.composerNote("The composer is unavailable.");

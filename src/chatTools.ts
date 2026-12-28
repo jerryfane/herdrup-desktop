@@ -12,7 +12,7 @@ import {
  type CommentSender,
  type ViewerControl,
 } from "./chatFiles";
-import { openSiteTab, type OpenSiteTabOptions } from "./liveBrowser";
+import { openSiteTab, type OpenSiteTabOptions, type SiteInfo } from "./liveBrowser";
 import { ChatToolFiles } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
@@ -47,6 +47,7 @@ interface Actions {
  share?(file: { title: string; path: string; mime?: string; attachment?: AttachmentSource }): void;
  listFiles?(): Promise<ChatFile[] | null>;
  siteSupported?(): Promise<boolean>;
+ listSites?(): Promise<SiteInfo[]>;
  openSiteViewer?: (paneId: string, hostId: string, siteId?: string, opts?: OpenSiteTabOptions) => ChatFileViewer;
  sendComment?: CommentSender;
  agentName?: string;
@@ -82,8 +83,8 @@ type PreviewTab = {
 };
 
 type PanelTab =
- | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer; slot: HTMLElement }
- | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer; slot: HTMLElement }
+ | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer | null; slot: HTMLElement }
+ | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string }
  | PreviewTab
  | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
 
@@ -326,10 +327,14 @@ export class ChatTools {
   const out: RememberedTab[] = [];
   for (const t of this.openTabs) {
    if (t.kind === "file") {
+    if (isSecretFilePath(t.file.path)) continue;
     const { viewToken: _omit, ...persisted } = t.file;
     out.push({ kind: "file", file: persisted });
-   } else if (t.kind === "preview" && !t.attachment) out.push({ kind: "preview", path: t.path });
-   else if (t.kind === "files" || t.kind === "prompts" || t.kind === "terminal") out.push({ kind: "tool", tool: t.kind });
+   } else if (t.kind === "site" && t.port && Number.isInteger(t.port) && t.port >= 1 && t.port <= 65535) {
+    out.push({ kind: "site", port: t.port, ...(t.label ? { label: t.label } : {}) });
+   } else if (t.kind === "preview" && !t.attachment) {
+    if (!isSecretFilePath(t.path)) out.push({ kind: "preview", path: t.path });
+   } else if (t.kind === "files" || t.kind === "prompts" || t.kind === "terminal") out.push({ kind: "tool", tool: t.kind });
   }
   return out;
  }
@@ -483,50 +488,132 @@ export class ChatTools {
   }
  }
 
+ private mountFileViewer(tab: Extract<PanelTab, { kind: "file" }>) {
+  setActiveChatFileToken(this.viewToken);
+  setActiveCommentSender(this.actions.sendComment ?? null);
+  const factory = this.actions.openViewer ?? defaultOpenViewer;
+  const viewer = factory(tab.file);
+  tab.viewer = viewer;
+  tab.slot.replaceChildren(viewer.element);
+  viewer.onControlsChanged(() => {
+   if (this.activeId === tab.id) {
+    const hasTopShare = !!this.header.querySelector('button[aria-label="Share"]');
+    const wantTopShare = viewer.controls().length > 0;
+    if (hasTopShare !== wantTopShare) this.renderHeader();
+    this.renderFloatingControls();
+   }
+  });
+  return viewer;
+ }
+
+ private ensureFileTab(file: ChatFile): Extract<PanelTab, { kind: "file" }> {
+  const bound = this.bindViewToken(file);
+  const id = `file:${bound.id}`;
+  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "file" }> => t.id === id && t.kind === "file");
+  if (existing) return existing;
+  const slot = part("div", "panel-file-slot");
+  slot.dataset.tabId = id;
+  slot.hidden = true;
+  slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true });
+  this.viewerPane.append(slot);
+  const created: Extract<PanelTab, { kind: "file" }> = {
+   id,
+   kind: "file",
+   title: bound.title || nameOf(bound.path),
+   icon: kindIcon(bound.kind),
+   file: bound,
+   viewer: null,
+   slot,
+  };
+  this.openTabs.push(created);
+  return created;
+ }
+
+ private ensureRememberedSiteTab(port: number, label?: string): Extract<PanelTab, { kind: "site" }> {
+  const id = `site:port:${port}`;
+  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "site" }> => t.id === id && t.kind === "site");
+  if (existing) return existing;
+  const slot = part("div", "panel-file-slot");
+  slot.dataset.tabId = id;
+  slot.hidden = true;
+  this.viewerPane.append(slot);
+  const created: Extract<PanelTab, { kind: "site" }> = {
+   id,
+   kind: "site",
+   title: label || `localhost:${port}`,
+   icon: "page",
+   viewer: null,
+   slot,
+   port,
+   label,
+  };
+  this.openTabs.push(created);
+  return created;
+ }
+
+ private async fetchRunningSites(): Promise<SiteInfo[]> {
+  if (this.actions.listSites) {
+   try { return await this.actions.listSites(); } catch { return []; }
+  }
+  try {
+   const res = await Desk.siteList(this.viewToken);
+   return (res?.sites ?? []) as unknown as SiteInfo[];
+  } catch {
+   return [];
+  }
+ }
+
+ private connectRememberedSiteTab(tab: Extract<PanelTab, { kind: "site" }>) {
+  const port = tab.port;
+  if (!port) return;
+  const status = part("div", "tool-empty");
+  status.setAttribute("role", "status");
+  status.append(part("span", "", `Checking localhost:${port}…`));
+  tab.slot.replaceChildren(status);
+  void this.fetchRunningSites().then(sites => {
+   if (!this.openTabs.includes(tab) || tab.viewer) return;
+   const match = sites.find(s => s.port === port);
+   if (match) {
+    setActiveChatFileToken(this.viewToken);
+    setActiveCommentSender(this.actions.sendComment ?? null);
+    const factory = this.actions.openSiteViewer ?? openSiteTab;
+    const viewer = factory(this.viewToken || this.paneId, this.hostId, match.id, {
+     embedControlsInHost: true,
+     onSendComment: this.actions.sendComment,
+    });
+    tab.siteId = match.id;
+    tab.label = tab.label || match.host_label || match.process || `localhost:${port}`;
+    tab.title = tab.label;
+    tab.viewer = viewer;
+    tab.slot.replaceChildren(viewer.element);
+    viewer.onControlsChanged(() => {
+     if (this.activeId === tab.id) this.renderFloatingControls();
+    });
+    if (this.activeId === tab.id) {
+     this.renderHeader();
+     this.renderFloatingControls();
+    }
+    return;
+   }
+   const offline = part("div", "tool-empty");
+   offline.setAttribute("role", "status");
+   const heading = part("strong", "", tab.label || `localhost:${port}`);
+   const msg = part("span", "", `This local site on port ${port} is not running.`);
+   const retry = actionBtn("Try again", () => this.connectRememberedSiteTab(tab), "reload");
+   offline.append(heading, msg, retry);
+   tab.slot.replaceChildren(offline);
+  });
+ }
+
  openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
   if (isSecretFilePath(file.path)) return;
   const bound = this.bindViewToken(file);
-  setActiveChatFileToken(this.viewToken);
-  setActiveCommentSender(this.actions.sendComment ?? null);
-  const id = `file:${bound.id}`;
-  const factory = this.actions.openViewer ?? defaultOpenViewer;
-  const mountViewer = (slot: HTMLElement) => {
-   const viewer = factory(bound);
-   slot.replaceChildren(viewer.element);
-   viewer.onControlsChanged(() => {
-    if (this.activeId === id) {
-     const hasTopShare = !!this.header.querySelector('button[aria-label="Share"]');
-     const wantTopShare = viewer.controls().length > 0;
-     if (hasTopShare !== wantTopShare) this.renderHeader();
-     this.renderFloatingControls();
-    }
-   });
-   return viewer;
-  };
-  let existing = this.openTabs.find(t => t.id === id);
-  if (existing && existing.kind === "file") {
-   existing.viewer.dispose();
-   existing.file = bound;
-   existing.title = bound.title || nameOf(bound.path);
-   existing.icon = kindIcon(bound.kind);
-   existing.viewer = mountViewer(existing.slot);
-  } else if (!existing) {
-   const slot = part("div", "panel-file-slot");
-   slot.dataset.tabId = id;
-   slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true });
-   this.viewerPane.append(slot);
-   const viewer = mountViewer(slot);
-   existing = {
-    id,
-    kind: "file",
-    title: bound.title || nameOf(bound.path),
-    icon: kindIcon(bound.kind),
-    file: bound,
-    viewer,
-    slot,
-   };
-   this.openTabs.push(existing);
-  }
+  const existing = this.ensureFileTab(bound);
+  existing.viewer?.dispose();
+  existing.file = bound;
+  existing.title = bound.title || nameOf(bound.path);
+  existing.icon = kindIcon(bound.kind);
+  this.mountFileViewer(existing);
   this.tab = "preview";
   this.setPreviewPath(bound.path);
   this.activateTab(existing.id, opts);
@@ -535,6 +622,8 @@ export class ChatTools {
  openBrowser(
   opts: {
    siteId?: string;
+   port?: number;
+   label?: string;
    initialUrl?: string;
    agentOpened?: { agentName: string; url: string };
    focus?: boolean;
@@ -542,7 +631,7 @@ export class ChatTools {
  ) {
   setActiveChatFileToken(this.viewToken);
   setActiveCommentSender(this.actions.sendComment ?? null);
-  const id = opts.siteId ? `site:${opts.siteId}` : "site:browser";
+  const id = opts.port ? `site:port:${opts.port}` : opts.siteId ? `site:${opts.siteId}` : "site:browser";
   let existing = this.openTabs.find(t => t.id === id);
   if (existing && (opts.initialUrl || opts.agentOpened)) {
    this.closeTab(existing.id);
@@ -566,10 +655,13 @@ export class ChatTools {
    existing = {
     id,
     kind: "site",
-    title: "Website",
+    title: opts.label || (opts.port ? `localhost:${opts.port}` : "Website"),
     icon: "page",
     viewer,
     slot,
+    ...(opts.port ? { port: opts.port } : {}),
+    ...(opts.siteId ? { siteId: opts.siteId } : {}),
+    ...(opts.label ? { label: opts.label } : {}),
    };
    this.openTabs.push(existing);
   }
@@ -680,9 +772,15 @@ export class ChatTools {
   if (plan.openTabs) {
    for (const item of plan.openTabs) {
     if (item.kind === "file") {
-     if (!isSecretFilePath(item.file.path)) this.openChatFile(item.file, { focus: false });
+     if (!isSecretFilePath(item.file.path)) this.ensureFileTab(item.file);
+    } else if (item.kind === "site") {
+     this.ensureRememberedSiteTab(item.port, item.label);
     } else if (item.kind === "tool") {
-     this.openTool(item.tool, { focus: false });
+     const id: `tool:${ToolTabKind}` = `tool:${item.tool}`;
+     if (!this.openTabs.some(t => t.id === id)) {
+      const meta = TOOL_TAB_META[item.tool];
+      this.openTabs.push({ id, kind: item.tool, title: meta.title, icon: meta.icon });
+     }
     } else if (item.kind === "preview") {
      if (!isSecretFilePath(item.path)) this.ensurePreviewTab(item.path);
     }
@@ -744,7 +842,7 @@ export class ChatTools {
  private disposeOpenTabs() {
   for (const t of this.openTabs) {
    if (t.kind === "file" || t.kind === "site") {
-    t.viewer.dispose();
+    t.viewer?.dispose();
     t.slot.remove();
    } else if (t.kind === "preview") {
     t.request++;
@@ -861,9 +959,11 @@ export class ChatTools {
   this.activeId = id;
   this.lastNonStartId = id;
   if (target.kind === "file") {
+   if (!target.viewer) this.mountFileViewer(target);
    this.tab = "preview";
    this.setPreviewPath(target.file.path);
   } else if (target.kind === "site") {
+   if (!target.viewer && target.port) this.connectRememberedSiteTab(target);
    this.tab = "browser";
   } else if (target.kind === "preview") {
    if (!target.loaded && !target.loading) {
@@ -903,7 +1003,7 @@ export class ChatTools {
   if (idx < 0) return;
   const [removed] = this.openTabs.splice(idx, 1);
   if (removed?.kind === "file" || removed?.kind === "site") {
-   removed.viewer.dispose();
+   removed.viewer?.dispose();
    removed.slot.remove();
   } else if (removed?.kind === "preview") {
    removed.request++;
@@ -1012,7 +1112,7 @@ export class ChatTools {
   const active = this.openTabs.find(t => t.id === this.activeId);
   const showTopShare = active && (
    active.kind === "preview" ||
-   (active.kind === "file" && active.viewer.controls().length > 0)
+   (active.kind === "file" && !!active.viewer && active.viewer.controls().length > 0)
   );
   if (showTopShare) {
    right.append(headerIconBtn("Share", "share", () => this.shareActive(active)));
@@ -1224,7 +1324,7 @@ export class ChatTools {
   const items: HTMLElement[] = [];
 
   if (active.kind === "file" || active.kind === "site") {
-   const controls = active.viewer.controls();
+   const controls = active.viewer ? active.viewer.controls() : [];
    for (const ctrl of controls) {
     items.push(this.renderViewerControl(ctrl));
    }

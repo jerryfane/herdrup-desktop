@@ -112,4 +112,77 @@ describe("ChatToolsMemory", () => {
   expect(mem.get(m1B)?.width).toBe(420);
   expect(mem.planRestore(m1B, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
  });
+
+ test("persists across reopen, enforces entry/tab/byte bounds, strips secrets/tokens/query strings, survives corrupt data, and clears on sign-out or machine removal", () => {
+  const backing = new Map<string, string>();
+  const storage = {
+   getItem: (k: string) => backing.get(k) ?? null,
+   setItem: (k: string, v: string) => { backing.set(k, v); },
+   removeItem: (k: string) => { backing.delete(k); },
+  };
+
+  // Corrupt JSON does not throw and starts clean.
+  backing.set("herdrup.chatToolsMemory.v1", "{not-json");
+  const mem1 = new ChatToolsMemory(64, { storage, maxTabs: 3, maxBytes: 4096 });
+  expect(mem1.size).toBe(0);
+
+  mem1.rememberOpen(m1A, "preview", {
+   width: 480,
+   activeTabId: "file:r1",
+   openTabs: [
+    { kind: "file", file: { id: "r1", title: "Report", path: "/work/report.pdf", kind: "pdf", mime: "application/pdf", namedAt: 1000, exists: true, paneId: "p1", hostId: "m1", viewToken: "secret-tok" } },
+    { kind: "file", file: { id: "s1", title: ".env", path: "/work/.env", kind: "text", mime: "text/plain", namedAt: 1000, exists: true, paneId: "p1", hostId: "m1" } },
+    { kind: "tool", tool: "terminal" },
+    { kind: "tool", tool: "prompts" },
+    { kind: "site", port: 3000, label: "App" },
+   ],
+  });
+  mem1.rememberOpen(m2A, "files", { width: 510 });
+
+  // Raw persisted JSON must not contain viewToken, .env, or exceed maxBytes/maxTabs.
+  const raw = backing.get("herdrup.chatToolsMemory.v1") ?? "";
+  expect(raw.length).toBeGreaterThan(0);
+  expect(raw).not.toContain("secret-tok");
+  expect(raw).not.toContain("/work/.env");
+
+  // Reopen in a fresh instance: restores per-agent state, width, tabs (capped to maxTabs=3).
+  const mem2 = new ChatToolsMemory(64, { storage, maxTabs: 3, maxBytes: 4096 });
+  const restoredA = mem2.get(m1A);
+  expect(restoredA?.open).toBe(true);
+  expect(restoredA?.width).toBe(480);
+  expect(restoredA?.openTabs?.length).toBeLessThanOrEqual(3);
+  expect(restoredA?.openTabs?.some(t => t.kind === "site" && t.port === 3000)).toBe(true);
+  expect(mem2.get(m2A)?.width).toBe(510);
+
+  // Removing machine m1 clears m1 entries from memory and storage, leaving m2 intact.
+  mem2.removeMachine("m1");
+  expect(mem2.get(m1A)).toBeUndefined();
+  expect(mem2.get(m2A)?.width).toBe(510);
+  const mem3 = new ChatToolsMemory(64, { storage, maxTabs: 3, maxBytes: 4096 });
+  expect(mem3.get(m1A)).toBeUndefined();
+  expect(mem3.get(m2A)?.width).toBe(510);
+
+  // Byte cap evicts oldest entries first.
+  const tinyBacking = new Map<string, string>();
+  const tinyStorage = {
+   getItem: (k: string) => tinyBacking.get(k) ?? null,
+   setItem: (k: string, v: string) => { tinyBacking.set(k, v); },
+   removeItem: (k: string) => { tinyBacking.delete(k); },
+  };
+  const memTiny = new ChatToolsMemory(64, { storage: tinyStorage, maxTabs: 16, maxBytes: 320 });
+  for (let i = 0; i < 10; i++) {
+   memTiny.rememberOpen(agentToolKey({ machineID: "m1", paneID: `pane-${i}` }), "preview", {
+    previewPath: `/work/very-long-directory-name/file-${i}.pdf`,
+    width: 400 + i,
+   });
+  }
+  const tinyRaw = tinyBacking.get("herdrup.chatToolsMemory.v1") ?? "";
+  expect(new TextEncoder().encode(tinyRaw).length).toBeLessThanOrEqual(320);
+  expect(memTiny.get(agentToolKey({ machineID: "m1", paneID: "pane-0" }))).toBeUndefined();
+  expect(memTiny.get(agentToolKey({ machineID: "m1", paneID: "pane-9" }))).toBeDefined();
+
+  // Clear (sign-out) wipes storage completely.
+  mem3.clear();
+  expect(backing.has("herdrup.chatToolsMemory.v1")).toBe(false);
+ });
 });

@@ -806,3 +806,76 @@ test("secret files (.env, id_rsa, secrets.json, server.key) are hidden from star
 
  tools.dispose();
 });
+
+test("restored background tabs do not load until activated, and remembered site tabs reconnect by port or show honest not-running state", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const mountedFiles: string[] = [];
+ const mountedSites: string[] = [];
+ let runningSites: Array<{ id: string; pane_id: string; port: number; scheme: "http"; host_label: string; started_unix_ms: number; source: "process_tree" }> = [];
+
+ const f1 = chatFileFromPath("/work/one.pdf", { paneId: "p1", hostId: "h1" });
+ const f2 = chatFileFromPath("/work/two.pdf", { paneId: "p1", hostId: "h1" });
+
+ const tools = new ChatTools({
+  changed() {},
+  siteSupported: async () => true,
+  listSites: async () => runningSites,
+  openViewer: file => {
+   mountedFiles.push(file.path);
+   return { element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} };
+  },
+  openSiteViewer: (_pane, _host, siteId) => {
+   mountedSites.push(siteId ?? "");
+   return { element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} };
+  },
+  read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ tools.restoreState({
+  openTabs: [
+   { kind: "file", file: f1 },
+   { kind: "file", file: f2 },
+   { kind: "site", port: 5173, label: "Vite" },
+  ],
+  activeTabId: `file:${f1.id}`,
+ });
+
+ // Only the active tab (f1) should have loaded; f2 and the site tab must not load in the background.
+ expect(mountedFiles).toEqual(["/work/one.pdf"]);
+ expect(mountedSites).toEqual([]);
+
+ // Switching to the remembered site tab while port 5173 is NOT running shows an honest "not running" message.
+ const tabs = findAll(tools.element, ".panel-tab-btn");
+ expect(tabs.length).toBe(3);
+ tabs[2]!.click();
+ await Bun.sleep(15);
+ expect(mountedSites).toEqual([]);
+ const viewerText = findAll(tools.element, ".panel-viewer-pane")[0]!.all().map(n => n.textContent ?? "").join(" ").toLowerCase();
+ expect(viewerText).toContain("not running");
+ expect(viewerText).toContain("5173");
+
+ // Now port 5173 comes back; clicking Try again connects to the running site by port.
+ runningSites = [{ id: "site-live-1", pane_id: "p1", port: 5173, scheme: "http", host_label: "Vite", started_unix_ms: 1000, source: "process_tree" }];
+ const retryBtn = findAll(findAll(tools.element, ".panel-viewer-pane")[0]!, "button").find(b => b.all().map(n => n.textContent ?? "").join(" ").includes("Try again"));
+ expect(retryBtn).toBeDefined();
+ retryBtn!.click();
+ await Bun.sleep(15);
+ expect(mountedSites).toEqual(["site-live-1"]);
+
+ // Activating background file tab f2 loads it on demand now.
+ tabs[1]!.click();
+ expect(mountedFiles).toEqual(["/work/one.pdf", "/work/two.pdf"]);
+
+ tools.dispose();
+});
