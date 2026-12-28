@@ -23,6 +23,7 @@ export const MAX_HISTORY_ENTRIES = 200;
  *  message may be this far ahead of it (it can overtake the proxy's own report), not more. */
 const MAX_HELPER_LEAD = 16;
 const MAX_EARLY_SPA_EVENTS = 50;
+const MAX_IN_FLIGHT_LOADS = 64;
 
 export type HistoryEntryKind = "doc" | "spa";
 
@@ -66,7 +67,10 @@ export class SiteHistory {
   private helperPath = "";
   private maxSeenLoadId = 0;
   private minValidLoadId = 1;
+  private confirmedTopLoadId = 0;
+  private provisionalLoadId: number | null = null;
   private ignoredLoads = new Set<number>();
+  private leftLoads = new Set<number>();
   private confirmedTopLoads = new Set<number>();
   private earlySpaEvents = new Map<number, Array<{ kind: SpaEventKind; path: string }>>();
   private truncatedByLoad = new Map<number, HistoryEntry[]>();
@@ -113,9 +117,12 @@ export class SiteHistory {
     this.pending = { index: targetIndex, requestedPath: clean };
     this.activeLoadId = null;
     this.helperLoadId = null;
+    this.provisionalLoadId = null;
+    this.confirmedTopLoadId = 0;
     this.minValidLoadId = this.maxSeenLoadId + 1;
     this.truncatedByLoad.clear();
     this.candidates.clear();
+    this.pruneBookkeeping();
     return { action: "proxy", path: clean };
   }
 
@@ -124,7 +131,10 @@ export class SiteHistory {
     this.entries = [{ path: clean, kind: "doc", loadId: null }];
     this.maxSeenLoadId = 0;
     this.minValidLoadId = 1;
+    this.confirmedTopLoadId = 0;
+    this.provisionalLoadId = null;
     this.ignoredLoads.clear();
+    this.leftLoads.clear();
     this.confirmedTopLoads.clear();
     this.earlySpaEvents.clear();
     return this.startProxyLoad(0, clean);
@@ -140,7 +150,10 @@ export class SiteHistory {
     }
     this.maxSeenLoadId = 0;
     this.minValidLoadId = 1;
+    this.confirmedTopLoadId = 0;
+    this.provisionalLoadId = null;
     this.ignoredLoads.clear();
+    this.leftLoads.clear();
     this.confirmedTopLoads.clear();
     this.earlySpaEvents.clear();
     return this.startProxyLoad(this.index, this.entries[this.index]!.path);
@@ -187,6 +200,72 @@ export class SiteHistory {
   setMinValidLoadId(minLoadId: number): void {
     if (Number.isInteger(minLoadId) && minLoadId > this.minValidLoadId) {
       this.minValidLoadId = minLoadId;
+      this.pruneBookkeeping();
+    }
+  }
+
+  /** Keeps per-load tracking maps and sets bounded as history advances. */
+  private pruneBookkeeping(): void {
+    const retiredBefore = Math.max(this.minValidLoadId, this.confirmedTopLoadId);
+    const recentFloor = Math.max(this.minValidLoadId, this.maxSeenLoadId - MAX_IN_FLIGHT_LOADS);
+
+    for (const id of this.ignoredLoads) {
+      if (id < retiredBefore) this.ignoredLoads.delete(id);
+    }
+    while (this.ignoredLoads.size > MAX_IN_FLIGHT_LOADS) {
+      const oldest = this.ignoredLoads.values().next().value;
+      if (oldest === undefined) break;
+      this.ignoredLoads.delete(oldest);
+    }
+
+    for (const id of this.leftLoads) {
+      if (id < retiredBefore) this.leftLoads.delete(id);
+    }
+    while (this.leftLoads.size > MAX_IN_FLIGHT_LOADS) {
+      const oldest = this.leftLoads.values().next().value;
+      if (oldest === undefined) break;
+      this.leftLoads.delete(oldest);
+    }
+
+    for (const id of this.candidates.keys()) {
+      if (id < this.minValidLoadId) this.candidates.delete(id);
+    }
+    while (this.candidates.size > MAX_IN_FLIGHT_LOADS) {
+      const oldest = this.candidates.keys().next().value;
+      if (oldest === undefined) break;
+      this.candidates.delete(oldest);
+    }
+
+    for (const id of this.earlySpaEvents.keys()) {
+      if (id < this.minValidLoadId) this.earlySpaEvents.delete(id);
+    }
+    while (this.earlySpaEvents.size > MAX_IN_FLIGHT_LOADS) {
+      const oldest = this.earlySpaEvents.keys().next().value;
+      if (oldest === undefined) break;
+      this.earlySpaEvents.delete(oldest);
+    }
+
+    for (const id of this.truncatedByLoad.keys()) {
+      if (id < recentFloor || this.confirmedTopLoads.has(id)) {
+        this.truncatedByLoad.delete(id);
+      }
+    }
+    while (this.truncatedByLoad.size > MAX_IN_FLIGHT_LOADS) {
+      const oldest = this.truncatedByLoad.keys().next().value;
+      if (oldest === undefined) break;
+      this.truncatedByLoad.delete(oldest);
+    }
+
+    if (this.confirmedTopLoads.size > MAX_HISTORY_ENTRIES + MAX_IN_FLIGHT_LOADS) {
+      const retained = new Set<number>();
+      for (const e of this.entries) {
+        if (e.loadId !== null) retained.add(e.loadId);
+      }
+      for (const id of this.confirmedTopLoads) {
+        if (id < recentFloor && !retained.has(id)) {
+          this.confirmedTopLoads.delete(id);
+        }
+      }
     }
   }
 
@@ -203,19 +282,25 @@ export class SiteHistory {
     const clean = normalizeSitePath(rawPath);
     if (this.pending === null && this.isHelperAlive() && loadId !== this.activeLoadId) {
       this.candidates.set(loadId, clean);
+      if (this.candidates.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
       return false;
     }
     this.commitDocLoad(clean, loadId);
     return true;
   }
 
-  private commitDocLoad(clean: string, loadId: number): void {
-    for (const key of this.candidates.keys()) {
-      if (key <= loadId) this.candidates.delete(key);
+  private commitDocLoad(clean: string, loadId: number, keepOtherCandidates = false): void {
+    if (keepOtherCandidates) {
+      this.candidates.delete(loadId);
+    } else {
+      for (const key of this.candidates.keys()) {
+        if (key <= loadId) this.candidates.delete(key);
+      }
     }
     for (const key of this.earlySpaEvents.keys()) {
       if (key < loadId) this.earlySpaEvents.delete(key);
     }
+    this.provisionalLoadId = keepOtherCandidates ? loadId : null;
 
     if (this.pending !== null) {
       const { index: targetIdx, requestedPath } = this.pending;
@@ -251,20 +336,58 @@ export class SiteHistory {
         this.applySpaEvent(ev.kind, ev.path, loadId);
       }
     }
+    this.pruneBookkeeping();
   }
 
   /** Marks the top-frame helper as alive for loadId, which confirms that load. `rawPath` is the
    *  page's full path when it started. Returns whether the history changed. */
   onHelperAlive(loadId: number, rawPath = ""): boolean {
     if (!this.plausibleHelperLoad(loadId)) return false;
-    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return false;
-    if (this.activeLoadId !== null && loadId < this.activeLoadId) return false;
+    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId || this.leftLoads.has(loadId)) {
+      return false;
+    }
+
+    const waiting = this.candidates.get(loadId);
+    if (
+      waiting !== undefined &&
+      this.provisionalLoadId !== null &&
+      this.activeLoadId === this.provisionalLoadId &&
+      !this.confirmedTopLoads.has(this.provisionalLoadId) &&
+      loadId > this.confirmedTopLoadId
+    ) {
+      const prov = this.provisionalLoadId;
+      this.removeCommittedLoad(prov);
+      this.candidates.delete(prov);
+      this.confirmedTopLoads.add(loadId);
+      if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
+      this.truncatedByLoad.delete(loadId);
+      this.helperPath = rawPath;
+      this.helperLoadId = loadId;
+      this.commitDocLoad(waiting, loadId);
+      return true;
+    }
+
+    if (this.activeLoadId !== null && loadId < this.activeLoadId) {
+      if (
+        !this.confirmedTopLoads.has(this.activeLoadId) &&
+        loadId >= this.confirmedTopLoadId &&
+        this.entries.some((e) => e.loadId === loadId)
+      ) {
+        this.confirmedTopLoads.add(loadId);
+        if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
+        this.truncatedByLoad.delete(loadId);
+        if (rawPath) this.helperPath = rawPath;
+      }
+      return false;
+    }
+
     this.confirmedTopLoads.add(loadId);
+    if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
+    this.truncatedByLoad.delete(loadId);
     if (this.helperLoadId === null || loadId >= this.helperLoadId) {
       if (loadId !== this.helperLoadId || rawPath) this.helperPath = rawPath;
       this.helperLoadId = loadId;
     }
-    const waiting = this.candidates.get(loadId);
     if (waiting !== undefined) {
       this.commitDocLoad(waiting, loadId);
       return true;
@@ -289,9 +412,10 @@ export class SiteHistory {
   onLeaving(loadId: number): boolean {
     if (this.helperLoadId !== loadId) return false;
     this.helperLoadId = null;
+    this.leftLoads.add(loadId);
     if (this.activeLoadId !== loadId || this.candidates.size === 0) return false;
     const newest = Math.max(...this.candidates.keys());
-    this.commitDocLoad(this.candidates.get(newest)!, newest);
+    this.commitDocLoad(this.candidates.get(newest)!, newest, this.candidates.size > 1);
     return true;
   }
 
@@ -301,14 +425,26 @@ export class SiteHistory {
     for (const [loadId, path] of this.candidates) {
       if (path === clean) return this.onNestedLoad(loadId);
     }
+    for (let i = this.index; i >= 0; i--) {
+      const entry = this.entries[i]!;
+      if (entry.loadId === null) break;
+      if (this.confirmedTopLoads.has(entry.loadId) || this.leftLoads.has(entry.loadId)) break;
+      if (entry.kind === "doc" && stripHash(entry.path) === clean) {
+        return this.onNestedLoad(entry.loadId);
+      }
+    }
     return false;
   }
 
   /** Records an in-document SPA transition reported by the top-frame helper. */
   onSpaEvent(kind: SpaEventKind, rawPath: string, loadId: number): boolean {
     if (!this.plausibleHelperLoad(loadId)) return false;
-    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId) return false;
+    if (this.ignoredLoads.has(loadId) || loadId < this.minValidLoadId || this.leftLoads.has(loadId)) {
+      return false;
+    }
     this.confirmedTopLoads.add(loadId);
+    if (loadId > this.confirmedTopLoadId) this.confirmedTopLoadId = loadId;
+    this.truncatedByLoad.delete(loadId);
 
     const clean = normalizeSitePath(rawPath);
     if (this.activeLoadId === null || loadId > this.activeLoadId) {
@@ -332,14 +468,7 @@ export class SiteHistory {
     return this.applySpaEvent(kind, clean, loadId);
   }
 
-  /** Ignores or removes a loadId reported as belonging to a nested iframe. */
-  onNestedLoad(loadId: number): boolean {
-    if (!this.plausibleHelperLoad(loadId)) return false;
-    if (this.confirmedTopLoads.has(loadId)) return false;
-    this.ignoredLoads.add(loadId);
-    this.earlySpaEvents.delete(loadId);
-    this.candidates.delete(loadId);
-
+  private removeCommittedLoad(loadId: number): boolean {
     let removed = false;
     for (let i = this.entries.length - 1; i >= 0; i--) {
       if (this.entries[i]!.loadId === loadId) {
@@ -356,12 +485,35 @@ export class SiteHistory {
         removed = true;
       }
     }
+    if (this.provisionalLoadId === loadId) {
+      this.provisionalLoadId = null;
+    }
     if (removed) {
       if (this.pending && this.pending.index >= this.entries.length) {
         this.pending = null;
       }
       this.activeLoadId = this.index >= 0 ? this.entries[this.index]!.loadId : null;
+      if (
+        this.activeLoadId !== null &&
+        this.confirmedTopLoads.has(this.activeLoadId) &&
+        !this.leftLoads.has(this.activeLoadId)
+      ) {
+        this.helperLoadId = this.activeLoadId;
+        this.addHelperHash();
+      }
     }
+    return removed;
+  }
+
+  /** Ignores or removes a loadId reported as belonging to a nested iframe. */
+  onNestedLoad(loadId: number): boolean {
+    if (!this.plausibleHelperLoad(loadId)) return false;
+    if (this.confirmedTopLoads.has(loadId)) return false;
+    this.ignoredLoads.add(loadId);
+    this.earlySpaEvents.delete(loadId);
+    this.candidates.delete(loadId);
+    const removed = this.removeCommittedLoad(loadId);
+    if (this.ignoredLoads.size > MAX_IN_FLIGHT_LOADS) this.pruneBookkeeping();
     return removed;
   }
 

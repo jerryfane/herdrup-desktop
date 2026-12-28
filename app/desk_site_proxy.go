@@ -117,7 +117,9 @@ func siteProxyAccessAllowed(v *interaction, l *link) error {
 
 // siteView returns the authorized interaction view and link for token.
 func (d *Desk) siteView(token string) (*interaction, *link, error) {
-	v, l, _, err := d.chatFileView(token)
+	d.mu.Lock()
+	v, l, err := d.activeViewLinkLocked(token)
+	d.mu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -295,6 +297,13 @@ func (d *Desk) SiteWatchList(_ context.Context, token string) error {
 			Subscriptions: []herdrapi.Subscription{engine.SiteListChangedSubscription(paneID)},
 			NoList:        true,
 		}, func(e engine.Event) {
+			if e.Kind == engine.EventStarted || e.Kind == engine.EventLagged {
+				broadcastSiteListChanged(SiteListChange{
+					Token:  token,
+					PaneID: paneID,
+				})
+				return
+			}
 			if e.Kind != engine.EventLine || e.Line == nil {
 				return
 			}

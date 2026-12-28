@@ -298,6 +298,86 @@ describe("SiteHistory table tests", () => {
     // Previous entry had loadId reset to null -> Back MUST use proxy, not helper_back
     expect(h.back()).toEqual({ action: "proxy", path: "/spa" });
   });
+
+  test("fast JSON child arriving before parent helper reconciles back to parent in either order", () => {
+    for (const nestedFirst of [false, true]) {
+      const h = new SiteHistory();
+      h.open("/");
+      h.onDocLoad("/", 1);
+      h.onHelperAlive(1, "/");
+      // Navigate via proxy (e.g. typed or reload) so helper is not yet alive when parent arrives.
+      h.navigateTyped("/with-json-iframe");
+      expect(h.onDocLoad("/with-json-iframe", 2)).toBe(true);
+      // Fast JSON child arrives before parent's helper message.
+      h.onDocLoad("/data.json", 3);
+
+      const reconcile = nestedFirst
+        ? [() => h.onNestedPath("/data.json"), () => h.onHelperAlive(2, "/with-json-iframe")]
+        : [() => h.onHelperAlive(2, "/with-json-iframe"), () => h.onNestedPath("/data.json")];
+      for (const step of reconcile) step();
+
+      expect(h.entries.map((e) => e.path)).toEqual(["/", "/with-json-iframe"]);
+      expect(h.currentPath()).toBe("/with-json-iframe");
+      expect(h.activeLoadId).toBe(2);
+      expect(h.isHelperAlive()).toBe(true);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/with-json-iframe" });
+    }
+  });
+
+  test("late response from old page iframe after new top load does not hide top helper confirmation", () => {
+    const h = new SiteHistory();
+    h.open("/old");
+    h.onDocLoad("/old", 28);
+    h.onHelperAlive(28, "/old");
+
+    // New top page receives load 29, then old page's still-pending child receives load 30.
+    expect(h.onDocLoad("/new-page", 29)).toBe(false);
+    expect(h.onDocLoad("/old-child", 30)).toBe(false);
+    // Pagehide from old page 28 proves 28 left, not that 30 replaced it.
+    h.onLeaving(28);
+    // Real top helper confirms load 29.
+    expect(h.onHelperAlive(29, "/new-page")).toBe(true);
+
+    expect(h.entries.map((e) => e.path)).toEqual(["/old", "/new-page"]);
+    expect(h.currentPath()).toBe("/new-page");
+    expect(h.activeLoadId).toBe(29);
+    expect(h.isHelperAlive()).toBe(true);
+    expect(h.reload()).toEqual({ action: "proxy", path: "/new-page" });
+  });
+
+  test("load-tracking bookkeeping stays bounded in a long-lived tab", () => {
+    const h = new SiteHistory();
+    h.open("/");
+    h.onDocLoad("/", 1);
+    h.onHelperAlive(1, "/");
+
+    let id = 2;
+    for (let i = 0; i < 400; i++) {
+      // Ambiguous candidate that never confirms, plus a nested iframe, plus a real top navigation.
+      const candId = id++;
+      const nestedId = id++;
+      const topId = id++;
+      h.onDocLoad(`/ambig-${i}`, candId);
+      h.onDocLoad(`/nested-${i}`, nestedId);
+      h.onNestedLoad(nestedId);
+      h.onDocLoad(`/page-${i}`, topId);
+      h.onHelperAlive(topId, `/page-${i}`);
+    }
+
+    const internal = h as unknown as {
+      candidates: Map<number, string>;
+      ignoredLoads: Set<number>;
+      confirmedTopLoads: Set<number>;
+      truncatedByLoad: Map<number, unknown>;
+      earlySpaEvents: Map<number, unknown>;
+    };
+    expect(h.entries.length).toBeLessThanOrEqual(MAX_HISTORY_ENTRIES);
+    expect(internal.candidates.size).toBeLessThanOrEqual(64);
+    expect(internal.ignoredLoads.size).toBeLessThanOrEqual(64);
+    expect(internal.confirmedTopLoads.size).toBeLessThanOrEqual(MAX_HISTORY_ENTRIES + 64);
+    expect(internal.truncatedByLoad.size).toBeLessThanOrEqual(64);
+    expect(internal.earlySpaEvents.size).toBeLessThanOrEqual(64);
+  });
 });
 
 // Deterministic PRNG (Mulberry32) for reproducible property testing.

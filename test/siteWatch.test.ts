@@ -3,26 +3,38 @@ import { subscribeSiteList, type SiteWatchTransport } from "../src/siteWatch";
 
 describe("subscribeSiteList (Finding 7)", () => {
   test("a stop still running never overtakes the next start", async () => {
-    const calls: string[] = [];
-    let finishStop = () => {};
-    const transport: SiteWatchTransport = {
-      async watch() { calls.push("watch"); },
-      unwatch: () => new Promise<void>(done => {
-        finishStop = () => { calls.push("unwatch"); done(); };
-      }),
-      onChanged: () => () => {},
-    };
-    const off = subscribeSiteList("tok-order", "", () => {}, transport);
-    await Bun.sleep(0);
-    off();
-    await Bun.sleep(0);
-    const offNext = subscribeSiteList("tok-order", "", () => {}, transport);
-    await Bun.sleep(0);
-    expect(calls).toEqual(["watch"]);
-    finishStop();
-    await Bun.sleep(0);
-    expect(calls).toEqual(["watch", "unwatch", "watch"]);
-    offNext();
+    for (let run = 0; run < 2; run++) {
+      const calls: string[] = [];
+      let finishStop: (() => void) | null = null;
+      let deferFirstStop = true;
+      const transport: SiteWatchTransport = {
+        async watch() { calls.push("watch"); },
+        unwatch: () => {
+          if (deferFirstStop) {
+            deferFirstStop = false;
+            return new Promise<void>(done => {
+              finishStop = () => { calls.push("unwatch"); done(); };
+            });
+          }
+          calls.push("unwatch");
+          return Promise.resolve();
+        },
+        onChanged: () => () => {},
+      };
+      const off = subscribeSiteList("tok-order", "", () => {}, transport);
+      await Bun.sleep(0);
+      off();
+      await Bun.sleep(0);
+      const offNext = subscribeSiteList("tok-order", "", () => {}, transport);
+      await Bun.sleep(0);
+      expect(calls).toEqual(["watch"]);
+      finishStop!();
+      await Bun.sleep(0);
+      expect(calls).toEqual(["watch", "unwatch", "watch"]);
+      offNext();
+      await Bun.sleep(0);
+      expect(calls).toEqual(["watch", "unwatch", "watch", "unwatch"]);
+    }
   });
 
   test("reference-counts watch/unwatch per token and filters events by token and paneId", async () => {
