@@ -1,11 +1,11 @@
 //go:build ignore
 
 // Spins up an invented upstream site covering the full Live Browser test matrix
-// (normal HTML, strict CSP, JSON, plain text, PNG image, 204/404/500, HTML with
-// fetched table-row fragments, SPA with pushState, page with nested iframe,
-// form POST, cookie login, WebSocket) behind real siteproxy.TabProxy listeners
-// (tabA process_tree, tabB isolation tab, tabPort owner_port) for Chromium and
-// WebKit end-to-end verification.
+// (normal HTML, strict CSP with/without helper, cached JSON/text/image, 204/404/500,
+// redirect chain, Back-redirected-to-login, path with space, pydoc-like #anchor,
+// download link, same path twice, HTML with fetched table-row fragments, SPA with
+// pushState, page with nested iframe, form POST, cookie login, WebSocket) behind
+// real siteproxy.TabProxy listeners for Chromium and WebKit end-to-end verification.
 package main
 
 import (
@@ -57,15 +57,37 @@ func (c *countingBackend) closeCount(siteID string) int {
 	return c.closeCounts[siteID]
 }
 
+type navRecord struct {
+	TabID  string `json:"tabId"`
+	Path   string `json:"path"`
+	LoadID uint64 `json:"loadId"`
+}
+
 func main() {
 	appOrigin := flag.String("app-origin", "http://localhost:3000", "hosting app origin")
 	flag.Parse()
 
 	var formPostStayCount atomic.Int64
 	var formPostStayGetCount atomic.Int64
+	var protectedRedirects atomic.Bool
+	var dataJSONRequests atomic.Int64
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hello world" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">HelloSpace</h1>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "info") {
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search + location.hash, title: document.getElementById("title")?.textContent || "" } }, "*");
+  }
+});
+</script></body></html>`)
+			return
+		}
 		if r.URL.Path != "/" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
@@ -84,9 +106,13 @@ func main() {
 <a id="to-404" href="/status-404">404</a>
 <a id="to-500" href="/status-500">500</a>
 <a id="to-csp" href="/strict-csp">StrictCSP</a>
+<a id="to-csp-no-helper" href="/strict-csp-no-helper">StrictCSPNoHelper</a>
 <a id="to-frag" href="/fragments">Fragments</a>
 <a id="to-spa" href="/spa">SPA</a>
 <a id="to-iframe" href="/with-iframe">Iframe</a>
+<a id="to-pydoc" href="/pydoc.html">Pydoc</a>
+<a id="to-protected" href="/protected">Protected</a>
+<a id="to-download" href="/download.txt">Download</a>
 <form id="post-form" method="POST" action="/form-submit"><input name="note" value="ok" /><button type="submit">Send</button></form>
 <form id="post-stay-form" method="POST" action="/form-post-stay"><input name="item" value="mug" /><button type="submit">PostStay</button></form>
 <pre id="out"></pre>
@@ -146,9 +172,6 @@ window.addEventListener("message", async (ev) => {
     } else if (d.cmd === "clickLink") {
       document.getElementById(d.linkId).click();
       window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
-    } else if (d.cmd === "clickAbout") {
-      document.getElementById("to-about").click();
-      window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
     } else if (d.cmd === "submitForm") {
       document.getElementById("post-form").submit();
       window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
@@ -156,7 +179,7 @@ window.addEventListener("message", async (ev) => {
       document.getElementById("post-stay-form").submit();
       window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
     } else if (d.cmd === "info") {
-      window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search, title: document.getElementById("title")?.textContent || document.body.textContent.slice(0, 80) } }, "*");
+      window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search + location.hash, title: document.getElementById("title")?.textContent || document.body.textContent.slice(0, 80) } }, "*");
     }
   } catch (err) {
     window.parent.postMessage({ testReqId: d.testReqId, ok: false, error: String(err) }, "*");
@@ -170,8 +193,116 @@ window.addEventListener("message", async (ev) => {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Encoding", "gzip")
 		gz := gzip.NewWriter(w)
-		_, _ = io.WriteString(gz, `<!doctype html><html><head></head><body><h1 id="title">About</h1><a id="to-home" href="/">Home</a></body></html>`)
+		_, _ = io.WriteString(gz, `<!doctype html><html><head></head><body>
+<h1 id="title">About</h1>
+<a id="to-home" href="/">Home</a>
+<a id="to-self" href="/about">Self</a>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "clickLink") {
+    document.getElementById(d.linkId).click();
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
+  } else if (d.cmd === "info") {
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search + location.hash, title: document.getElementById("title")?.textContent || "" } }, "*");
+  }
+});
+</script>
+</body></html>`)
 		_ = gz.Close()
+	})
+
+	// Redirect chain: /admin -> 301 /admin/ -> 302 /admin/login/?next=/admin/
+	mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/admin/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/admin/" {
+			http.Redirect(w, r, "/admin/login/?next=/admin/", http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/admin/login/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">AdminLogin</h1><p id="next">`+r.URL.Query().Get("next")+`</p>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "info") {
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search + location.hash, title: document.getElementById("title")?.textContent || "" } }, "*");
+  }
+});
+</script></body></html>`)
+	})
+
+	// Protected page that can be toggled to redirect to login on Back.
+	mux.HandleFunc("/protected", func(w http.ResponseWriter, r *http.Request) {
+		if protectedRedirects.Load() {
+			http.Redirect(w, r, "/admin/login/?next=/protected", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">Protected</h1><a id="to-about" href="/about">About</a>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "clickLink") {
+    document.getElementById(d.linkId).click();
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
+  } else if (d.cmd === "info") {
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search + location.hash, title: document.getElementById("title")?.textContent || "" } }, "*");
+  }
+});
+</script></body></html>`)
+	})
+
+	// Path with a space (/hello world) is handled in the "/" handler above.
+
+	// pydoc-like page with #anchor link and link to another document.
+	mux.HandleFunc("/pydoc.html", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body>
+<h1 id="title">Pydoc</h1>
+<a id="to-anchor" href="#JSONDecoder">JSONDecoder</a>
+<a id="to-scanner" href="/scanner.html">scanner</a>
+<div id="JSONDecoder">Decoder section</div>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "clickLink") {
+    document.getElementById(d.linkId).click();
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
+  } else if (d.cmd === "info") {
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search + location.hash, title: document.getElementById("title")?.textContent || "" } }, "*");
+  }
+});
+</script>
+</body></html>`)
+	})
+	mux.HandleFunc("/scanner.html", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">Scanner</h1>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "info") {
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { path: location.pathname + location.search + location.hash, title: document.getElementById("title")?.textContent || "" } }, "*");
+  }
+});
+</script></body></html>`)
+	})
+
+	// Download link (Content-Disposition: attachment).
+	mux.HandleFunc("/download.txt", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="report.txt"`)
+		_, _ = io.WriteString(w, "download-body-ok")
 	})
 
 	mux.HandleFunc("/strict-csp", func(w http.ResponseWriter, r *http.Request) {
@@ -180,21 +311,36 @@ window.addEventListener("message", async (ev) => {
 		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">StrictCSP</h1><p id="cookie">`+r.Header.Get("Cookie")+`</p><a id="to-home" href="/">Home</a></body></html>`)
 	})
 
+	// Strict CSP sandbox page where NO script (not even nonced helper) can run.
+	mux.HandleFunc("/strict-csp-no-helper", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">StrictCSPNoHelper</h1><p id="cookie">`+r.Header.Get("Cookie")+`</p></body></html>`)
+	})
+
+	// JSON page with cache headers (like python3 -m http.server / static server).
 	mux.HandleFunc("/data.json", func(w http.ResponseWriter, r *http.Request) {
+		n := dataJSONRequests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		w.Header().Set("ETag", `"data-v1"`)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"page":   "json",
+			"req":    n,
 			"cookie": r.Header.Get("Cookie"),
 		})
 	})
 
 	mux.HandleFunc("/plain.txt", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		w.Header().Set("ETag", `"plain-v1"`)
 		_, _ = io.WriteString(w, "plain-text-ok cookie="+r.Header.Get("Cookie"))
 	})
 
 	mux.HandleFunc("/pixel.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=600")
 		w.Header().Set("X-Cookie-Present", strconv.FormatBool(r.Header.Get("Cookie") != ""))
 		_, _ = w.Write(tinyPNG)
 	})
@@ -258,6 +404,7 @@ window.addEventListener("message", async (ev) => {
 		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body>
 <h1 id="title">SPA</h1>
 <p id="spa-route"></p>
+<a id="to-about" href="/about">About</a>
 <p id="cookie">`+r.Header.Get("Cookie")+`</p>
 <script>
 function syncRoute(){ document.getElementById("spa-route").textContent = location.pathname; }
@@ -270,6 +417,9 @@ window.addEventListener("message", (ev) => {
     history.pushState({ step: d.step }, "", "/spa/step" + d.step);
     syncRoute();
     window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { route: location.pathname } }, "*");
+  } else if (d.cmd === "clickLink") {
+    document.getElementById(d.linkId).click();
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true }, "*");
   } else if (d.cmd === "getRoute") {
     window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { route: location.pathname } }, "*");
   }
@@ -279,7 +429,16 @@ window.addEventListener("message", (ev) => {
 	})
 	mux.HandleFunc("/spa/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">SPA</h1><p id="spa-route">`+r.URL.Path+`</p><p id="cookie">`+r.Header.Get("Cookie")+`</p></body></html>`)
+		_, _ = io.WriteString(w, `<!doctype html><html><head></head><body><h1 id="title">SPA</h1><p id="spa-route">`+r.URL.Path+`</p><p id="cookie">`+r.Header.Get("Cookie")+`</p>
+<script>
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || typeof d.testReqId !== "string") return;
+  if (d.cmd === "getRoute") {
+    window.parent.postMessage({ testReqId: d.testReqId, ok: true, res: { route: location.pathname } }, "*");
+  }
+});
+</script></body></html>`)
 	})
 
 	mux.HandleFunc("/with-iframe", func(w http.ResponseWriter, r *http.Request) {
@@ -386,9 +545,19 @@ window.addEventListener("message", (ev) => {
 
 	var navMu sync.Mutex
 	navEvents := map[string][]string{}
-	recordNav := func(tabID, p string) {
+	sseSubs := map[chan navRecord]string{}
+	recordNav := func(tabID, p string, loadID uint64) {
+		rec := navRecord{TabID: tabID, Path: p, LoadID: loadID}
 		navMu.Lock()
 		navEvents[tabID] = append(navEvents[tabID], p)
+		for ch, wantTab := range sseSubs {
+			if wantTab == "" || wantTab == tabID {
+				select {
+				case ch <- rec:
+				default:
+				}
+			}
+		}
 		navMu.Unlock()
 	}
 
@@ -429,7 +598,7 @@ window.addEventListener("message", (ev) => {
 		os.Exit(1)
 	}
 
-	// Small localhost control API for run-ci.mjs to call mgr.RenewStartURL and inspect state.
+	// Small localhost control API for run-ci.mjs.
 	ctlMux := http.NewServeMux()
 	ctlMux.HandleFunc("/renew", func(w http.ResponseWriter, r *http.Request) {
 		tabID := r.URL.Query().Get("tabId")
@@ -442,6 +611,43 @@ window.addEventListener("message", (ev) => {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"startUrl": fresh})
 	})
+	ctlMux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "no flusher", http.StatusInternalServerError)
+			return
+		}
+		wantTab := r.URL.Query().Get("tabId")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, ": ok\n\n")
+		flusher.Flush()
+
+		ch := make(chan navRecord, 64)
+		navMu.Lock()
+		sseSubs[ch] = wantTab
+		navMu.Unlock()
+		defer func() {
+			navMu.Lock()
+			delete(sseSubs, ch)
+			navMu.Unlock()
+		}()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case rec := <-ch:
+				b, _ := json.Marshal(rec)
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+				flusher.Flush()
+			}
+		}
+	})
+	ctlMux.HandleFunc("/set-back-redirect", func(w http.ResponseWriter, r *http.Request) {
+		protectedRedirects.Store(r.URL.Query().Get("on") == "1")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	ctlMux.HandleFunc("/state", func(w http.ResponseWriter, r *http.Request) {
 		navMu.Lock()
 		navCopy := make(map[string][]string, len(navEvents))
@@ -451,12 +657,13 @@ window.addEventListener("message", (ev) => {
 		navMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"closeCountA":    herdr.closeCount(siteA.ID),
-			"closeCountB":    herdr.closeCount(siteB.ID),
-			"closeCountPort": herdr.closeCount(sitePort.ID),
-			"navEvents":      navCopy,
-			"postStayCount":  formPostStayCount.Load(),
-			"getStayCount":   formPostStayGetCount.Load(),
+			"closeCountA":      herdr.closeCount(siteA.ID),
+			"closeCountB":      herdr.closeCount(siteB.ID),
+			"closeCountPort":   herdr.closeCount(sitePort.ID),
+			"navEvents":        navCopy,
+			"postStayCount":    formPostStayCount.Load(),
+			"getStayCount":     formPostStayGetCount.Load(),
+			"dataJSONRequests": dataJSONRequests.Load(),
 		})
 	})
 	ctlLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -468,10 +675,14 @@ window.addEventListener("message", (ev) => {
 	go http.Serve(ctlLn, ctlMux)
 
 	out, _ := json.Marshal(map[string]any{
-		"tabA":    tabA,
-		"tabB":    tabB,
-		"tabPort": tabPort,
-		"ctlUrl":  "http://" + ctlLn.Addr().String(),
+		"upstreamPort": port,
+		"siteA":        siteA,
+		"siteB":        siteB,
+		"sitePort":     sitePort,
+		"tabA":         tabA,
+		"tabB":         tabB,
+		"tabPort":      tabPort,
+		"ctlUrl":       "http://" + ctlLn.Addr().String(),
 	})
 	fmt.Println(string(out))
 
