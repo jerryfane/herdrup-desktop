@@ -49,6 +49,8 @@ function findAll(root: FakeElement, selector: string): FakeElement[] {
  return root.all().filter(n => n !== root && n.matches(selector));
 }
 
+const preferences = new Map<string, string>();
+
 beforeAll(async () => {
  (doc as unknown as { createDocumentFragment(): FakeElement }).createDocumentFragment = () => new FakeElement("#fragment", doc);
 const origCreate = doc.createElement.bind(doc);
@@ -108,7 +110,11 @@ const origCreate = doc.createElement.bind(doc);
   innerWidth: 1200,
   innerHeight: 800,
   devicePixelRatio: 1,
-  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  localStorage: {
+   getItem: (key: string) => preferences.get(key) ?? null,
+   setItem: (key: string, value: string) => preferences.set(key, value),
+   removeItem: (key: string) => preferences.delete(key),
+  },
   getComputedStyle: (el?: unknown) => ({
    getPropertyValue: (name: string) => {
     if (name === "--tools-overlay" && (el as FakeElement | undefined)?.className?.includes("chat-tools")) {
@@ -269,6 +275,7 @@ beforeEach(() => {
  pageMod.closeInteraction();
  emitEvent("state:changed", { phase: "idle" });
  clearToolMemory();
+ preferences.clear();
  calls = [];
  terminalFocusCount = 0;
  toolsOverlayCSS = "";
@@ -373,6 +380,42 @@ test("Your messages pages without inserting a spinner above the chat or replacin
   older.resolve("");
   G.IntersectionObserver = observer;
  }
+});
+
+test("Keep panel open follows each wide chat, respects a close for this visit and preserves the agent's tab", async () => {
+ setupHandlers();
+ const visit = async (paneID: string) => {
+  await pageMod.selectInteraction({ machineID: "m1", session: "", paneID });
+  await settle();
+ };
+ preferences.set("chat.keepToolsOpen", "true");
+ await visit("first");
+ expect(toolsToggleBtn().getAttribute("aria-expanded")).toBe("true");
+ expect(toolsEl()!.text()).toContain("Made in this chat");
+ closePanelBtn().click();
+ pageMod.showInteraction(false);
+ pageMod.showInteraction(true);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(true);
+
+ await visit("second");
+ expect(toolsEl()!.hidden).toBe(false);
+ openToolInPanel("prompts");
+ await settle();
+ await visit("first");
+ expect(toolsEl()!.hidden).toBe(false);
+ await visit("second");
+ expect(toolTabBtn("prompts").getAttribute("aria-selected")).toBe("true");
+
+ toolsOverlayCSS = "1";
+ agentDetailEl().clientWidth = 390;
+ await visit("narrow");
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+ toolsOverlayCSS = "";
+ agentDetailEl().clientWidth = 1200;
+ preferences.set("chat.keepToolsOpen", "false");
+ await visit("first");
+ expect(toolsEl()?.hidden ?? true).toBe(true);
 });
 
 test("A -> B -> A keeps right toolbar open on Terminal tab with the same shell, without stealing focus or sending input", async () => {

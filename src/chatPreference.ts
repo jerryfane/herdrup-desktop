@@ -14,6 +14,17 @@ export function changeDefaultChatMode(mode: ChatMode) {
   localStorage.setItem("chat.ompOpensIn", mode);
 }
 
+const KEEP_TOOLS_OPEN_KEY = "chat.keepToolsOpen";
+
+export function keepChatToolsOpen(): boolean {
+  try { return localStorage.getItem(KEEP_TOOLS_OPEN_KEY) === "true"; }
+  catch { return false; }
+}
+
+export function changeKeepChatToolsOpen(open: boolean) {
+  localStorage.setItem(KEEP_TOOLS_OPEN_KEY, String(open));
+}
+
 const SHOW_DETAILS_KEY = "chat.showDetails";
 const showDetailsListeners = new Set<(show: boolean) => void>();
 
