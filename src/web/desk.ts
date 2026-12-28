@@ -1613,6 +1613,30 @@ export function createGuestDesk(env: DeskEnv) {
 
   async siteCloseTab(_tabID: string): Promise<void> {},
 
+  async siteBrowserSupported(): Promise<boolean> {
+   return false;
+  },
+
+  async siteBrowserOpen(_token: string, _rawURL: string, _rect: { x: number; y: number; width: number; height: number; visible: boolean }): Promise<{ tabId: string; url: string }> {
+   throw new Error("Embedded native browser is not available on the web.");
+  },
+
+  async siteBrowserNavigate(_tabID: string, _rawURL: string): Promise<void> {},
+
+  async siteBrowserSetRect(_tabID: string, _rect: { x: number; y: number; width: number; height: number; visible: boolean }): Promise<void> {},
+
+  async siteBrowserBack(_tabID: string): Promise<void> {},
+
+  async siteBrowserForward(_tabID: string): Promise<void> {},
+
+  async siteBrowserReload(_tabID: string): Promise<void> {},
+
+  async siteBrowserClose(_tabID: string): Promise<void> {},
+
+  async siteBrowserCapture(_tabID: string): Promise<string> {
+   return "";
+  },
+
   async siteOpenPublicTab(_token: string, _origin: string, _appOrigin: string): Promise<TabHandle> {
    throw new Error("Public websites open in your normal browser on the web.");
   },

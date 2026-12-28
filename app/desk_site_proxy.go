@@ -54,11 +54,12 @@ type siteWatcher struct {
 // deskSiteState holds per-Desk live-browser state without modifying Desk's
 // struct layout in desk.go.
 type deskSiteState struct {
-	mu       sync.Mutex
-	mgr      *siteproxy.Manager
-	backend  siteproxy.Backend
-	window   *mygo.Window
-	watchers map[string]*siteWatcher
+	mu             sync.Mutex
+	mgr            *siteproxy.Manager
+	backend        siteproxy.Backend
+	window         *mygo.Window
+	watchers       map[string]*siteWatcher
+	nativeBrowsers *nativeBrowserManager
 }
 
 var deskSiteStates sync.Map // map[*Desk]*deskSiteState
@@ -68,8 +69,9 @@ func (d *Desk) siteState() *deskSiteState {
 		return v.(*deskSiteState)
 	}
 	st := &deskSiteState{
-		mgr:      siteproxy.NewManager(),
-		watchers: make(map[string]*siteWatcher),
+		mgr:            siteproxy.NewManager(),
+		watchers:       make(map[string]*siteWatcher),
+		nativeBrowsers: newNativeBrowserManager(defaultNativeBrowserDriver()),
 	}
 	actual, _ := deskSiteStates.LoadOrStore(d, st)
 	return actual.(*deskSiteState)
@@ -357,7 +359,9 @@ func (d *Desk) SiteCloseTab(_ context.Context, tabID string) error {
 func (d *Desk) closeSitesAndPages() {
 	d.clearPageRegistry()
 	d.stopAllSiteWatchers()
-	d.siteState().mgr.CloseAll()
+	st := d.siteState()
+	st.mgr.CloseAll()
+	st.nativeBrowsers.closeAll()
 }
 
 func (d *Desk) closeSitesAndPagesForPane(viewToken, paneID string) {
@@ -366,11 +370,12 @@ func (d *Desk) closeSitesAndPagesForPane(viewToken, paneID string) {
 	if viewToken != "" {
 		d.SiteUnwatchList(viewToken)
 	}
-	mgr := d.siteState().mgr
-	mgr.ClosePane(paneID)
+	st := d.siteState()
+	st.mgr.ClosePane(paneID)
 	if viewToken != "" && viewToken != paneID {
-		mgr.ClosePane(viewToken)
+		st.mgr.ClosePane(viewToken)
 	}
+	st.nativeBrowsers.closePane(viewToken, paneID)
 }
 
 var (

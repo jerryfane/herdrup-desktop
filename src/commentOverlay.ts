@@ -30,6 +30,9 @@ export interface CommentSurfaceDescriptor {
   container: HTMLElement;
   /** For kind === "page": the iframe being inspected and its expected origin. */
   getIframe?: () => HTMLIFrameElement | null;
+  /** Inset browsers freeze the visible page while a region is selected. */
+  getPageSnapshot?: () => HTMLImageElement | null;
+  getPagePath?: () => string;
   getExpectedOrigin?: () => string;
   /** Resolve the actual file surface under the pointer, not the toolbar's current page. */
   filePath?: string;
@@ -420,7 +423,7 @@ export class CommentOverlay {
       });
       this.activeTarget = {
         kind: "page",
-        url_path: "/",
+        url_path: this.desc.getPagePath?.() ?? "/",
         viewport: [Math.round(containerW), Math.round(containerH)],
         rect: [
           Math.round(localRect.x),
@@ -495,6 +498,17 @@ export class CommentOverlay {
     const bounds = this.overlayEl.getBoundingClientRect();
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
 
+    const snapshot = this.desc.getPageSnapshot?.();
+    if (snapshot) {
+      // Crop the frozen WebKit snapshot, not the live view behind it.
+      return cropMediaElement({
+        element: snapshot,
+        normalizedRect: {
+          x: localRect.x / bounds.width, y: localRect.y / bounds.height,
+          w: localRect.w / bounds.width, h: localRect.h / bounds.height,
+        },
+      });
+    }
     // 1. Prefer native Page.CapturePage() crop (desktop).
     if (this.desc.captureCrop) {
       try {
@@ -559,6 +573,11 @@ export class CommentOverlay {
         if (capture) await capture;
         if (this.disposed || this.popoverEl.hidden || input.parentElement !== this.popoverEl) return;
       } while (capture !== this.activeCapturePromise);
+      if (this.desc.getPageSnapshot?.() && !this.activeBlob) {
+        input.setCustomValidity("Couldn't capture this area. Select another area and try again.");
+        input.reportValidity();
+        return;
+      }
       if (!commitCurrentDraft() && (!preview || this.drafts.length === 0)) {
         input.focus();
         return;

@@ -14,6 +14,9 @@ import { subscribeSiteList } from "./siteWatch";
 import type {
   AgentOpenedNotice,
   ChatFileViewer,
+  NativeBrowserHandle,
+  NativeBrowserRect,
+  NativeBrowserState,
   RuntimePlatformKind,
   SiteBrowserBackend,
   SiteInfo,
@@ -70,6 +73,8 @@ function buildToolbarIcon(id: string): SVGSVGElement {
 
   if (id === "back") {
     add("path", { d: "M10 3.5 L5.5 8 L10 12.5" });
+  } else if (id === "forward") {
+    add("path", { d: "M6 3.5 L10.5 8 L6 12.5" });
   } else if (id === "reload") {
     add("path", { d: "M13 8a5 5 0 1 1-1.4-3.5" });
     add("path", { d: "M13 3.2v3.3H9.7" });
@@ -120,6 +125,14 @@ export function parseAddressInput(
   return { kind: "invalid", reason: "Enter localhost:PORT, a /path, or an https:// address." };
 }
 
+function decodeBase64Png(b64: string): Blob | null {
+  if (!b64) return null;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: "image/png" });
+}
+
 function createDefaultBackend(): SiteBrowserBackend {
   const isNative = isMyGo();
   const platformKind: RuntimePlatformKind = !isNative
@@ -162,6 +175,41 @@ function createDefaultBackend(): SiteBrowserBackend {
     async openPublicTab(token: string, origin: string, appOrigin: string) {
       return await Desk.siteOpenPublicTab(token, origin, appOrigin);
     },
+    async nativeBrowserSupported() {
+      if (!isNative || platformKind !== "desktop") return false;
+      return await Desk.siteBrowserSupported();
+    },
+    async openNativeTab(token: string, url: string, rect: NativeBrowserRect): Promise<NativeBrowserHandle> {
+      return await Desk.siteBrowserOpen(token, url, rect);
+    },
+    async navigateNativeTab(tabId: string, url: string) {
+      await Desk.siteBrowserNavigate(tabId, url);
+    },
+    async setNativeTabRect(tabId: string, rect: NativeBrowserRect) {
+      await Desk.siteBrowserSetRect(tabId, rect);
+    },
+    async backNativeTab(tabId: string) {
+      await Desk.siteBrowserBack(tabId);
+    },
+    async forwardNativeTab(tabId: string) {
+      await Desk.siteBrowserForward(tabId);
+    },
+    async reloadNativeTab(tabId: string) {
+      await Desk.siteBrowserReload(tabId);
+    },
+    async closeNativeTab(tabId: string) {
+      await Desk.siteBrowserClose(tabId);
+    },
+    async captureNativeTab(tabId: string) {
+      if (!isNative) return null;
+      return decodeBase64Png(await Desk.siteBrowserCapture(tabId));
+    },
+    onNativeTabState(tabId: string, cb: (state: NativeBrowserState) => void) {
+      if (!isNative) return () => {};
+      return events.siteBrowserState.on((ev) => {
+        if (ev.tabId === tabId) cb(ev);
+      });
+    },
     async openPublicSite(url: string) {
       if (isNative && platformKind === "desktop") {
         await Desk.siteOpenPublic(url);
@@ -176,12 +224,7 @@ function createDefaultBackend(): SiteBrowserBackend {
     },
     async captureCrop(rect) {
       if (!isNative) return null;
-      const b64 = await Desk.siteCaptureCrop(rect.x, rect.y, rect.width, rect.height);
-      if (!b64) return null;
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return new Blob([bytes], { type: "image/png" });
+      return decodeBase64Png(await Desk.siteCaptureCrop(rect.x, rect.y, rect.width, rect.height));
     },
     onSiteListChanged(tokenOrPaneId: string, cb: () => void) {
       if (!isNative) return () => {};
@@ -227,7 +270,14 @@ export function openSiteTab(
   addrInput.setAttribute("aria-label", "Website address");
   // One address field: the list of running sites is the arrow at its end.
   addrForm.append(addrInput, siteSelect);
-  topBar.append(addrForm);
+  const loadingLabel = el("span", "lb-loading", "Loading…");
+  loadingLabel.setAttribute("role", "status");
+  loadingLabel.hidden = true;
+  topBar.append(addrForm, loadingLabel);
+  const nativeHint = el("button", "lb-native-hint");
+  nativeHint.type = "button";
+  nativeHint.hidden = true;
+  nativeHint.onclick = () => outsideAction().run();
 
   // Visible banner when an agent requested opening a URL (SPEC §3.3).
   const agentBanner = el("div", "lb-agent-banner");
@@ -243,6 +293,22 @@ export function openSiteTab(
   let activeHandle: SiteTabHandle | null = null;
   let activeSite: SiteInfo | null = null;
   let publicOrigin = "";
+  let nativeTab: {
+    tabId: string;
+    url: string;
+    canGoBack: boolean;
+    canGoForward: boolean;
+    loading: boolean;
+  } | null = null;
+  let unsubNativeState: (() => void) | null = null;
+  let nativeSupportCache: boolean | null = null;
+  let lastSyncedRect: NativeBrowserRect | null = null;
+  let nativeSnapshotImg: HTMLImageElement | null = null;
+  let nativeSnapshotObjectUrl: string | null = null;
+  let nativeRequest: URL | null = null;
+  let nativeFailed = false;
+  let captureSeq = 0;
+  let capturing = false;
   let activeSiteStopped = false;
   let sites: SiteInfo[] = [];
   let selectedSiteId = siteId ?? "";
@@ -299,7 +365,123 @@ export function openSiteTab(
     syncPhoneScrollbar();
   };
 
+  const currentPublicUrl = (): string =>
+    nativeRequest?.href || nativeTab?.url || displayAddress(currentVisitedPath());
+
+  const clearNativeSnapshot = () => {
+    nativeSnapshotImg?.remove();
+    nativeSnapshotImg = null;
+    if (nativeSnapshotObjectUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(nativeSnapshotObjectUrl);
+    }
+    nativeSnapshotObjectUrl = null;
+  };
+
+  const hasOpenOverlayModal = (): boolean => {
+    return Boolean(
+      document.querySelector(
+        'dialog[open], .lb-comment-preview-backdrop:not([hidden])',
+      ),
+    );
+  };
+
+  const isElementHiddenInTree = (node: HTMLElement | null): boolean => {
+    let cur: HTMLElement | null = node;
+    while (cur) {
+      if (cur.hidden) return true;
+      const style = window.getComputedStyle?.(cur);
+      if (style?.display === "none" || style?.visibility === "hidden") return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
+  const measureNativeRect = (): NativeBrowserRect => {
+    const hiddenRect: NativeBrowserRect = { x: 0, y: 0, width: 0, height: 0, visible: false };
+    if (disposed || !statusCard.hidden || commentOverlay.isActive() || hasOpenOverlayModal()) {
+      return hiddenRect;
+    }
+    if ("isConnected" in root && root.isConnected === false) {
+      return hiddenRect;
+    }
+    if (isElementHiddenInTree(viewportFrame)) {
+      return hiddenRect;
+    }
+    const r = viewportFrame.getBoundingClientRect();
+    const width = Math.round(r.width);
+    const height = Math.round(r.height);
+    if (width < 2 || height < 2) return hiddenRect;
+    return { x: Math.round(r.left), y: Math.round(r.top), width, height, visible: true };
+  };
+
+  const syncNativeRect = (force = false) => {
+    if (!nativeTab || !backend.setNativeTabRect) return;
+    const next = measureNativeRect();
+    if (
+      !force &&
+      lastSyncedRect &&
+      lastSyncedRect.visible === next.visible &&
+      lastSyncedRect.x === next.x &&
+      lastSyncedRect.y === next.y &&
+      lastSyncedRect.width === next.width &&
+      lastSyncedRect.height === next.height
+    ) {
+      return;
+    }
+    lastSyncedRect = next;
+    void backend.setNativeTabRect(nativeTab.tabId, next).catch(() => {});
+  };
+
+  const stopNativeComment = () => {
+    captureSeq++;
+    capturing = false;
+    if (commentOverlay.isActive()) commentOverlay.setActive(false);
+    clearNativeSnapshot();
+  };
+
+  const startNativeComment = async () => {
+    if (!nativeTab || capturing || nativeTab.loading || !statusCard.hidden) return;
+    const seq = ++captureSeq;
+    capturing = true;
+    notifyControls();
+    try {
+      const blob = await backend.captureNativeTab?.(nativeTab.tabId);
+      if (seq !== captureSeq) return;
+      if (!blob) throw new Error("No snapshot");
+      const img = document.createElement("img");
+      img.className = "lb-native-snapshot";
+      img.alt = "Website snapshot for commenting";
+      nativeSnapshotObjectUrl = URL.createObjectURL(blob);
+      img.src = nativeSnapshotObjectUrl;
+      await img.decode();
+      if (seq !== captureSeq) return;
+      capturing = false;
+      nativeSnapshotImg = img;
+      viewportFrame.prepend(img);
+      commentOverlay.setActive(true);
+    } catch {
+      if (seq !== captureSeq) return;
+      stopNativeComment();
+      showStatus("Couldn't capture this page", "Return to the page and try commenting again.", {
+        label: "Return to page",
+        run: () => { hideStatus(); notifyControls(); },
+      });
+      notifyControls();
+    }
+  };
+
   const notifyControls = () => {
+    if (!commentOverlay.isActive() && nativeSnapshotImg) clearNativeSnapshot();
+    if (nativeTab && !disposed) {
+      loadingLabel.textContent = capturing ? "Capturing…" : "Loading…";
+      loadingLabel.hidden = !statusCard.hidden || (!nativeTab.loading && !capturing);
+      nativeHint.hidden = !statusCard.hidden;
+      nativeHint.textContent = commentOverlay.isActive()
+        ? "Video and 3D content may be missing from snapshots."
+        : "For uploads, downloads and dialogs, open in a separate window ↗";
+      nativeHint.disabled = commentOverlay.isActive();
+      syncNativeRect();
+    }
     for (const cb of controlListeners) cb();
     renderFloatingPill();
   };
@@ -310,7 +492,9 @@ export function openSiteTab(
     container: viewportFrame,
     getIframe: () => iframe,
     getExpectedOrigin: () => activeHandle?.origin ?? "",
-    captureCrop: backend.captureCrop ? (r) => backend.captureCrop!(r) : undefined,
+    getPageSnapshot: () => nativeSnapshotImg,
+    getPagePath: () => nativeTab ? new URL(nativeTab.url).pathname : "/",
+    captureCrop: (rect) => nativeTab || !backend.captureCrop ? Promise.resolve(null) : backend.captureCrop(rect),
     onSend: async (msg, attachments) => {
       if (opts.onSendComment) {
         await opts.onSendComment(msg, attachments);
@@ -342,9 +526,12 @@ export function openSiteTab(
     action?: { label: string; run: () => void },
     secondaryAction?: { label: string; run: () => void },
   ) => {
+    loadingLabel.hidden = true;
+    nativeHint.hidden = true;
     statusCard.replaceChildren();
     statusCard.hidden = false;
     if (iframe) iframe.hidden = true;
+    syncNativeRect();
     statusCard.append(el("div", "lb-status-title", title), el("p", "lb-status-detail", detail));
     if (action || secondaryAction) {
       const actions = el("div", "lb-status-actions");
@@ -367,6 +554,7 @@ export function openSiteTab(
   const hideStatus = () => {
     statusCard.hidden = true;
     if (iframe) iframe.hidden = false;
+    syncNativeRect();
   };
 
   const mountIframe = (url: string) => {
@@ -407,6 +595,192 @@ export function openSiteTab(
     }
   };
 
+  const closeActiveNativeTab = async () => {
+    if (nativeTab) stopNativeComment();
+    addrInput.title = "";
+    nativeRequest = null;
+    nativeFailed = false;
+    loadingLabel.hidden = true;
+    nativeHint.hidden = true;
+    ancestorObserver?.disconnect();
+    ancestorObserver = null;
+    unsubNativeState?.();
+    unsubNativeState = null;
+    lastSyncedRect = null;
+    root.classList.remove("lb-native-inset");
+    const prev = nativeTab;
+    nativeTab = null;
+    if (prev && backend.closeNativeTab) {
+      try {
+        await backend.closeNativeTab(prev.tabId);
+      } catch {
+        // Ignore close errors during switch/teardown.
+      }
+    }
+  };
+
+  const isNativeBrowserSupported = async (): Promise<boolean> => {
+    if (backend.platform() !== "desktop" || !backend.nativeBrowserSupported || !backend.openNativeTab) {
+      return false;
+    }
+    if (nativeSupportCache !== null) return nativeSupportCache;
+    try {
+      nativeSupportCache = Boolean(await backend.nativeBrowserSupported());
+    } catch {
+      nativeSupportCache = false;
+    }
+    return nativeSupportCache;
+  };
+
+  let ancestorObserver: MutationObserver | null = null;
+  const watchVisibilityAncestors = () => {
+    ancestorObserver?.disconnect();
+    ancestorObserver = null;
+    if (typeof MutationObserver === "undefined") return;
+    ancestorObserver = new MutationObserver(() => syncNativeRect());
+    let cur: HTMLElement | null = viewportFrame;
+    while (cur) {
+      ancestorObserver.observe(cur, { attributes: true, attributeFilter: ["hidden", "style", "class"] });
+      cur = cur.parentElement;
+    }
+    if (typeof document !== "undefined" && document.body) {
+      ancestorObserver.observe(document.body, {
+        childList: true,
+        subtree: false,
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+      for (const dialog of document.querySelectorAll("dialog")) {
+        ancestorObserver.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+      }
+    }
+  };
+
+  const openNativePublicUrl = async (target: URL) => {
+    if (disposed) return;
+    const seq = ++openSeq;
+    const targetUrl = target.toString();
+    stopNativeComment();
+    nativeRequest = target;
+    nativeFailed = false;
+
+    // If an embedded native browser tab is already open, navigate in place
+    // so its isolated ephemeral session and back/forward history stay intact.
+    if (nativeTab && backend.navigateNativeTab) {
+      publicOrigin = target.origin;
+      nativeTab.url = targetUrl;
+      nativeTab.loading = true;
+      addrInput.value = targetUrl;
+      opts.onSiteChanged?.(target.host);
+      hideStatus();
+      renderSiteSelect();
+      syncNativeRect(true);
+      notifyControls();
+      try {
+        await backend.navigateNativeTab(nativeTab.tabId, targetUrl);
+      } catch (err) {
+        if (disposed || openSeq !== seq) return;
+        const msg = err instanceof Error ? err.message : "Could not open site.";
+        showStatus("Couldn't open site", msg, {
+          label: "Try again",
+          run: () => void openNativePublicUrl(target),
+        }, outsideAction());
+      }
+      return;
+    }
+
+    activeSite = null;
+    publicOrigin = target.origin;
+    selectedSiteId = "";
+    activeSiteStopped = false;
+    opts.onSiteChanged?.(target.host);
+    addrInput.value = targetUrl;
+    root.classList.add("lb-native-inset");
+    renderSiteSelect();
+    showStatus("Connecting…", `Opening ${target.host}`);
+
+    await closeActiveProxy();
+    if (disposed || openSeq !== seq) return;
+
+    try {
+      statusCard.hidden = true;
+      loadingLabel.hidden = false;
+      const initialRect = measureNativeRect();
+      const handle = await backend.openNativeTab!(paneId, targetUrl, initialRect);
+      if (disposed || openSeq !== seq) {
+        try {
+          await backend.closeNativeTab?.(handle.tabId);
+        } catch {
+          // Ignore close errors for superseded/disposed open.
+        }
+        return;
+      }
+      nativeTab = {
+        tabId: handle.tabId,
+        url: handle.url || targetUrl,
+        canGoBack: false,
+        canGoForward: false,
+        loading: true,
+      };
+      lastSyncedRect = initialRect;
+      watchVisibilityAncestors();
+      unsubNativeState =
+        backend.onNativeTabState?.(handle.tabId, (st) => {
+          if (disposed || !nativeTab || nativeTab.tabId !== handle.tabId) return;
+          if (nativeFailed) return;
+          if (st.loading || st.error || (st.url && st.url !== nativeTab.url)) stopNativeComment();
+          addrInput.title = st.title || "";
+          nativeTab.canGoBack = st.canGoBack;
+          nativeTab.canGoForward = st.canGoForward;
+          nativeTab.loading = st.loading;
+          if (st.error) {
+            nativeFailed = true;
+            if (st.url && URL.canParse(st.url)) nativeRequest ??= new URL(st.url);
+            addrInput.value = currentPublicUrl();
+          } else if (st.url) {
+            if (!st.loading) nativeRequest = null;
+            nativeTab.url = st.url;
+            if (URL.canParse(st.url)) {
+              const parsed = new URL(st.url);
+              if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+                publicOrigin = parsed.origin;
+                opts.onSiteChanged?.(parsed.host);
+              }
+            }
+            if (document.activeElement !== addrInput) {
+              addrInput.value = st.url;
+            }
+          }
+          if (st.error) {
+            showStatus(
+              "Couldn't open site",
+              st.error,
+              { label: "Try again", run: reload },
+              outsideAction(),
+            );
+          } else if (!statusCard.hidden) {
+            hideStatus();
+          }
+          notifyControls();
+        }) ?? null;
+      hideStatus();
+      syncNativeRect(true);
+      renderSiteSelect();
+      notifyControls();
+    } catch (err) {
+      if (disposed || openSeq !== seq) return;
+      nativeFailed = true;
+      root.classList.remove("lb-native-inset");
+      const msg = err instanceof Error ? err.message : "Could not open site.";
+      showStatus(
+        "Couldn't open site",
+        msg,
+        { label: "Try again", run: () => void openNativePublicUrl(target) },
+        outsideAction(),
+      );
+    }
+  };
+
   const openSite = async (
     targetSite: SiteInfo | URL,
     initialPath = "/",
@@ -415,6 +789,8 @@ export function openSiteTab(
     if (disposed) return;
     const seq = ++openSeq;
     const run = async () => {
+      await closeActiveNativeTab();
+      if (disposed || openSeq !== seq) return;
       const cleanPath = normalizeSitePath(initialPath);
       activeSite = targetSite instanceof URL ? null : targetSite;
       publicOrigin = targetSite instanceof URL ? targetSite.origin : "";
@@ -540,6 +916,14 @@ export function openSiteTab(
   };
 
   const goBack = () => {
+    if (nativeTab && backend.backNativeTab) {
+      if (!nativeTab.canGoBack) return;
+      stopNativeComment();
+      nativeFailed = false;
+      nativeRequest = null;
+      void backend.backNativeTab(nativeTab.tabId).catch(() => {});
+      return;
+    }
     if (!activeHandle || !iframe) return;
     const act = siteHistory.back();
     if (act.action === "none") return;
@@ -557,7 +941,27 @@ export function openSiteTab(
     void navigateViaProxy(act.path);
   };
 
+  const goForward = () => {
+    if (!nativeTab || !backend.forwardNativeTab || !nativeTab.canGoForward) return;
+    stopNativeComment();
+    nativeFailed = false;
+    nativeRequest = null;
+    void backend.forwardNativeTab(nativeTab.tabId).catch(() => {});
+  };
+
   const reload = () => {
+    if (nativeFailed && nativeRequest) {
+      void openNativePublicUrl(nativeRequest);
+      return;
+    }
+    if (nativeTab && backend.reloadNativeTab) {
+      stopNativeComment();
+      nativeFailed = false;
+      hideStatus();
+      syncNativeRect(true);
+      void backend.reloadNativeTab(nativeTab.tabId).catch(() => {});
+      return;
+    }
     if (activeHandle && iframe) {
       const act = siteHistory.reload();
       if (act.action === "proxy") {
@@ -636,15 +1040,16 @@ export function openSiteTab(
     phoneWidth = !phoneWidth;
     viewportFrame.classList.toggle("lb-viewport-phone", phoneWidth);
     syncPhoneScrollbar();
+    syncNativeRect(true);
     notifyControls();
   };
 
   const outsideAction = () => ({
     label: "Open in separate window",
     run: () => {
-      const url = displayAddress(currentVisitedPath());
+      const url = currentPublicUrl();
       void backend.openPublicSite(url).catch(() => {
-        if (!disposed && displayAddress(currentVisitedPath()) === url) {
+        if (!disposed && currentPublicUrl() === url) {
           showStatus("Couldn't open window", "Try loading the site again.", { label: "Reload", run: reload });
         }
       });
@@ -653,7 +1058,7 @@ export function openSiteTab(
 
   const handlePublicUrl = async (url: string) => {
     addrInput.value = url;
-    if (backend.platform() === "desktop" && backend.openPublicTab) {
+    if (backend.platform() === "desktop") {
       if (!URL.canParse(url)) {
         showStatus("Invalid address", "Enter an http or https website address.");
         return;
@@ -663,10 +1068,16 @@ export function openSiteTab(
         showStatus("Invalid address", "Enter a website address without a username or password.");
         return;
       }
-      const path = target.pathname + target.search + target.hash;
-      if (target.origin === publicOrigin && activeHandle) navigateRelative(path);
-      else await openSite(target, path);
-      return;
+      if (target.protocol === "https:" && await isNativeBrowserSupported()) {
+        await openNativePublicUrl(target);
+        return;
+      }
+      if (backend.openPublicTab) {
+        const path = target.pathname + target.search + target.hash;
+        if (target.origin === publicOrigin && activeHandle) navigateRelative(path);
+        else await openSite(target, path);
+        return;
+      }
     }
     showStatus(
       "This site can't open inside the page",
@@ -685,6 +1096,10 @@ export function openSiteTab(
       return;
     }
     if (parsed.kind === "relative") {
+      if (nativeTab && URL.canParse(parsed.path, nativeTab.url)) {
+        await openNativePublicUrl(new URL(parsed.path, nativeTab.url));
+        return;
+      }
       if (activeHandle) {
         navigateRelative(parsed.path);
       } else {
@@ -965,16 +1380,25 @@ export function openSiteTab(
         id: "back",
         label: "Back",
         icon: "chevron-left",
-        disabled: !activeHandle || !siteHistory.canGoBack(),
+        disabled: nativeTab ? !nativeTab.canGoBack : !activeHandle || !siteHistory.canGoBack(),
         run: goBack,
       },
-      {
-        id: "reload",
-        label: "Reload",
-        icon: "reload",
-        run: reload,
-      },
     ];
+    if (nativeTab) {
+      list.push({
+        id: "forward",
+        label: "Forward",
+        icon: "chevron.right",
+        disabled: !nativeTab.canGoForward,
+        run: goForward,
+      });
+    }
+    list.push({
+      id: "reload",
+      label: "Reload",
+      icon: "reload",
+      run: reload,
+    });
     if (!narrowPanel) {
       list.push({
         id: "width",
@@ -992,8 +1416,10 @@ export function openSiteTab(
       label: "Comment",
       icon: "comment",
       value: commentOverlay.isActive() ? "on" : "off",
+      disabled: capturing || !!nativeTab?.loading || (!!nativeRequest && !nativeTab) || !statusCard.hidden,
       run: () => {
-        commentOverlay.toggle();
+        if (nativeTab && !commentOverlay.isActive()) void startNativeComment();
+        else commentOverlay.toggle();
       },
     });
     return list;
@@ -1049,7 +1475,7 @@ export function openSiteTab(
   } else {
     stage.append(viewportFrame, floatingPill);
   }
-  root.append(topBar, agentBanner, stage);
+  root.append(topBar, agentBanner, nativeHint, stage);
 
   if (opts.agentOpened && !opts.initialUrl) {
     showAgentBanner(opts.agentOpened);
@@ -1070,12 +1496,27 @@ export function openSiteTab(
 
   let resizeObserver: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
-    resizeObserver = new ResizeObserver(() => syncNarrowPanel());
+    resizeObserver = new ResizeObserver(() => {
+      syncNarrowPanel();
+      syncNativeRect();
+    });
     resizeObserver.observe(root);
+    resizeObserver.observe(viewportFrame);
   }
-  const onWindowResize = () => syncNarrowPanel();
+  const onWindowResize = () => {
+    syncNarrowPanel();
+    syncNativeRect();
+  };
+  const onWindowScroll = () => syncNativeRect();
+  // A sliding panel moves the viewport without resizing it.
+  const onTransition = (event: TransitionEvent) => {
+    if (nativeTab && event.target instanceof Element && event.target.contains(viewportFrame)) syncNativeRect();
+  };
   if (typeof window !== "undefined") {
     window.addEventListener("resize", onWindowResize);
+    window.addEventListener("transitionend", onTransition, true);
+    window.addEventListener("transitioncancel", onTransition, true);
+    window.addEventListener("scroll", onWindowScroll, true);
     window.addEventListener("message", onFrameMessage);
   }
 
@@ -1100,13 +1541,19 @@ export function openSiteTab(
       clearPendingNavFallback();
       resizeObserver?.disconnect();
       resizeObserver = null;
+      ancestorObserver?.disconnect();
+      ancestorObserver = null;
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", onWindowResize);
+        window.removeEventListener("transitionend", onTransition, true);
+        window.removeEventListener("transitioncancel", onTransition, true);
+        window.removeEventListener("scroll", onWindowScroll, true);
         window.removeEventListener("message", onFrameMessage);
       }
       unsubSites?.();
       commentOverlay.dispose();
       controlListeners.clear();
+      void closeActiveNativeTab();
       void closeActiveProxy();
       root.replaceChildren();
     },
