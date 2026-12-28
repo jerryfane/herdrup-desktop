@@ -168,6 +168,7 @@ export class ChatFilePreview {
  readonly controls = document.createElement("div");
  readonly footerActions = document.createElement("div");
  private mediaUrl: string | null = null;
+ private activeMedia: HTMLMediaElement | null = null;
  private phoneResizeObserver: ResizeObserver | null = null;
  constructor() {
   this.element.className = "chat-file-preview";
@@ -178,6 +179,13 @@ export class ChatFilePreview {
   if (this.phoneResizeObserver) {
    this.phoneResizeObserver.disconnect();
    this.phoneResizeObserver = null;
+  }
+  if (this.activeMedia) {
+   const media = this.activeMedia;
+   this.activeMedia = null;
+   if (typeof media.pause === "function") media.pause();
+   media.removeAttribute("src");
+   if (typeof media.load === "function") media.load();
   }
   if (this.mediaUrl) {
    URL.revokeObjectURL(this.mediaUrl);
@@ -222,29 +230,39 @@ export class ChatFilePreview {
    attachImageZoom(stage, image);
    return sizeStr;
   }
-  if (kind === "audio") {
+  if (kind === "audio" || kind === "video") {
    const stage = document.createElement("div"); stage.className = "cfp-media-stage";
-   const audio = document.createElement("audio");
-   audio.className = "cfp-audio";
-   audio.controls = true;
-   audio.autoplay = false;
-   audio.preload = "metadata";
-   audio.setAttribute("aria-label", file.name);
-   audio.src = this.mediaSrc(file);
-   stage.append(audio); this.element.append(stage);
-   return formatBytes(file.size);
-  }
-  if (kind === "video") {
-   const stage = document.createElement("div"); stage.className = "cfp-media-stage";
-   const video = document.createElement("video");
-   video.className = "cfp-video";
-   video.controls = true;
-   video.autoplay = false;
-   video.playsInline = true;
-   video.preload = "metadata";
-   video.setAttribute("aria-label", file.name);
-   video.src = this.mediaSrc(file);
-   stage.append(video); this.element.append(stage);
+   const showMediaMessage = (message: string) => {
+    const notice = document.createElement("p");
+    notice.className = "cfp-media-error";
+    notice.setAttribute("role", "status");
+    notice.textContent = message;
+    stage.replaceChildren(notice);
+   };
+   if (file.size === 0) {
+    showMediaMessage("This file is empty and cannot be played.");
+    this.element.append(stage);
+    return formatBytes(file.size);
+   }
+   const media = document.createElement(kind);
+   media.className = kind === "video" ? "cfp-video" : "cfp-audio";
+   media.controls = true;
+   media.autoplay = false;
+   if (kind === "video") (media as HTMLVideoElement).playsInline = true;
+   media.preload = "metadata";
+   media.setAttribute("aria-label", file.name);
+   this.activeMedia = media;
+   media.addEventListener("error", () => {
+    if (this.activeMedia !== media) return;
+    this.activeMedia = null;
+    const code = media.error?.code;
+    const message = code === 3 || code === 4
+     ? "Cannot play this media file. The format or codec may not be supported, or the file may be damaged."
+     : "Could not load this media file.";
+    showMediaMessage(message);
+   });
+   media.src = this.mediaSrc(file);
+   stage.append(media); this.element.append(stage);
    return formatBytes(file.size);
   }
   const bytes = decodeBase64Bytes(file.dataBase64);
