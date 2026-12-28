@@ -69,6 +69,7 @@ func main() {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		dictation.stopAll()
 		desk.Disconnect()
+		desk.closeMediaServer()
 	})
 	mygo.App.OnDidResignActive(dictation.stopRecording)
 

@@ -71,7 +71,8 @@ export async function startSinkServer() {
       udpHits.length = 0;
     },
     async close() {
-      await new Promise((resolve) => httpServer.close(resolve));
+      httpServer.close();
+      httpServer.closeAllConnections();
       await new Promise((resolve) => udpSocket.close(resolve));
     },
   };

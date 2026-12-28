@@ -439,9 +439,11 @@ async function main() {
     console.log("PASS: Real Chromium proving suite passed (sink proven live OFF, 0 hits ON).");
   } finally {
     await chrome.close();
-    await new Promise((r) => sandboxServer.close(r));
-    await new Promise((r) => hostServer.close(r));
-    await new Promise((r) => evilServer.close(r));
+    // A killed browser can leave open connections behind; close() alone waits for them.
+    for (const server of [sandboxServer, hostServer, evilServer]) {
+      server.close();
+      server.closeAllConnections();
+    }
     await sink.close();
   }
 }

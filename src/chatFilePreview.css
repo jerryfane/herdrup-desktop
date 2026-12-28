@@ -299,6 +299,14 @@
   background: var(--color-ground-machine);
 }
 
+.cfp-media-error {
+  margin: 0;
+  max-width: 36ch;
+  color: var(--color-text-dim);
+  font: 400 13px/1.5 var(--font-app);
+  text-align: center;
+}
+
 /* Source / raw text viewer (HTML Code, Markdown raw, source files). */
 .cfp-source {
   flex: 1 1 auto;
