@@ -375,6 +375,9 @@ func (s *Server) exec(ctx context.Context, cmd string, ch ssh.Channel) int {
 		fmt.Fprintln(ch.Stderr(), "unsupported command")
 		return 2
 	}
+	s.mu.Lock()
+	ordinary, allowRemote := s.OrdinaryHerdr, s.AllowRemoteBridge
+	s.mu.Unlock()
 	switch args[0] {
 	case "machine":
 		return s.machineCommand(ch, session, args[1:])
@@ -382,7 +385,7 @@ func (s *Server) exec(ctx context.Context, cmd string, ch ssh.Channel) int {
 		return s.sessionCommand(ch, session, args[1:])
 	case "api-bridge":
 	case "remote-api-bridge":
-		if len(args) == 1 && (s.Duplex != nil || s.OrdinaryHerdr || s.AllowRemoteBridge) {
+		if len(args) == 1 && (s.Duplex != nil || ordinary || allowRemote) {
 			return s.duplex(ctx, ch, session)
 		}
 		fallthrough
@@ -390,7 +393,7 @@ func (s *Server) exec(ctx context.Context, cmd string, ch ssh.Channel) int {
 		fmt.Fprintf(ch.Stderr(), "error: unrecognized subcommand '%s'\n", args[0])
 		return 2
 	}
-	if s.OrdinaryHerdr {
+	if ordinary {
 		fmt.Fprintln(ch.Stderr(), "unknown command: api-bridge")
 		fmt.Fprintln(ch.Stderr(), "run 'herdr --help' for usage")
 		return 2
@@ -504,6 +507,14 @@ func (s *Server) sessionCommand(ch ssh.Channel, session string, args []string) i
 	}
 	fmt.Fprintln(ch, list)
 	return 0
+}
+
+// UpgradeToFork turns an ordinary herdr into ours while the fake is serving,
+// as an update of the machine does.
+func (s *Server) UpgradeToFork() {
+	s.mu.Lock()
+	s.OrdinaryHerdr, s.AllowRemoteBridge = false, true
+	s.mu.Unlock()
 }
 
 // SetSessionList changes SessionList while the fake is serving, as sessions

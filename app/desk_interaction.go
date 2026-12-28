@@ -570,6 +570,8 @@ func startPaneReadPoller(
 	nudge <-chan struct{},
 	emit func(TerminalEvent),
 ) {
+	// Read once here: the poller outlives its caller, tests set these.
+	fastInterval, calmSteps, nudgeDelay := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
 	go func() {
 		var seq uint64 = 1
 		lastRev := initial.Read.Revision
@@ -588,7 +590,7 @@ func startPaneReadPoller(
 		})
 
 		idleStep := 0
-		nextDelay := panePollFastInterval
+		nextDelay := fastInterval
 		format := herdrapi.ReadFormatAnsi
 
 		for {
@@ -603,7 +605,7 @@ func startPaneReadPoller(
 				case <-nudge:
 					if visible.Load() {
 						idleStep = 0
-						nextDelay = panePollFastInterval
+						nextDelay = fastInterval
 					} else {
 						continue
 					}
@@ -625,8 +627,8 @@ func startPaneReadPoller(
 						continue
 					}
 					idleStep = 0
-					if panePollNudgeDelay > 0 {
-						settle := time.NewTimer(panePollNudgeDelay)
+					if nudgeDelay > 0 {
+						settle := time.NewTimer(nudgeDelay)
 						select {
 						case <-ctx.Done():
 							settle.Stop()
@@ -667,10 +669,10 @@ func startPaneReadPoller(
 					return
 				}
 				// Transient read error: step back calmly.
-				if idleStep < len(panePollCalmSteps)-1 {
+				if idleStep < len(calmSteps)-1 {
 					idleStep++
 				}
-				nextDelay = panePollCalmSteps[idleStep]
+				nextDelay = calmSteps[idleStep]
 				continue
 			}
 
@@ -691,11 +693,11 @@ func startPaneReadPoller(
 					},
 				})
 				idleStep = 0
-				nextDelay = panePollFastInterval
+				nextDelay = fastInterval
 			} else {
-				if idleStep < len(panePollCalmSteps) {
-					nextDelay = panePollCalmSteps[idleStep]
-					if idleStep < len(panePollCalmSteps)-1 {
+				if idleStep < len(calmSteps) {
+					nextDelay = calmSteps[idleStep]
+					if idleStep < len(calmSteps)-1 {
 						idleStep++
 					}
 				}

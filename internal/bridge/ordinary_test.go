@@ -81,6 +81,11 @@ func TestOrdinaryHerdrFallbackRememberAndRecover(t *testing.T) {
 	if !c2.UsingRemoteBridge() {
 		t.Fatal("expected reconnected client to remember remote-api-bridge per host")
 	}
+	// Ping first: any other first call probes with a ping in the background, which
+	// could still be on its way when the host is upgraded below.
+	if err := c2.Call(ctx, "ping", nil, &pong); err != nil {
+		t.Fatalf("ping after reconnect failed: %v", err)
+	}
 	if err := c2.Call(ctx, "agent.list", nil, &res); err != nil {
 		t.Fatalf("agent.list after reconnect failed: %v", err)
 	}
@@ -92,9 +97,11 @@ func TestOrdinaryHerdrFallbackRememberAndRecover(t *testing.T) {
 
 	// 4. After the host updates to our fork, ping advertises api_bridge_multi and
 	//    the client returns to the fork's api-bridge path automatically.
-	m.srv.AllowRemoteBridge = true
-	m.srv.OrdinaryHerdr = false
+	m.srv.UpgradeToFork()
 	upgraded.Store(true)
+	// The ping opens the api-bridge channel in the background, so that command
+	// can come before or after the next call: count it from here.
+	beforeUpgrade := len(m.srv.Commands())
 	if err := c2.Call(ctx, "ping", nil, &pong); err != nil {
 		t.Fatalf("ping after upgrade failed: %v", err)
 	}
@@ -113,12 +120,14 @@ func TestOrdinaryHerdrFallbackRememberAndRecover(t *testing.T) {
 		if strings.Contains(cmd, "remote-api-bridge") {
 			t.Fatalf("still used remote-api-bridge after upgrade: %q", cmd)
 		}
+	}
+	for _, cmd := range m.srv.Commands()[beforeUpgrade:] {
 		if strings.Contains(cmd, " api-bridge") {
 			sawAPIBridge = true
 		}
 	}
 	if !sawAPIBridge {
-		t.Fatalf("expected api-bridge after upgrade, commands: %q", m.srv.Commands()[beforeForkCalls:])
+		t.Fatalf("expected api-bridge after upgrade, commands: %q", m.srv.Commands()[beforeUpgrade:])
 	}
 }
 

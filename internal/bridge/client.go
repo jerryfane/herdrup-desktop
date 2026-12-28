@@ -613,14 +613,13 @@ func (c *Client) oneShotViaRemote(ctx context.Context, line []byte) ([]byte, err
 	if writeErr == nil {
 		writeErr = d.CloseWrite()
 	}
+	// A herdr that answers fast ends the channel before CloseWrite, which then
+	// fails with io.EOF: an answer that arrived counts, whatever the write said.
 	reply, err := d.Next()
-	if err != nil {
-		return nil, err
-	}
-	if writeErr != nil {
+	if errors.Is(err, io.EOF) && writeErr != nil {
 		return nil, writeErr
 	}
-	return reply, nil
+	return reply, err
 }
 
 // Stream is a long-lived request, such as events.subscribe, on its own exec
