@@ -201,6 +201,24 @@ test("All agents leaves recipient null while Gram-sharing grants have not loaded
  expect(guestGramView({ active: true, recipient: "", saved: [], grants: [discoveringDocs, loadedOps] }, null).recipient?.id).toBe("g2");
 });
 
+test("when every inbox fails the Retry panel leaves the banner for a missing share", () => {
+ const failed = (id: string, reason: string): GuestGramState => ({
+  ...grant(id, "Alex", []), gram: snap([], { phase: "unavailable", unavailable: reason }),
+ });
+ const a = failed("ops", "Timed out"), b = failed("docs", "Disconnected");
+ const state = { active: true, grants: [a, b], recipient: "", saved: [], discoveryNotice: "Retrying missing folder" };
+ const all = guestGramView(state, null, "docs").snapshot;
+ expect(all.phase).toBe("unavailable");
+ expect(all.unavailable).toBe("Timed out");
+ expect(all.status).toBe(state.discoveryNotice);
+ expect(guestGramView({ ...state, discoveryNotice: undefined }, null).snapshot.status).toBeUndefined();
+ expect(guestGramView(state, "docs").snapshot.status).toBeUndefined();
+ const loaded = grant("test", "Alex", []);
+ expect(guestGramView({ ...state, grants: [a, b, loaded] }, null, "docs").snapshot.status).toBe("Disconnected");
+ b.gram = snap([], { ...b.gram, status: "Couldn't send", statusKind: "action" });
+ expect(guestGramView(state, null).snapshot.status).toBe("Couldn't send");
+});
+
 test("All agents keeps an established recipient across a transient refresh timeout instead of jumping to another grant", () => {
  const opsLoaded = grant("ops", "Alex", []);
  const docsLoaded = grant("docs", "Jerry", []);
