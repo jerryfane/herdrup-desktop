@@ -195,10 +195,10 @@ type GramSnapshot struct {
 	LoadingOlder bool `json:"loadingOlder"`
 	// OlderError is the sentinel's failure, "Couldn't load older messages."
 	OlderError string `json:"olderError,omitempty"`
-	// Status is the banner over the composer: the first of a send error,
-	// a Read-all note, a refresh acknowledgement ("Refreshing…", "Up to
-	// date", "Refreshed") and a refresh failure.
+	// Status is the banner over the composer. StatusKind lets the combined
+	// guest feed rank failures above acknowledgements without parsing text.
 	Status         string `json:"status,omitempty"`
+	StatusKind     string `json:"statusKind,omitempty"` // action, refresh or ack
 	Refreshing     bool   `json:"refreshing"`
 	MarkingAllRead bool   `json:"markingAllRead"`
 	// Agents have written in Gram, most recent first.
@@ -672,11 +672,15 @@ func (d *Desk) snapshotLocked(g *gramDesk) GramSnapshot {
 	if s.Phase == "" {
 		s.Phase = "idle"
 	}
-	for _, text := range []string{g.sendError, g.markAllNote, g.refreshAck, g.refreshNote} {
-		if text != "" {
-			s.Status = text
-			break
-		}
+	switch {
+	case g.sendError != "":
+		s.Status, s.StatusKind = g.sendError, "action"
+	case g.markAllNote != "":
+		s.Status, s.StatusKind = g.markAllNote, "action"
+	case g.refreshNote != "":
+		s.Status, s.StatusKind = g.refreshNote, "refresh"
+	case g.refreshAck != "":
+		s.Status, s.StatusKind = g.refreshAck, "ack"
 	}
 	pendingIDs := map[string]bool{}
 	for _, m := range g.pending {

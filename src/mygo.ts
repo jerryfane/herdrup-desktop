@@ -1074,11 +1074,12 @@ export interface GramSnapshot {
   /** OlderError is the sentinel's failure, "Couldn't load older messages." */
   olderError?: string;
   /**
-   * Status is the banner over the composer: the first of a send error,
-   * a Read-all note, a refresh acknowledgement ("Refreshing…", "Up to
-   * date", "Refreshed") and a refresh failure.
+   * Status is the banner over the composer. StatusKind lets the combined
+   * guest feed rank failures above acknowledgements without parsing text.
    */
   status?: string;
+  /** action, refresh or ack */
+  statusKind?: string;
   refreshing: boolean;
   markingAllRead: boolean;
   /** Agents have written in Gram, most recent first. */
@@ -1219,6 +1220,8 @@ export interface GuestGramSnapshot {
    * every shared agent; a shared agent's under its "<grant>\x1f<id>").
    */
   saved: SavedGram[];
+  /** DiscoveryNotice explains a browser share that could not open an inbox. */
+  discoveryNotice?: string;
 }
 
 /** GuestGramState is one shared agent's Gram for the combined guest Gram. */

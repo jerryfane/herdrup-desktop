@@ -6,8 +6,7 @@
 // the list, the chat and Gram share the relay's 30 connects a minute).
 
 import { grantKey } from "../grantKey";
-import type { GuestGramFeed } from "../guestGramView";
-import type { ChatFile, Desk as GoDesk, GramAgent, GramAgentFile, GramAgentFilesPage, GramAgentFileSample, GramFile, GramMessage, GramSnapshot, GuestGramState, SavedGram } from "../mygo";
+import type { ChatFile, Desk as GoDesk, GramAgent, GramAgentFile, GramAgentFilesPage, GramAgentFileSample, GramFile, GramMessage, GramSnapshot, GuestGramSnapshot, GuestGramState, SavedGram } from "../mygo";
 import type { Access as TransportAccess } from "../webguest/transport";
 import { emit } from "./events";
 import { fileForPath, forgetFile, pickFiles, registerFiles } from "./files";
@@ -748,7 +747,10 @@ function snapshot(state: State = g): GramSnapshot {
  if (state.unavailable) s.unavailable = state.unavailable;
  if (state.olderError) s.olderError = state.olderError;
  const status = banner(state);
- if (status) s.status = status;
+ if (status) {
+  s.status = status;
+  s.statusKind = state.notes.size ? "action" : state.refreshNote ? "refresh" : "ack";
+ }
  const feed = visible(state);
  for (const m of feed) s.messages.push(gramRow(m, local, saved.ids.has(m.id), pendingIDs.has(m.id)));
  if (state.owner) s.agents = ownerAgents(feed, state.owner.agents(), local);
@@ -801,21 +803,19 @@ function failedLaneSnapshot(state: Pick<State, "headSeq" | "visible">, local: st
  };
 }
 
-function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramFeed {
+function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramSnapshot {
  const link = g.owner ? null : g.link;
  if (!link) return { active: false, grants: [], recipient: "", saved: activeSnap.saved };
  const activeID = grantKey(link.access);
  const grants: GuestGramState[] = [];
  const savedAll: SavedGram[] = [];
  let missing = 0, missingName = "";
- let actionFailed = false;
  const seen = new Set<string>();
  const addActive = () => {
   if (seen.has(activeID)) return;
   seen.add(activeID);
   const access = link.access;
   const gram = stateSharesGram(g);
-  if (gram && g.notes.size) actionFailed = true;
   grants.push({
    grant: { id: activeID, agent: access.folderID ? (g.folderName || access.folderName || access.agentName) : (sharedAgentName(link.agentRev) || access.agentName), owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget, gram, ready: true, ...(access.folderID ? { folder: true, members: g.folderMembers ?? [] } : {}) },
    gram: prefixGuestSnap(activeSnap, activeID),
@@ -832,7 +832,6 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramFeed {
    ...(access.folderID ? { folder: true, members: entry.state.folderMembers ?? [] } : {}),
    ...(entry.error ? { error: entry.error } : {}),
   };
-  if (grantMeta.gram && entry.state.notes.size) actionFailed = true;
   if (entry.error && !grantMeta.gram && !entry.state.revoked) {
    missing++;
    missingName = grantMeta.agent;
@@ -857,10 +856,11 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramFeed {
    else if (unopened) {
     const { access, error } = unopened;
     missing++;
-    missingName = (access.folderID ? access.folderName : access.agentName)?.trim() ?? "";
+    const agent = access.folderName?.trim() || access.agentName.trim();
+    missingName = agent;
     grants.push({
      grant: {
-      id, agent: access.folderName || access.agentName, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget,
+      id, agent, owner: access.ownerName, machine: access.machineLabel, terminal: access.agentTarget,
       gram: false, ready: true, ...(access.folderID ? { folder: true, members: [] } : {}), error,
      },
      gram: failedLaneSnapshot({ headSeq: 0, visible: g.visible }, access.machineLabel),
@@ -879,9 +879,7 @@ function guestSnapshot(activeSnap: GramSnapshot = snapshot(g)): GuestGramFeed {
   recipient,
   saved: savedAll,
   grants,
-  // "Up to date" for one inbox doesn't cover a missing share. Action errors still come first.
-  discoveryNotice: actionFailed ? undefined
-   : grantListFailed ? "Couldn't load your shared agents. Retrying."
+  discoveryNotice: grantListFailed ? "Couldn't load your shared agents. Retrying."
    : missing === 0 ? undefined
    : missing === 1 && missingName && missingName.length <= 48 ? `Couldn't connect to ${missingName}. Retrying.`
    : "Couldn't connect to some shared agents. Retrying.",
@@ -964,7 +962,7 @@ export const guestGramDesk: Partial<DeskFns> = {
 /** The actions whose failure the banner says (State.notes). */
 type NoteKind = "send" | "delete" | "saved" | "markAll";
 /** The banner's text: the newest action failure (State.notes), else the refresh's word. */
-const banner = (state: State) => [...state.notes.values()].at(-1) ?? [state.refreshAck, state.refreshNote].find(t => t !== "");
+const banner = (state: State) => [...state.notes.values()].at(-1) ?? (state.refreshNote || state.refreshAck || undefined);
 /** Sets kind's note, the newest now ("" clears it); true when that changed the banner (the caller
  *  publishes then): the same text moved to newest can change which note shows. */
 function setNote(state: State, kind: NoteKind, text: string): boolean {
