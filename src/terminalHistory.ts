@@ -79,7 +79,7 @@ function transferLinks(source: Terminal, target: Terminal, lines: HistoryLine[],
 
 // null means the page became stale while parsing; keep its cursor for a later
 // request. Zero means no rows fit (or the page is empty), never clear live output.
-export async function prependTerminalHistory(terminal: Terminal, data: Uint8Array, isCurrent: () => boolean): Promise<number | null> {
+export async function prependTerminalHistory(terminal: Terminal, data: Uint8Array, isCurrent: () => boolean, replaceSnapshot = false): Promise<number | null> {
   if (!isCurrent() || terminal.buffer.active.type !== "normal") return null;
   if (!data.length) return 0;
   const destination = bufferFor(terminal), cols = terminal.cols;
@@ -92,7 +92,10 @@ export async function prependTerminalHistory(terminal: Terminal, data: Uint8Arra
     const source = parser.buffer.active;
     const last = source.baseY + source.cursorY;
     const count = last + (source.cursorX > 0 || source.getLine(last)?.translateToString(true) ? 1 : 0);
-    const inserted = Math.min(count, destination.lines.maxLength - destination.lines.length);
+    // Ordinary herdr returns the entire recent window, never an older page.
+    // Replace just its previous history, leaving the live screen and parser intact.
+    const removed = replaceSnapshot ? destination.ybase : 0;
+    const inserted = Math.min(count, destination.lines.maxLength - destination.lines.length + removed);
     if (inserted <= 0) return 0;
     const lines: HistoryLine[] = [];
     const parsed = bufferFor(parser);
@@ -101,14 +104,16 @@ export async function prependTerminalHistory(terminal: Terminal, data: Uint8Arra
     lines[0]!.isWrapped = false;
     const viewport = terminal.buffer.active.viewportY;
     const selection = terminal.getSelectionPosition();
-    destination.lines.splice(0, 0, ...lines);
-    destination.ybase += inserted;
-    destination.savedY += inserted;
+    const delta = inserted - removed;
+    destination.lines.splice(0, removed, ...lines);
+    destination.ybase += delta;
+    destination.savedY = Math.max(0, destination.savedY + delta);
     transferLinks(parser, terminal, lines, destination);
-    terminal.scrollToLine(viewport + inserted);
-    if (selection) {
+    terminal.scrollToLine(replaceSnapshot && viewport < removed ? Math.min(viewport, inserted) : viewport + delta);
+    if (selection && selection.start.y < removed) terminal.clearSelection();
+    else if (selection) {
       const length = (selection.end.y - selection.start.y) * cols + selection.end.x - selection.start.x;
-      terminal.select(selection.start.x, selection.start.y + inserted, length);
+      terminal.select(selection.start.x, selection.start.y + delta, length);
     }
     terminal.refresh(0, terminal.rows - 1);
     // Notify search/decoration addons through the normal write-complete event.
