@@ -276,6 +276,39 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(() => openZip(new Uint8Array([1, 2, 3]))).toThrow();
   });
 
+  const workbook = (sharedStrings: string, sheet: string) => makeStoredZip({
+    "xl/workbook.xml": `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+    "xl/sharedStrings.xml": sharedStrings,
+    "xl/worksheets/sheet1.xml": sheet,
+  });
+
+  test("XLSX with namespace prefixes and single-quoted attributes keeps its cells", async () => {
+    const sheets = await parseXlsx(workbook(
+      `<x:sst><x:si><x:t>Mug</x:t></x:si><x:si/><x:si><x:t xml:space='preserve'>A &amp; B</x:t></x:si></x:sst>`,
+      `<x:worksheet><x:sheetData><x:row r='1'><x:c r='A1' t='s'><x:v>0</x:v></x:c><x:c r='C1' t='s'><x:v>2</x:v></x:c></x:row></x:sheetData></x:worksheet>`,
+    ));
+    expect(Array.from(sheets[0]!.rows[0]!, v => v ?? "")).toEqual(["Mug", "", "A & B"]);
+  });
+
+  test("XLSX empty rows and cells that close themselves do not swallow the next ones", async () => {
+    const sheets = await parseXlsx(workbook(
+      `<sst><si><t/></si><si><t>Mug</t></si></sst>`,
+      `<worksheet><sheetData><row r="1"/><row r="2"><c r="A2" s="1"/><c r="B2" t="s"><v>1</v></c><c r="C2"><v><![CDATA[7]]></v></c></row></sheetData></worksheet>`,
+    ));
+    const rows = sheets[0]!.rows.map(r => Array.from(r, v => v ?? ""));
+    expect(rows).toEqual([[], ["", "Mug", "7"]]);
+  });
+
+  test("XLSX with very many unclosed tags ends quickly", async () => {
+    const start = performance.now();
+    await parseXlsx(workbook(
+      `<sst>${"<si>".repeat(200_000)}</sst>`,
+      `<worksheet><sheetData>${"<row>".repeat(200_000)}<row>${"<c>".repeat(200_000)}</row></sheetData></worksheet>`,
+    )).catch(() => undefined);
+    expect(performance.now() - start).toBeLessThan(3000);
+  });
+
   test("XLSX, DOCX and PPTX parsers read invented Office XML packages", async () => {
     const xlsxBytes = makeStoredZip({
       "xl/workbook.xml": `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>`,

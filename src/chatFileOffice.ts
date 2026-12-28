@@ -173,15 +173,38 @@ function unescapeXmlEntities(s: string): string {
   });
 }
 
+/** Matches one XML element (`name` with its namespace prefix, `row` or `x:row`). Group 1 is
+ *  its attributes, group 2 its content, undefined when it closes itself. */
+function elementRe(name: string, flags = ""): RegExp {
+  const n = name.replace(/\./g, "\\.");
+  return new RegExp(`<${n}(?=[\\s/>])((?:"[^"]*"|'[^']*'|[^>"'/]|/(?!>))*)(?:/>|>([\\s\\S]*?)</${n}\\s*>)`, flags);
+}
+
+/** `s` up to its last closing tag of `name`: behind it no open tag can match, and each try
+ *  would read to the end again (a damaged file with many open tags would hang the panel). */
+function upToLastClose(s: string, name: string): string {
+  const end = s.lastIndexOf(`</${name}`);
+  return end < 0 ? "" : s.slice(0, s.indexOf(">", end) + 1 || s.length);
+}
+
+/** Text of an element: CDATA sections are taken as they are, entities are decoded elsewhere. */
+function xmlText(s: string): string {
+  if (!s.includes("<![CDATA[")) return unescapeXmlEntities(s);
+  return s.split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
+    .map(p => p.startsWith("<![CDATA[") ? p.slice(9, -3) : unescapeXmlEntities(p)).join("");
+}
+
 /** Fast zero-DOM scanner for xl/sharedStrings.xml: avoids building millions of DOM nodes on large workbooks. */
 function scanSharedStringsXml(xml: string): string[] {
   const out: string[] = [];
-  const siRe = /<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g;
-  const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+  const prefix = /<((?:[\w.-]+:)?)sst[\s>]/.exec(xml)?.[1] ?? "";
+  const siRe = elementRe(`${prefix}si`, "g");
+  const tRe = elementRe(`${prefix}t`, "g");
+  const items = upToLastClose(xml, `${prefix}si`);
   let siMatch: RegExpExecArray | null;
-  while ((siMatch = siRe.exec(xml)) !== null) {
-    const body = siMatch[1]!;
-    if (!body.includes("<t")) {
+  while ((siMatch = siRe.exec(items)) !== null) {
+    const body = siMatch[2];
+    if (!body) {
       out.push("");
       continue;
     }
@@ -190,7 +213,7 @@ function scanSharedStringsXml(xml: string): string[] {
     let parts: string[] | null = null;
     let tMatch: RegExpExecArray | null;
     while ((tMatch = tRe.exec(body)) !== null) {
-      const piece = unescapeXmlEntities(tMatch[1]!);
+      const piece = xmlText(tMatch[2] ?? "");
       if (first === null) first = piece;
       else {
         if (!parts) parts = [first, piece];
@@ -203,9 +226,9 @@ function scanSharedStringsXml(xml: string): string[] {
 }
 
 function readXmlAttr(attrs: string, name: string): string {
-  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`);
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
   const m = re.exec(attrs);
-  return m ? m[1]! : "";
+  return m ? (m[1] ?? m[2])! : "";
 }
 
 /** Fast zero-DOM scanner for xl/worksheets/sheetN.xml. */
@@ -219,26 +242,24 @@ function scanXlsxSheetXml(
   maxCols: number,
   remainingCells: number,
 ): { sheet: ParsedSheet; cellsRead: number } {
-  const dataStart = xml.indexOf("<sheetData");
-  if (dataStart < 0) {
+  const open = /<((?:[\w.-]+:)?)sheetData(?:\s[^>]*)?>/.exec(xml);
+  if (!open || open[0].endsWith("/>")) {
     return { sheet: { name, rows: [], truncated: false }, cellsRead: 0 };
   }
-  const openEnd = xml.indexOf(">", dataStart);
-  if (openEnd < 0 || xml.charCodeAt(openEnd - 1) === 47 /* / */) {
-    return { sheet: { name, rows: [], truncated: false }, cellsRead: 0 };
-  }
-  const dataEnd = xml.indexOf("</sheetData>", openEnd);
-  const body = dataEnd >= 0 ? xml.slice(openEnd + 1, dataEnd) : xml.slice(openEnd + 1);
+  const bodyStart = open.index + open[0].length;
+  const prefix = open[1]!;
+  const dataEnd = xml.indexOf(`</${prefix}sheetData`, bodyStart);
+  const body = upToLastClose(dataEnd >= 0 ? xml.slice(bodyStart, dataEnd) : xml.slice(bodyStart), `${prefix}row`);
 
   const rows: string[][] = [];
   let truncated = false;
   let cellsRead = 0;
 
-  const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
-  const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
-  const vRe = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/;
-  const fRe = /<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/;
-  const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+  const rowRe = elementRe(`${prefix}row`, "g");
+  const cellRe = elementRe(`${prefix}c`, "g");
+  const vRe = elementRe(`${prefix}v`);
+  const fRe = elementRe(`${prefix}f`);
+  const tRe = elementRe(`${prefix}t`, "g");
 
   let rowMatch: RegExpExecArray | null;
   while ((rowMatch = rowRe.exec(body)) !== null) {
@@ -246,7 +267,7 @@ function scanXlsxSheetXml(
       truncated = true;
       break;
     }
-    const rowBody = rowMatch[1]!;
+    const rowBody = upToLastClose(rowMatch[2] ?? "", `${prefix}c`);
     const outRow: string[] = [];
     let nextCol = 0;
     cellRe.lastIndex = 0;
@@ -266,20 +287,20 @@ function scanXlsxSheetXml(
       let val = "";
       if (type === "s") {
         const vm = vRe.exec(cBody);
-        const sIdx = vm ? Number(vm[1]) : -1;
+        const sIdx = vm?.[2] ? Number(vm[2]) : -1;
         val = Number.isInteger(sIdx) && sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx]! : "";
       } else if (type === "inlineStr") {
         tRe.lastIndex = 0;
         const parts: string[] = [];
         let tm: RegExpExecArray | null;
-        while ((tm = tRe.exec(cBody)) !== null) parts.push(unescapeXmlEntities(tm[1]!));
+        while ((tm = tRe.exec(cBody)) !== null) parts.push(xmlText(tm[2] ?? ""));
         val = parts.join("");
       } else if (type === "b") {
         const vm = vRe.exec(cBody);
-        val = vm && vm[1] === "1" ? "TRUE" : "FALSE";
+        val = vm?.[2] === "1" ? "TRUE" : "FALSE";
       } else {
         const vm = vRe.exec(cBody);
-        const vText = vm ? unescapeXmlEntities(vm[1]!) : "";
+        const vText = vm ? xmlText(vm[2] ?? "") : "";
         if (vText !== "") {
           if ((!type || type === "n") && Number.isInteger(styleIdx) && dateStyleIndices.has(styleIdx)) {
             const num = Number(vText);
@@ -289,7 +310,7 @@ function scanXlsxSheetXml(
           }
         } else {
           const fm = fRe.exec(cBody);
-          const fText = fm ? unescapeXmlEntities(fm[1]!).trim() : "";
+          const fText = fm ? xmlText(fm[2] ?? "").trim() : "";
           if (fText) val = fText.startsWith("=") ? fText : `=${fText}`;
         }
       }
