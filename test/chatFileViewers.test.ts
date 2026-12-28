@@ -347,6 +347,28 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(pptx.slides[0]!.paragraphs).toEqual(["Revenue up 39%"]);
   });
 
+  test("protected JSON explains the folder restriction without offering failed exports, while offline files can retry", async () => {
+    const denied = async (file: ChatFile): Promise<never> => {
+      if (file.path === "/etc/policy.json") throw new Error("System files outside the workspace cannot be previewed.");
+      throw new Error("offline");
+    };
+    setChatFileSource({ stat: denied, readRange: denied });
+    const blocked = openViewer(chatFileFromPath("/etc/policy.json"));
+    const offline = openViewer(chatFileFromPath("/shop/policy.json"));
+    try {
+      await Bun.sleep(0);
+      expect(textOf(blocked.element)).toContain("protected system folder");
+      expect(textOf(blocked.element)).not.toContain("You can still save");
+      expect(blocked.element.querySelector("button")).toBeNull();
+      expect(blocked.controls()).toEqual([]);
+      expect(textOf(offline.element)).toContain("Try again");
+    } finally {
+      blocked.dispose();
+      offline.dispose();
+      setChatFileSource(null);
+    }
+  });
+
   test("unsupported, missing, and deduplicated cards work cleanly", () => {
     const other = chatFileFromPath("model.bin", { size: 4200 });
     const v1 = openViewer(other);
