@@ -70,3 +70,7 @@ test("a Gram alert left for Settings does not open Gram when its share is opened
 test("a plain terminal is restored when its list did not change", () => {
   runShellScenario("drop-plain-terminal");
 });
+
+test.each(["idle-one-opened", "idle-one-left", "idle-one-closed"])("a single idle agent's row: %s", scenario => {
+  runShellScenario(scenario);
+});
