@@ -6,6 +6,7 @@ import DOMPurify from "dompurify";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import type * as Interaction from "../src/interaction";
+import { clearToolMemory } from "../src/chatToolsMemory";
 import * as chatMarkdown from "../src/chatMarkdown";
 import type { AgentTarget, TerminalPane } from "../src/mygo";
 
@@ -267,6 +268,7 @@ function setupHandlers(opts: {
 beforeEach(() => {
  pageMod.closeInteraction();
  emitEvent("state:changed", { phase: "idle" });
+ clearToolMemory();
  calls = [];
  terminalFocusCount = 0;
  toolsOverlayCSS = "";
@@ -831,4 +833,62 @@ test("in Chat, 'Pane exited.' leaves the footer once the terminal reconnects", a
  expect(started()).toHaveLength(before + 1);
  await frame({ frame: "reset", epoch: 1, seq: 1, data_b64: "" });
  expect(footer()).toBe("");
+});
+
+test("idle state on startup or plain disconnect keeps remembered panel tabs, while revoked guest share forgets only that share", async () => {
+ setupHandlers({
+  files: {
+   "/work/report.md": { name: "report.md", mime: "text/markdown", size: 12, dataBase64: btoa("# Report\n") },
+  },
+ });
+ const ownerAgent: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ const guestAgent: AgentTarget = { machineID: "guest:host-1/grant-1", session: "", paneID: "pane-a" };
+
+ // Owner opens panel with a tab.
+ await pageMod.selectInteraction(ownerAgent);
+ await settle();
+ toolsToggleBtn().click();
+ openToolInPanel("files");
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+
+ // Guest opens panel on its own share.
+ await pageMod.selectInteraction(guestAgent);
+ await settle();
+ toolsToggleBtn().click();
+ openToolInPanel("prompts");
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+
+ // App startup / plain disconnect emits state:changed { phase: "idle" }.
+ emitEvent("state:changed", { phase: "idle" });
+ await settle();
+
+ // Reconnecting / selecting owner agent must STILL restore remembered panel tabs!
+ await pageMod.selectInteraction(ownerAgent);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("files").getAttribute("aria-selected")).toBe("true");
+
+ // Guest share ends (availability === "lost"): forgets ONLY that guest share, not the owner machine.
+ emitEvent("state:changed", {
+  phase: "error",
+  guest: {
+   availability: "lost",
+   access: { endpoint: { hostID: "host-1" }, guestID: "grant-1" },
+   features: {},
+  },
+ });
+ await settle();
+
+ // Guest share no longer restores its panel.
+ await pageMod.selectInteraction(guestAgent);
+ await settle();
+ expect(toolsEl()?.hidden ?? true).toBe(true);
+
+ // Owner machine still remembers its panel.
+ await pageMod.selectInteraction(ownerAgent);
+ await settle();
+ expect(toolsEl()!.hidden).toBe(false);
+ expect(toolTabBtn("files").getAttribute("aria-selected")).toBe("true");
 });

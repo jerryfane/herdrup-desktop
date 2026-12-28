@@ -214,6 +214,14 @@ function utf8ByteLength(s: string): number {
  return s.length * 2;
 }
 
+export type ToolMemoryScope = "owner" | "web-owner" | "guest";
+
+function machineMatchesScope(machineID: string, scope: ToolMemoryScope): boolean {
+ if (scope === "guest") return machineID.startsWith("guest:");
+ if (scope === "web-owner") return machineID.startsWith("owner:");
+ return !machineID.startsWith("guest:") && !machineID.startsWith("owner:");
+}
+
 export class ChatToolsMemory {
  private readonly entries = new Map<string, RememberedTools>();
  private readonly storage: ToolsMemoryStorage | null;
@@ -339,12 +347,14 @@ export class ChatToolsMemory {
   if (changed) this.save();
  }
 
- pruneMachines(keepMachineIDs: ReadonlySet<string>): void {
+ pruneMachines(keepMachineIDs: ReadonlySet<string>, scope?: ToolMemoryScope): void {
   let changed = false;
   for (const key of [...this.entries.keys()]) {
    const sep = key.indexOf("\0");
    const machineID = sep >= 0 ? key.slice(0, sep) : "";
-   if (machineID && !keepMachineIDs.has(machineID)) {
+   if (!machineID) continue;
+   if (scope && !machineMatchesScope(machineID, scope)) continue;
+   if (!keepMachineIDs.has(machineID)) {
     this.entries.delete(key);
     changed = true;
    }
@@ -458,6 +468,6 @@ export function removeToolMemoryMachine(machineID: string): void {
  defaultToolMemory.removeMachine(machineID);
 }
 
-export function pruneToolMemoryMachines(keepMachineIDs: ReadonlySet<string>): void {
- defaultToolMemory.pruneMachines(keepMachineIDs);
+export function pruneToolMemoryMachines(keepMachineIDs: ReadonlySet<string>, scope?: ToolMemoryScope): void {
+ defaultToolMemory.pruneMachines(keepMachineIDs, scope);
 }

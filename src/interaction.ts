@@ -213,9 +213,16 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  events.accountChanged.on(s => { observeAccountChatState(s.signedIn); });
  events.accountDeleted.on(r => { if (r.deleted) observeAccountChatState(false); });
  events.stateChanged.on(state => {
-  // Chats and terminal screens remembered in memory end with the connection: a disconnect, a
- // removed machine or a left share (all "idle"). A reconnect keeps them; they are keyed by machine.
- if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); toolMemory.clear(); }
+  // Chats and terminal screens remembered in RAM end with the connection ("idle").
+  // Panel tool memory persists across restarts and plain disconnects; it is forgotten on
+  // machine removal, guest share end/leave, or account sign-out/deletion.
+ if (state.phase === "idle") { forgetChatsOnIdle(); forgetScreens(); forgetAttachmentImages(); forgetGitmootMessages(); toolRouter.clear(); }
+ if (state.guest?.availability === "lost" && state.guest.access) {
+  const lostID = state.guest.ownerScope !== undefined
+   ? `owner:${state.guest.access.endpoint.hostID}`
+   : `guest:${grantKey(state.guest.access)}`;
+  toolMemory.removeMachine(lostID);
+ }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
   if (!current || !view?.guest || !connectionOfView(current.target.machineID, access)) return;

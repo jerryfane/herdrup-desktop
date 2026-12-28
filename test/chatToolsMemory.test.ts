@@ -185,4 +185,39 @@ describe("ChatToolsMemory", () => {
   mem3.clear();
   expect(backing.has("herdrup.chatToolsMemory.v1")).toBe(false);
  });
+
+ test("scope-aware pruneMachines only prunes its own scope and keeps owner and guest tabs isolated", () => {
+  const backing = new Map<string, string>();
+  const storage = {
+   getItem: (k: string) => backing.get(k) ?? null,
+   setItem: (k: string, v: string) => { backing.set(k, v); },
+   removeItem: (k: string) => { backing.delete(k); },
+  };
+  const mem = new ChatToolsMemory(64, { storage });
+  const ownerDesktop = agentToolKey({ machineID: "m1", session: "", paneID: "p1" });
+  const ownerWeb = agentToolKey({ machineID: "owner:h1", session: "", paneID: "p1" });
+  const guestShare1 = agentToolKey({ machineID: "guest:h1/g1", session: "", paneID: "p1" });
+  const guestShare2 = agentToolKey({ machineID: "guest:h1/g2", session: "", paneID: "p1" });
+
+  mem.rememberOpen(ownerDesktop, "files", { width: 460 });
+  mem.rememberOpen(ownerWeb, "terminal", { width: 500 });
+  mem.rememberOpen(guestShare1, "prompts", { width: 420 });
+  mem.rememberOpen(guestShare2, "files", { width: 430 });
+
+  // Pruning guest scope with empty set (e.g. hosts.ts refresh with no shares) must NOT wipe owner or web-owner entries.
+  mem.pruneMachines(new Set([guestShare1.split("\0")[0]!]), "guest");
+  expect(mem.get(ownerDesktop)?.width).toBe(460);
+  expect(mem.get(ownerWeb)?.width).toBe(500);
+  expect(mem.get(guestShare1)?.width).toBe(420);
+  expect(mem.get(guestShare2)).toBeUndefined();
+
+  // Pruning owner scope with empty set must NOT wipe guest or web-owner entries.
+  mem.pruneMachines(new Set(), "owner");
+  expect(mem.get(ownerDesktop)).toBeUndefined();
+  expect(mem.get(ownerWeb)?.width).toBe(500);
+  expect(mem.get(guestShare1)?.width).toBe(420);
+
+  // A guest never sees an owner's remembered tabs (disjoint keys).
+  expect(mem.get(agentToolKey({ machineID: "guest:h1/other", session: "", paneID: "p1" }))).toBeUndefined();
+ });
 });
