@@ -22,6 +22,8 @@ import {
   type RectTuple,
 } from "./commentModeModel";
 
+type CommentMedia = { element: HTMLImageElement | HTMLCanvasElement; page?: number; viewport?: HTMLElement };
+
 export interface CommentSurfaceDescriptor {
   kind: CommentTargetKind;
   /** The host container that holds the iframe, PDF canvas, or image. */
@@ -31,8 +33,7 @@ export interface CommentSurfaceDescriptor {
   getExpectedOrigin?: () => string;
   /** Resolve the actual file surface under the pointer, not the toolbar's current page. */
   filePath?: string;
-  getMediaAt?: (clientX: number, clientY: number) =>
-    { element: HTMLImageElement | HTMLCanvasElement; page?: number; viewport?: HTMLElement } | null;
+  getMediaAt?: (clientX: number, clientY: number) => CommentMedia | null;
   /** Preferred native screenshot cropper (Desk.SiteCaptureCrop -> Page.CapturePage). */
   captureCrop?: (rect: { x: number; y: number; width: number; height: number }) => Promise<Blob | null>;
   /** Called when the user confirms sending the previewed comment batch. */
@@ -72,7 +73,7 @@ export class CommentOverlay {
   private activeBlob: Blob | null = null;
   private activeDataUrl: string | null = null;
   private activeCapturePromise: Promise<void> | null = null;
-  private dragStart: { x: number; y: number } | null = null;
+  private dragStart: { x: number; y: number; pointerId: number; media?: CommentMedia | null } | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private lastObservedSize: { w: number; h: number } | null = null;
   private trackedIframe: HTMLIFrameElement | null = null;
@@ -192,9 +193,24 @@ export class CommentOverlay {
       this.previewModalEl,
     );
 
+    // Keep image pan/zoom from capturing drags or clicks on the popover,
+    // draft bar and preview controls as well as on the selection surface.
+    if (this.desc.kind === "image") {
+      const ownGesture = (ev: Event) => ev.stopPropagation();
+      for (const layer of [this.overlayEl, this.popoverEl, this.batchBarEl, this.previewModalEl]) {
+        layer.addEventListener("pointerdown", ownGesture);
+        layer.addEventListener("dblclick", ownGesture);
+        layer.addEventListener("wheel", ownGesture);
+        layer.addEventListener("gesturestart", ownGesture);
+        layer.addEventListener("gesturechange", ownGesture);
+      }
+    }
     this.overlayEl.addEventListener("pointerdown", this.onPointerDown);
     this.overlayEl.addEventListener("pointermove", this.onPointerMove);
     this.overlayEl.addEventListener("pointerup", this.onPointerUp);
+    this.overlayEl.addEventListener("lostpointercapture", (ev) => {
+      if (ev.pointerId === this.dragStart?.pointerId) this.cancelDrag();
+    });
 
     if (typeof window !== "undefined") {
       window.addEventListener("message", this.handleWindowMessage);
@@ -252,6 +268,7 @@ export class CommentOverlay {
     this.overlayEl.hidden = !on;
     this.desc.container.classList.toggle("lb-comment-active", on);
     if (!on) {
+      this.cancelDrag();
       this.hidePopover();
       this.previewModalEl.hidden = true;
     }
@@ -290,19 +307,26 @@ export class CommentOverlay {
     await this.commitSelectionRect({ x, y, w, h }, fallbackSubtitle);
   }
 
+  private cancelDrag(): void {
+    this.dragStart = null;
+    this.dragEl.hidden = true;
+  }
+
   private onPointerDown = (ev: PointerEvent) => {
     if (!this.gate.isActive() || ev.button !== 0) return;
+    if (this.dragStart) return;
     const bounds = this.overlayEl.getBoundingClientRect();
     const x = Math.max(0, ev.clientX - bounds.left);
     const y = Math.max(0, ev.clientY - bounds.top);
-    this.dragStart = { x, y };
+    const media = this.desc.getMediaAt?.(ev.clientX, ev.clientY);
+    this.dragStart = { x, y, pointerId: ev.pointerId, media };
     this.dragEl.hidden = false;
     this.setBoxStyle(this.dragEl, { x, y, w: 0, h: 0 });
     this.overlayEl.setPointerCapture?.(ev.pointerId);
   };
 
   private onPointerMove = (ev: PointerEvent) => {
-    if (!this.dragStart) return;
+    if (!this.dragStart || ev.pointerId !== this.dragStart.pointerId) return;
     const bounds = this.overlayEl.getBoundingClientRect();
     const curX = Math.max(0, Math.min(bounds.width, ev.clientX - bounds.left));
     const curY = Math.max(0, Math.min(bounds.height, ev.clientY - bounds.top));
@@ -316,10 +340,9 @@ export class CommentOverlay {
   };
 
   private onPointerUp = (ev: PointerEvent) => {
-    if (!this.dragStart) return;
     const start = this.dragStart;
-    this.dragStart = null;
-    this.dragEl.hidden = true;
+    if (!start || ev.pointerId !== start.pointerId) return;
+    this.cancelDrag();
 
     const bounds = this.overlayEl.getBoundingClientRect();
     const endX = Math.max(0, Math.min(bounds.width, ev.clientX - bounds.left));
@@ -353,7 +376,7 @@ export class CommentOverlay {
       allowSnap = true;
     }
 
-    void this.commitSelectionRect(localRect, undefined, { clickPoint, allowSnap });
+    void this.commitSelectionRect(localRect, undefined, { clickPoint, allowSnap, media: start.media });
   };
 
   private startCaptureForRect(localRect: RectTuple, crop?: MediaCrop): void {
@@ -373,7 +396,7 @@ export class CommentOverlay {
   private async commitSelectionRect(
     localRect: RectTuple,
     fallbackSubtitle?: string,
-    snapOpts?: { clickPoint?: { x: number; y: number }; allowSnap?: boolean },
+    snapOpts?: { clickPoint?: { x: number; y: number }; allowSnap?: boolean; media?: CommentMedia | null },
   ): Promise<void> {
     this.bindIframeLoad();
     const bounds = this.overlayEl.getBoundingClientRect();
@@ -416,7 +439,11 @@ export class CommentOverlay {
         }
       }
     } else {
-      const media = this.desc.getMediaAt?.(bounds.left + clickX, bounds.top + clickY);
+      // Keyboard picks have no pointer-down. A press in the gap between pages
+      // explicitly has no target, even if the drag later crosses a page.
+      const media = snapOpts?.media === undefined
+        ? this.desc.getMediaAt?.(bounds.left + clickX, bounds.top + clickY)
+        : snapOpts.media;
       if (!media) return this.hidePopover();
       const box = media.element.getBoundingClientRect();
       const left = box.left - bounds.left;
@@ -514,33 +541,24 @@ export class CommentOverlay {
       return item;
     };
 
-    addBtn.onclick = async () => {
-      if (this.activeCapturePromise) {
-        await this.activeCapturePromise;
-      }
-      if (!commitCurrentDraft()) {
+    const finish = async (preview: boolean) => {
+      // A late helper may refine this pick and start a new crop. A different
+      // pick replaces the input and must never inherit the old comment.
+      let capture;
+      do {
+        capture = this.activeCapturePromise;
+        if (capture) await capture;
+        if (this.disposed || this.popoverEl.hidden || input.parentElement !== this.popoverEl) return;
+      } while (capture !== this.activeCapturePromise);
+      if (!commitCurrentDraft() && (!preview || this.drafts.length === 0)) {
         input.focus();
         return;
       }
       this.hidePopover();
+      if (preview) this.openPreviewModal();
     };
-
-    sendBtn.onclick = async () => {
-      if (this.activeCapturePromise) {
-        await this.activeCapturePromise;
-      }
-      if (input.value.trim()) {
-        commitCurrentDraft();
-      }
-      if (this.drafts.length === 0) {
-        input.focus();
-        return;
-      }
-      this.hidePopover();
-      // Always preview the exact message (including <untrusted-page-context> and crop)
-      // before sending, for both a single comment and batched comments (SPEC §4, §5#10).
-      this.openPreviewModal();
-    };
+    addBtn.onclick = () => finish(false);
+    sendBtn.onclick = () => finish(true);
 
     input.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && !ev.shiftKey) {
