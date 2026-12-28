@@ -322,6 +322,51 @@ test("a new link tells the connecting snapshot it was made with, then a new one 
  } finally { offState(); offLink(); desk.disconnectOwner(); relay.stop(); }
 });
 
+test("a range guest can still preview Gram attachments missing on the host", async () => {
+ const calls: string[] = [];
+ const relay = startRelay({
+  async serve(_conn, handshake) {
+   const session = (await handshake()).reply({ ok: true, guest_id: "g1", features: { gram: true, multi_request: true } });
+   for (;;) {
+    const line = await session.readLine();
+    if (line === null) return;
+    const req = JSON.parse(line) as Request & { params: { path: string; id: string } };
+    if (req.method === "agent.list") answer(session, req, { result: { type: "agent_list", agents: [agents[0]] } });
+    else if (req.method === "ping") answer(session, req, { result: { type: "pong", capabilities: { guest_tools: true, fs_read_file: true, fs_read_range: true } } });
+    else if (req.method === "fs.stat_file" || req.method === "fs.read_file") {
+     calls.push(req.method);
+     const code = req.params.path.includes("private") ? "permission_denied" : req.params.path.includes("photo") ? "guest_forbidden" : "not_found";
+     answer(session, req, { error: { code, message: "no local copy" } });
+    } else if (req.method === "gram.get_file_chunk") {
+     calls.push(req.method + ":" + req.params.id);
+     answer(session, req, { result: { data_base64: btoa("notes"), name: "notes.txt", mime: "text/plain", offset: 0, size: 5, sha256: "" } });
+    } else answer(session, req, { error: { code: "forbidden", message: "no" } });
+   }
+  },
+ });
+ const identities = new MemoryIdentityStore();
+ await identities.add(await generateIdentity());
+ const grants = new MemoryGrantStore();
+ await grants.put({ guestID: "g1", guestName: "visitor", machineLabel: "Machine", ownerName: "Owner", agentName: "herdr-app", agentTarget: "t1",
+  endpoint: { relay: relay.url, hostID: relay.hostID, hostPublicKey: relay.hostPublic }, acceptedAt: new Date() });
+ const desk = createGuestDesk({ identities, grants, owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url) });
+ const id = `${relay.hostID}/g1`;
+ const ready = Promise.withResolvers<void>();
+ const off = events.boardChanged.on(b => { if (b?.machineID === `guest:${id}`) ready.resolve(); });
+ try {
+  await desk.connectGuest(id);
+  await ready.promise;
+  await desk.openAgentView({ machineID: `guest:${id}`, session: "", paneID: "p1" }, "view-gram");
+  const path = "/tmp/herdr-file-gram-review.txt";
+  await expect(desk.chatFileStat("view-gram", path)).rejects.toThrow("fs_read_range_unsupported");
+  expect(atob((await desk.chatFile("view-gram", path)).dataBase64)).toBe("notes");
+  await expect(desk.chatFileStat("view-gram", "/tmp/herdr-photo-gram-review.png")).rejects.toThrow("fs_read_range_unsupported");
+  await expect(desk.chatFileStat("view-gram", "missing.txt")).rejects.toThrow("File not found");
+  await expect(desk.chatFileStat("view-gram", "/tmp/herdr-file-gram-private.txt")).rejects.toThrow("Permission denied");
+  expect(calls).toEqual(["fs.stat_file", "fs.read_file", "gram.get_file_chunk:gram-review", "fs.stat_file", "fs.stat_file", "fs.stat_file"]);
+ } finally { off(); await desk.forgetGuestConnection(id); relay.stop(); }
+});
+
 test("a guest's shared agent renamed on the host is the connection's name from the first list that has it; a list the same tells nothing", async () => {
  // agent.list answers in turn, the last one again; anything else is refused (an answer's finally lists again).
  const names = ["Renamed", "Renamed", "Renamed again"];

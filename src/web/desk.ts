@@ -803,12 +803,8 @@ export function createGuestDesk(env: DeskEnv) {
     signal,
    );
   } catch (error) {
-   if (error instanceof HerdrAPIError && (error.code === "not_found" || error.code === "guest_forbidden")) {
-    const msgID = webGramDownloadMessageID(filePath);
-    if (msgID && v.active.link.features().gram) {
-     return await webGramDownloadPreview(v.active.link, msgID, signal);
-    }
-   }
+   const msgID = webGramFallbackID(error, filePath, v.active.link);
+   if (msgID) return await webGramDownloadPreview(v.active.link, msgID, signal);
    throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
   }
   viewOf(token);
@@ -1691,6 +1687,11 @@ export function createGuestDesk(env: DeskEnv) {
       version: res.version ?? "",
      };
     } catch (error) {
+     // A Gram attachment may not have been downloaded to the host. The whole-file
+     // reader checks the view and its grant again before fetching the attachment.
+     if (caps.fs_read_file && (v.active.owner || caps.guest_tools) && webGramFallbackID(error, filePath, v.active.link)) {
+      throw new Error("fs_read_range_unsupported");
+     }
      throw mapWebFsReadFileError(error, pathBase(spec.reqPath), spec.maxBytes);
     }
    }
@@ -2641,7 +2642,9 @@ function validateWebChatFileBytes(bytes: Uint8Array, mime: string, kind: WebChat
  }
 }
 
-function webGramDownloadMessageID(rawPath: string): string | null {
+function webGramFallbackID(error: unknown, rawPath: string, link: WebLink): string | null {
+ if (!(error instanceof HerdrAPIError) || (error.code !== "not_found" && error.code !== "guest_forbidden")) return null;
+ if (!link.features().gram) return null;
  let stem = "";
  if (rawPath.startsWith("/tmp/herdr-photo-")) stem = rawPath.slice("/tmp/herdr-photo-".length);
  else if (rawPath.startsWith("/tmp/herdr-file-")) stem = rawPath.slice("/tmp/herdr-file-".length);
