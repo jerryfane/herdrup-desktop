@@ -271,6 +271,7 @@ export async function openPdfDocument(
   signal: AbortSignal,
   onRangeError?: (err: unknown) => void,
   onProgress?: (loadedBytes: number, totalSize: number) => void,
+  onReadFailure?: (err: unknown) => void,
 ): Promise<OpenPdf> {
   const source = getChatFileSource();
   const assetOpts = pdfjsAssetUrls();
@@ -287,7 +288,10 @@ export async function openPdfDocument(
     canRange = true;
   } catch (err) {
     if (signal.aborted) throw err;
-    if (!isRangeUnsupportedError(err)) throw err;
+    if (!isRangeUnsupportedError(err)) {
+      onReadFailure?.(err);
+      throw err;
+    }
   }
 
   if (canRange && statSize > maxBytes) {
@@ -308,6 +312,7 @@ export async function openPdfDocument(
       if (isRangeUnsupportedError(err)) {
         canRange = false;
       } else {
+        onReadFailure?.(err);
         throw err;
       }
     }
@@ -317,6 +322,7 @@ export async function openPdfDocument(
       let opened: OpenPdf | undefined;
       const failure = Promise.withResolvers<never>();
       attachPdfRangeTransport(rangeTransport, source, file, statSize, version, signal, err => {
+        onReadFailure?.(err);
         if (!opened) failure.reject(err);
         else if (onRangeError) onRangeError(err);
         else void opened.destroy();
@@ -333,7 +339,10 @@ export async function openPdfDocument(
     }
   }
 
-  const loaded = await loadFileBytes(file, signal, onProgress);
+  const loaded = await loadFileBytes(file, signal, onProgress).catch(err => {
+    onReadFailure?.(err);
+    throw err;
+  });
   if (loaded.bytes.length > maxBytes || loaded.size > maxBytes) {
     throw new Error(`This file (${formatFileSize(Math.max(loaded.bytes.length, loaded.size))}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
   }
@@ -789,12 +798,12 @@ export function createPdfViewer(
   };
 }
 
-/** Render page 1 of a PDF onto a miniature canvas for thumbnails. Returns true on success. */
+/** Return false for unsupported PDFs. Reject only failed reads so the tile can retry. */
 export async function renderPdfThumbnail(file: ChatFile, targetCanvas: HTMLCanvasElement): Promise<boolean> {
+  const ctrl = new AbortController();
   try {
     const pdfjs = await loadPdfJs();
-    const ctrl = new AbortController();
-    const { doc, destroy } = await openPdfDocument(pdfjs, file, ctrl.signal);
+    const { doc, destroy } = await openPdfDocument(pdfjs, file, ctrl.signal, undefined, undefined, err => ctrl.abort(err));
     try {
       const page = await doc.getPage(1);
       const base = page.getViewport({ scale: 1 });
@@ -810,6 +819,7 @@ export async function renderPdfThumbnail(file: ChatFile, targetCanvas: HTMLCanva
       void destroy();
     }
   } catch {
+    ctrl.signal.throwIfAborted();
     return false;
   }
 }

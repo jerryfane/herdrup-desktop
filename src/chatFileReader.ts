@@ -17,6 +17,8 @@ export const FILE_SIZE_LIMITS: Record<ChatFileKind, number> = {
   other: 100 * 1024 * 1024,
 };
 
+export class FileSizeLimitError extends Error {}
+
 export interface FileStatResult {
   size: number;
   mime: string;
@@ -52,7 +54,7 @@ export async function readExactRange(
 ): Promise<FixedRangeResult> {
   const res = await source.readRange(file, offset, length, version, signal);
   if (maxBytes !== undefined && res.size > maxBytes) {
-    throw new Error(`This file (${formatFileSize(res.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+    throw new FileSizeLimitError(`This file (${formatFileSize(res.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
   }
   if (res.bytes.length < length) {
     throw new Error(`Short range read at offset ${offset}: got ${res.bytes.length} of ${length} bytes.`);
@@ -169,7 +171,7 @@ const deskByteSource: ChatFileByteSource = {
     const res = await Desk.chatFile(token, file.path);
     const bytes = decodeBase64(res.dataBase64);
     if (bytes.length > maxBytes || res.size > maxBytes) {
-      throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      throw new FileSizeLimitError(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
     }
     return { bytes, mime: res.mime || file.mime, size: res.size, mediaUrl: res.mediaUrl };
   },
@@ -227,7 +229,7 @@ export async function readFullViaRanges(
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const st = await source.stat(file, signal);
     if (st.size > maxBytes) {
-      throw new Error(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      throw new FileSizeLimitError(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
     }
     const version = st.version;
     const total = st.size;
@@ -294,7 +296,7 @@ export async function readFullViaRanges(
       }
       if (chunk.version) curVersion = chunk.version;
       if (chunk.size > maxBytes) {
-        throw new Error(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
       }
       curTotal = chunk.size || curTotal;
       if (chunk.bytes.length > 0) {
@@ -303,7 +305,7 @@ export async function readFullViaRanges(
         onProgress?.(offset, curTotal);
       }
       if (offset > maxBytes) {
-        throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
       }
       if (chunk.eof || chunk.bytes.length === 0) break;
     }
@@ -329,7 +331,7 @@ export async function readBlobViaRanges(
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const st = await source.stat(file, signal);
     if (st.size > maxBytes) {
-      throw new Error(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      throw new FileSizeLimitError(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
     }
     const parts: BlobPart[] = [];
     let offset = 0;
@@ -347,14 +349,14 @@ export async function readBlobViaRanges(
       }
       if (chunk.version) version = chunk.version;
       if (chunk.size > maxBytes) {
-        throw new Error(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
       }
       if (chunk.bytes.length > 0) {
         parts.push(toBlobPart(chunk.bytes));
         offset += chunk.bytes.length;
       }
       if (offset > maxBytes) {
-        throw new Error(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
       }
       if (chunk.eof || chunk.bytes.length === 0) break;
     }

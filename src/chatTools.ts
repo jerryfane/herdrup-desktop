@@ -7,6 +7,7 @@ import {
  setActiveChatFileToken,
  setActiveCommentSender,
  thumbnail as defaultThumbnail,
+ thumbnailFailed,
  type ChatFile,
  type ChatFileKind,
  type ChatFileViewer,
@@ -1411,7 +1412,7 @@ export class ChatTools {
         old.kind === file.kind && old.mime === file.mime && old.exists === file.exists && old.title === file.title &&
         old.hostId === file.hostId && old.paneId === file.paneId && old.viewToken === file.viewToken) {
      if (existing.meta.textContent !== subtitle) existing.meta.textContent = subtitle;
-     if ((existing.frame.firstElementChild as HTMLElement).dataset.previewFailed === "true") {
+     if (thumbnailFailed(existing.frame.firstElementChild)) {
       existing.frame.replaceChildren(makeThumb(file));
      }
      cards.set(file.path, existing);

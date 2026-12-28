@@ -9,6 +9,7 @@ import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./ch
 import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
+  FileSizeLimitError,
   formatFileSize,
   getActiveChatFileToken,
   getCachedFileBytes,
@@ -1407,50 +1408,38 @@ async function readBoundedRanges(
   return merged;
 }
 
-/** Read and parse only the bounded beginning of a table, document, or slide deck for its tile preview. */
+/** Read errors reject for retry. A format we cannot preview stays cached until the file changes. */
 export async function loadThumbPreview(file: ChatFile): Promise<ThumbPreviewData | null> {
-  return (await readThumbPreview(file)) ?? null;
-}
-
-// A read failure is retryable; a successfully read but unsupported file is not.
-async function readThumbPreview(file: ChatFile): Promise<ThumbPreviewData | null | undefined> {
   if (!file.exists) return null;
   if (file.kind !== "sheet" && file.kind !== "document" && file.kind !== "slides") return null;
 
   const source = getChatFileSource();
-  let st: { size: number; mime: string; version: string };
-  try {
-    st = await source.stat(file);
-  } catch {
-    return undefined;
-  }
+  const st = await source.stat(file);
   const version = st.version || `${st.size}:${file.namedAt}`;
   const key = `${file.hostId}\0${file.paneId}\0${file.path}\0${version}`;
   if (thumbPreviewCache.has(key)) return thumbPreviewCache.get(key) ?? null;
 
+  const lower = file.path.toLowerCase();
+  const mime = (st.mime || file.mime || "").toLowerCase();
+  const office = file.kind === "sheet" ? lower.endsWith(".xlsx") || mime.includes("spreadsheetml")
+    : file.kind === "document" ? lower.endsWith(".docx") || mime.includes("wordprocessingml")
+    : lower.endsWith(".pptx") || mime.includes("presentationml");
+  const bytes = office ? await readBoundedRanges(file, THUMB_OFFICE_MAX_BYTES, st.version, st.size) : null;
+  const csv = !office && file.kind === "sheet" ? await source.readRange(file, 0, THUMB_CSV_MAX_BYTES, st.version) : null;
+
   let result: ThumbPreviewData | null = null;
   try {
-    const lower = file.path.toLowerCase();
-    const mime = (st.mime || file.mime || "").toLowerCase();
-
     if (file.kind === "sheet") {
       let sheet: ParsedSheet | undefined;
-      if (lower.endsWith(".xlsx") || mime.includes("spreadsheetml")) {
-        const bytes = await readBoundedRanges(file, THUMB_OFFICE_MAX_BYTES, st.version, st.size);
-        if (bytes) {
-          const sheets = await parseXlsx(bytes, { maxSheets: 1, maxRows: THUMB_TABLE_MAX_ROWS + 1, maxCols: THUMB_TABLE_MAX_COLS });
-          sheet = sheets[0];
+      if (bytes) {
+        [sheet] = await parseXlsx(bytes, { maxSheets: 1, maxRows: THUMB_TABLE_MAX_ROWS + 1, maxCols: THUMB_TABLE_MAX_COLS });
+      } else if (csv?.bytes.length) {
+        let text = new TextDecoder("utf-8").decode(csv.bytes);
+        if (!csv.eof) {
+          const lastNl = text.lastIndexOf("\n");
+          if (lastNl > 0) text = text.slice(0, lastNl);
         }
-      } else {
-        const chunk = await source.readRange(file, 0, THUMB_CSV_MAX_BYTES, st.version);
-        if (chunk.bytes.length > 0) {
-          let text = new TextDecoder("utf-8").decode(chunk.bytes);
-          if (!chunk.eof) {
-            const lastNl = text.lastIndexOf("\n");
-            if (lastNl > 0) text = text.slice(0, lastNl);
-          }
-          sheet = parseCsv(text, file.title || "Table", mime);
-        }
+        sheet = parseCsv(text, file.title || "Table", mime);
       }
       if (sheet && sheet.rows.length > 0) {
         const headers = (sheet.rows[0] ?? []).slice(0, THUMB_TABLE_MAX_COLS);
@@ -1459,54 +1448,37 @@ async function readThumbPreview(file: ChatFile): Promise<ThumbPreviewData | null
           result = { kind: "sheet", headers, rows };
         }
       }
-    } else if (file.kind === "document") {
-      if (lower.endsWith(".docx") || mime.includes("wordprocessingml")) {
-        const bytes = await readBoundedRanges(file, THUMB_OFFICE_MAX_BYTES, st.version, st.size);
-        if (bytes) {
-          const parsed = await parseDocx(bytes, { maxBlocks: 8, includeImages: false });
-          let heading = "";
-          const lines: string[] = [];
-          for (const block of parsed.blocks) {
-            if (block.kind === "heading") {
-              const text = block.runs.map(r => r.text).join("").trim();
-              if (!text) continue;
-              if (!heading) heading = text;
-              else if (lines.length < 3) lines.push(text);
-            } else if (block.kind === "paragraph") {
-              const text = block.runs.map(r => r.text).join("").trim();
-              if (!text) continue;
-              if (!heading) heading = text;
-              else if (lines.length < 3) lines.push(text);
-            } else if (block.kind === "table" && block.rows.length > 0 && lines.length < 3) {
-              const first = block.rows[0]!.filter(Boolean).join(" · ");
-              if (first) lines.push(first);
-            }
-          }
-          if (heading || lines.length > 0) {
-            result = { kind: "doc", heading: heading || file.title, lines };
-          }
+    } else if (bytes && file.kind === "document") {
+      const parsed = await parseDocx(bytes, { maxBlocks: 8, includeImages: false });
+      let heading = "";
+      const lines: string[] = [];
+      for (const block of parsed.blocks) {
+        if (block.kind === "heading" || block.kind === "paragraph") {
+          const text = block.runs.map(r => r.text).join("").trim();
+          if (!text) continue;
+          if (!heading) heading = text;
+          else if (lines.length < 3) lines.push(text);
+        } else if (block.kind === "table" && block.rows.length > 0 && lines.length < 3) {
+          const first = block.rows[0]!.filter(Boolean).join(" · ");
+          if (first) lines.push(first);
         }
       }
-    } else if (file.kind === "slides") {
-      if (lower.endsWith(".pptx") || mime.includes("presentationml")) {
-        const bytes = await readBoundedRanges(file, THUMB_OFFICE_MAX_BYTES, st.version, st.size);
-        if (bytes) {
-          const parsed = await parsePptx(bytes, { maxSlides: 1 });
-          const slide = parsed.slides[0];
-          if (slide) {
-            const lines = slide.paragraphs.slice(0, 3);
-            if (lines.length === 0 && slide.tables[0]?.[0]) {
-              lines.push(slide.tables[0][0].filter(Boolean).join(" · "));
-            }
-            if (slide.title || lines.length > 0) {
-              result = { kind: "doc", heading: slide.title || file.title, lines };
-            }
-          }
+      if (heading || lines.length > 0) result = { kind: "doc", heading: heading || file.title, lines };
+    } else if (bytes && file.kind === "slides") {
+      const parsed = await parsePptx(bytes, { maxSlides: 1 });
+      const slide = parsed.slides[0];
+      if (slide) {
+        const lines = slide.paragraphs.slice(0, 3);
+        if (lines.length === 0 && slide.tables[0]?.[0]) {
+          lines.push(slide.tables[0][0].filter(Boolean).join(" · "));
+        }
+        if (slide.title || lines.length > 0) {
+          result = { kind: "doc", heading: slide.title || file.title, lines };
         }
       }
     }
   } catch {
-    return undefined;
+    // Invalid or password-protected Office container: keep the generic tile.
   }
 
   putThumbCache(key, result);
@@ -1565,13 +1537,22 @@ function makeIconThumbGlyph(kind: ChatFileKind): HTMLElement {
   return icon;
 }
 
+const failedPreviews = new WeakSet<Element>();
+
+export function thumbnailFailed(box: Element | null): boolean {
+  return box !== null && failedPreviews.has(box);
+}
+
+function markReadFailure(box: HTMLElement, error: unknown) {
+  if (!(error instanceof FileSizeLimitError)) failedPreviews.add(box);
+}
+
 function previewOfficeFile(box: HTMLElement, file: ChatFile) {
   observeThumbVisible(box, () => {
     enqueueThumbWork(async () => {
       if (!box.isConnected) return;
-      const data = await readThumbPreview(file);
-      if (data === undefined) box.dataset.previewFailed = "true";
-      else if (data && box.isConnected) box.replaceChildren(renderThumbPreviewDom(data));
+      const data = await loadThumbPreview(file).catch(err => markReadFailure(box, err));
+      if (data && box.isConnected) box.replaceChildren(renderThumbPreviewDom(data));
     });
   });
 }
@@ -1605,8 +1586,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
       const canvas = el("canvas", "cf-thumb-canvas");
       void renderPdfThumbnail(file, canvas).then(ok => {
         if (ok && box.isConnected) box.replaceChildren(canvas);
-        else if (!ok) box.dataset.previewFailed = "true";
-      });
+      }, err => markReadFailure(box, err));
     } else if ((file.kind === "document" || file.kind === "slides") && file.exists) {
       previewOfficeFile(box, file);
     }
@@ -1633,6 +1613,13 @@ export function thumbnail(file: ChatFile): HTMLElement {
       void loadFileBytes(file).then(loaded => {
         const img = el("img", "cf-thumb-img");
         img.alt = "";
+        const fallbackClass = box.className;
+        let url: string | undefined;
+        img.onerror = () => {
+          if (url) URL.revokeObjectURL(url);
+          box.className = fallbackClass;
+          box.replaceChildren(makeIconThumbGlyph("image"));
+        };
         if (isSvgFile(file)) {
           const text = new TextDecoder("utf-8").decode(loaded.bytes);
           const vars = typeof document !== "undefined" && typeof getComputedStyle === "function"
@@ -1642,18 +1629,13 @@ export function thumbnail(file: ChatFile): HTMLElement {
           if (!cleaned) return;
           img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(cleaned.svg);
         } else {
-          const url = URL.createObjectURL(new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "image/png" }));
-          img.onload = () => URL.revokeObjectURL(url);
-          img.onerror = () => {
-            URL.revokeObjectURL(url);
-            box.dataset.previewFailed = "true";
-            box.replaceChildren(makeIconThumbGlyph("image"));
-          };
+          url = URL.createObjectURL(new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "image/png" }));
+          img.onload = () => URL.revokeObjectURL(img.src);
           img.src = url;
         }
         box.className = `cf-thumb cf-thumb--${file.kind}`;
         box.replaceChildren(img);
-      }).catch(() => { box.dataset.previewFailed = "true"; });
+      }, err => markReadFailure(box, err));
     }
     return box;
   }
