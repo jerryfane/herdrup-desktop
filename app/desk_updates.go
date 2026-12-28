@@ -301,6 +301,7 @@ func (d *Desk) syncOrdinaryHerdr(machine, session string, bc *bridge.Client, pon
 	if pong.Capabilities != nil {
 		l.caps = pong.Capabilities
 	}
+	l.ordinaryHerdr.Store(ordinary)
 	s := d.state
 	s.OrdinaryHerdr = ordinary
 	s.Herdr = fmt.Sprintf("herdr %s · protocol %d", pong.Version, pong.Protocol)

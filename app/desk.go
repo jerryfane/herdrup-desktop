@@ -434,6 +434,7 @@ type boardWatch struct {
 type link struct {
 	id            string // machineID of the machine
 	demo          bool   // true for offline in-memory demo workspace (never saved or synced)
+	ordinaryHerdr atomic.Bool
 	agentActionID uint64 // rotated when the client or watch changes
 	// session is the herdr session the board shows. Switching it keeps the
 	// SSH connection.
@@ -1674,7 +1675,7 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 	}
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
-		d.setState(ctx, ConnState{Phase: "connecting", Machine: label})
+		d.setState(ctx, ConnState{Phase: "connecting", Machine: label, OrdinaryHerdr: l.ordinaryHerdr.Load()})
 		listed, err := d.session(ctx, l, m, password, label)
 		if ctx.Err() != nil {
 			return
@@ -1687,7 +1688,7 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 		if !permanent {
 			msg += fmt.Sprintf(" — retrying in %s", backoff)
 		}
-		d.setState(ctx, ConnState{Phase: "error", Machine: label, Message: msg})
+		d.setState(ctx, ConnState{Phase: "error", Machine: label, Message: msg, OrdinaryHerdr: l.ordinaryHerdr.Load()})
 		if permanent {
 			return
 		}
@@ -1816,9 +1817,11 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				if herdrapi.CapabilityPromptLog.Supported(u.Pong.Capabilities) {
 					l.work.Go(func() { d.followPromptLog(wctx, l, ec) })
 				}
+				ordinary := view.UsingRemoteBridge()
+				l.ordinaryHerdr.Store(ordinary)
 				d.setState(wctx, ConnState{
 					Phase: "connected", Machine: label, Live: u.Live,
-					OrdinaryHerdr: view.UsingRemoteBridge(),
+					OrdinaryHerdr: ordinary,
 					Herdr:         fmt.Sprintf("herdr %s · protocol %d", u.Pong.Version, u.Pong.Protocol),
 				})
 			}

@@ -527,3 +527,52 @@ func TestOrdinaryHerdrSetTerminalVisibleIgnoresStaleHide(t *testing.T) {
 		t.Fatalf("expected poller to keep running after stale hide, got %+v", evs[1])
 	}
 }
+
+func TestOrdinaryHerdrReconnectPreservesFlag(t *testing.T) {
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{"type": "agent_list", "agents": []map[string]any{}}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	if !d.State().OrdinaryHerdr {
+		t.Fatalf("initial state = %+v, want OrdinaryHerdr=true", d.State())
+	}
+
+	// Drop the underlying SSH connection so Desk.run enters error/connecting reconnect.
+	d.mu.Lock()
+	bc := d.link.client
+	d.mu.Unlock()
+	_ = bc.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	sawDrop := false
+	for time.Now().Before(deadline) {
+		s := d.State()
+		if s.Phase == "error" || s.Phase == "connecting" {
+			sawDrop = true
+			if !s.OrdinaryHerdr {
+				t.Fatalf("reconnect state %+v lost OrdinaryHerdr=true", s)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawDrop {
+		t.Fatal("timed out waiting for reconnect state after closing SSH")
+	}
+}
