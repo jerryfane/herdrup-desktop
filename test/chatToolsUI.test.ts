@@ -956,3 +956,53 @@ test("start page shows running local sites above files, updates live, opens on t
   events.siteListChanged.on = origSiteChanged;
  }
 });
+
+test("floating controls bar sets accessible label on icon+label Comment button and ships non-overlapping responsive CSS", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const css = await Bun.file(new URL("../src/chatTools.css", import.meta.url)).text();
+
+ expect(css).toContain("container-type: inline-size");
+ expect(css).toContain("overflow-x: auto");
+ expect(css).toContain("flex: 0 0 auto");
+ expect(css).toContain("@container (max-width: 440px)");
+
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: () => ({
+   element: document.createElement("div"),
+   controls: () => [
+    { id: "prev", label: "Previous page", icon: "chevron.left", run() {} },
+    { id: "page", label: "Page 1 of 14", icon: "", value: "1 of 14", disabled: true, run() {} },
+    { id: "next", label: "Next page", icon: "chevron.right", run() {} },
+    { id: "zoom-out", label: "Zoom out", icon: "minus", run() {} },
+    { id: "zoom-in", label: "Zoom in", icon: "plus", run() {} },
+    { id: "search", label: "Search", icon: "magnifyingglass", run() {} },
+    { id: "comment", label: "Comment", icon: "comment", value: "off", run() {} },
+    { id: "save", label: "Save", icon: "arrow.down.circle", run() {} },
+   ],
+   onControlsChanged() {},
+   dispose() {},
+  }),
+  read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ tools.openChatFile(chatFileFromPath("/work/paper.pdf", { paneId: "p1", hostId: "h1" }));
+ const floatBar = findAll(tools.element, ".panel-float-controls")[0]!;
+ const commentBtn = findAll(floatBar, "button").find(b => b.dataset.controlId === "comment");
+ expect(commentBtn).toBeDefined();
+ expect(commentBtn!.classList.contains("has-icon-label")).toBe(true);
+ expect(commentBtn!.getAttribute("aria-label")).toBe("Comment");
+ expect(commentBtn!.title).toBe("Comment");
+
+ tools.dispose();
+});

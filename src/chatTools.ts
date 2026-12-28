@@ -1354,7 +1354,7 @@ export class ChatTools {
    (ctrl.id === "width" && ctrl.value === "phone");
   const b = part(
    "button",
-   `${icon && !isComment ? "panel-float-btn panel-float-icon" : "panel-float-btn"}${isActive ? " is-active" : ""}`,
+   `${icon && !isComment ? "panel-float-btn panel-float-icon" : icon && isComment ? "panel-float-btn has-icon-label" : "panel-float-btn"}${isActive ? " is-active" : ""}`,
   );
   b.type = "button";
   b.dataset.controlId = ctrl.id;
@@ -1365,6 +1365,8 @@ export class ChatTools {
   if (icon) {
    b.append(part("span", `tool-icon ti-${icon}`));
    if (isComment) {
+    b.title = ctrl.label;
+    b.setAttribute("aria-label", ctrl.label);
     b.append(part("span", "panel-float-label", ctrl.label));
    } else if (ctrl.label) {
     b.title = ctrl.label;
