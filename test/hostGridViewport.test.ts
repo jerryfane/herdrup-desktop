@@ -83,6 +83,28 @@ describe("hostGridViewport", () => {
     expect(480).toBeLessThanOrEqual(canvas.scrollTop + canvas.clientHeight);
   });
 
+  test("wide snapshots start at column one and preserve horizontal reading position across redraws", () => {
+    const canvas = fakeCanvas(872, 600, 1070, 341);
+    const { term, raw } = fakeTerm(214, 31, 9);
+    const grid = { cols: 214, rows: 31 };
+    applyHostGridViewport(canvas, term, grid, 13, { snapshot: true, force: true });
+    raw.buffer.active.cursorX = 200;
+    scrollHostGridCursorIntoView(canvas, term, { snapshot: true });
+    expect(canvas.scrollLeft).toBe(0);
+    canvas.scrollLeft = 144;
+    applyHostGridViewport(canvas, term, grid, 13, { snapshot: true });
+    raw.buffer.active.cursorX = 15;
+    scrollHostGridCursorIntoView(canvas, term, { snapshot: true });
+    expect(canvas.scrollLeft).toBe(144);
+    applyHostGridViewport(canvas, term, grid, 13, { snapshot: true, force: true });
+    expect(canvas.scrollLeft).toBe(0);
+
+    // Streams with a real cursor still follow it when the host refuses resizing.
+    raw.buffer.active.cursorX = 200;
+    scrollHostGridCursorIntoView(canvas, term);
+    expect(canvas.scrollLeft).toBe(133);
+  });
+
   test("scrollHostGridCursorIntoView follows cursor movement up and down", () => {
     const canvas = fakeCanvas(374, 300, 648, 480);
     const { term, raw } = fakeTerm(120, 40, 9, 0, 39);

@@ -733,7 +733,7 @@ export class ChatToolTerminals {
    this.enqueueShellInput(runtime, text);
   });
   term.onWriteParsed?.(() => {
-   if (runtime.hostGrid) scrollHostGridCursorIntoView(runtime.canvas, term);
+   if (runtime.hostGrid) scrollHostGridCursorIntoView(runtime.canvas, term, { snapshot: true });
   });
   runtime.term = term;
   runtime.fit = fit;
@@ -770,7 +770,7 @@ export class ChatToolTerminals {
  }
 
  private keepShellGrid(runtime: ShellRuntime, forceScroll = false) {
-  applyHostGridViewport(runtime.canvas, runtime.term, runtime.streamGrid, textSize("terminal"), forceScroll ? { force: true } : undefined);
+  applyHostGridViewport(runtime.canvas, runtime.term, runtime.streamGrid, textSize("terminal"), { force: forceScroll, snapshot: true });
  }
 
  private fitShell(runtime: ShellRuntime) {

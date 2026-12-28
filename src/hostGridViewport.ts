@@ -12,6 +12,8 @@ export interface ScrollCursorOptions {
   /** Force scrolling the cursor into view even when the user scrolled away
    *  (e.g. when the user types or a new stream resets). */
   force?: boolean;
+  /** A pane.read picture ends at the last painted cell, not the user's cursor. */
+  snapshot?: boolean;
 }
 
 export interface HostGridSize {
@@ -106,6 +108,7 @@ export function applyHostGridViewport(
     term.options.fontSize = fontSize;
   }
   canvas.classList.add("host-grid-scroll");
+  if (opts?.snapshot && opts.force) canvas.scrollLeft = 0;
   scrollHostGridCursorIntoView(canvas, term, opts);
   if (fontChanged && typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => scrollHostGridCursorIntoView(canvas, term, opts));
@@ -169,7 +172,9 @@ export function scrollHostGridCursorIntoView(
     }
   }
 
-  if (followX && viewW > 0) {
+  // Only a live cursor can justify moving sideways. Keep the reader's column
+  // through snapshot redraws, including those triggered by typing.
+  if (!opts?.snapshot && followX && viewW > 0) {
     if (cursorRight > canvas.scrollLeft + viewW) {
       canvas.scrollLeft = Math.max(0, Math.ceil(cursorRight - viewW + padRight));
     } else if (cursorLeft < canvas.scrollLeft) {

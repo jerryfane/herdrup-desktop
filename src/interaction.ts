@@ -3566,7 +3566,7 @@ class Detail {
   term.onWriteParsed(() => {
    this.updateHistoryPaging();
    this.updateTerminalJump();
-   if (this.hostGrid || this.resizeRefused) scrollHostGridCursorIntoView(canvas, term);
+   if (this.hostGrid || this.resizeRefused) scrollHostGridCursorIntoView(canvas, term, { snapshot: this.hostGrid });
   });
   term.attachCustomKeyEventHandler(e => {
    if (e.defaultPrevented) return false;
@@ -3735,7 +3735,7 @@ class Detail {
  /** Keep the host-owned grid on xterm, scaling font down to the readable limit and scrolling
   *  to keep the cursor row in view when the grid exceeds the container. */
  private keepStreamGrid(forceScroll = false) {
-  applyHostGridViewport(this.terminalCanvas, this.terminal, this.streamGrid, textSize("terminal"), forceScroll ? { force: true } : undefined);
+  applyHostGridViewport(this.terminalCanvas, this.terminal, this.streamGrid, textSize("terminal"), { force: forceScroll, snapshot: this.hostGrid });
  }
  updateHistoryPaging(schedule = false) {
   const term = this.terminal;
