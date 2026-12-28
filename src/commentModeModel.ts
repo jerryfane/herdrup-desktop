@@ -316,7 +316,14 @@ function fileLocator(path?: string): string | undefined {
   // JSON quotes filenames. Apostrophes and repeated spaces are significant;
   // reject hidden characters and context delimiters instead of rewriting them.
   if (!path || path.length > 4096 || path.search(CONTROL_RE) >= 0 || path.search(INVISIBLE_RE) >= 0) return undefined;
-  return stripUntrustedContextTags(path) === path ? path : undefined;
+  return path.search(CONTEXT_TAG_RE) < 0 ? path : undefined;
+}
+
+// A filename can contain the delimiter's name. Escape its first character
+// in the wire JSON so parsing recovers the exact path, even after staging.
+function contextJSON(value: object): string {
+  return JSON.stringify(value).replace(/untrusted-page-context/gi, name =>
+    (name[0] === "U" ? "\\u0055" : "\\u0075") + name.slice(1));
 }
 
 const CONTEXT_NOTE =
@@ -389,7 +396,7 @@ export function formatCommentMessage(
   });
 
   // Ensure JSON string itself cannot contain </untrusted-page-context> even if tampered.
-  const jsonPayload = stripUntrustedContextTags(JSON.stringify({ v: 1, items: contextItems }));
+  const jsonPayload = contextJSON({ v: 1, items: contextItems });
 
   lines.push("");
   lines.push(`<untrusted-page-context note="${CONTEXT_NOTE}">`);
@@ -466,9 +473,7 @@ export function reconcileCommentAttachments(
               }
             }
           }
-          ctxLines[1] = JSON.stringify(parsed)
-            .replace(CONTEXT_TAG_RE, "")
-            .replace(CONTEXT_LITERAL_RE, "");
+          ctxLines[1] = contextJSON(parsed);
           updatedContext = ctxLines.join("\n");
         }
       } catch {

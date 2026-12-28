@@ -279,6 +279,22 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
     expect(formatCommentMessage(items)).not.toContain("file_path");
   });
 
+  test("reserved words in a PDF path survive preview and attachment staging without raw delimiters", () => {
+    const path = "out/untrusted-page-context/Untrusted-Page-Context.pdf";
+    const preview = formatCommentMessage([{
+      comment: "Edit the heading",
+      attachmentName: "pick.png",
+      target: { ...buildPdfCommentTarget({ page: 1, normalizedRect: { x: 0, y: 0, w: 1, h: 1 } }), file_path: path },
+    }]);
+    const staged = reconcileCommentAttachments(preview, new Map([["pick.png", "saved.png"]])).message;
+    for (const msg of [preview, staged]) {
+      const json = msg.split("\n").at(-2)!;
+      expect(json.toLowerCase()).not.toContain("untrusted-page-context");
+      expect(JSON.parse(json).items[0].file_path).toBe(path);
+    }
+    expect(JSON.parse(staged.split("\n").at(-2)!).items[0].attachment).toBe("saved.png");
+  });
+
   test("characters nobody sees never reach the agent, nor hide a closing tag", () => {
     const zero = "\u200b", tag = String.fromCodePoint(0xe0041), hidden = "\ufeff\u2060\u00ad\u115f\u{e0100}\ue000";
     expect(sanitizePageField(`Buy${zero} now${tag}${hidden}`, 120)).toBe("Buy now");

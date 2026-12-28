@@ -450,6 +450,28 @@ describe("SiteHistory table tests", () => {
     }
   });
 
+  test("Reload keeps the delayed parent after a helperless visit and a fast child", () => {
+    for (const childFirst of [true, false]) {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 1);
+      h.onHelperAlive(1);
+      h.onDocLoad("/slow-frame", 2);
+      h.onLeaving(1);
+      h.onDocLoad("/plain", 3);
+      h.onFrameLoad();
+      h.onDocLoad("/next-parent", 4);
+      h.onDocLoad("/child.json", 5);
+      h.onFrameLoad();
+      if (childFirst) h.onNestedLoad(5);
+      h.onHelperAlive(4, "/next-parent");
+      if (!childFirst) h.onNestedLoad(5);
+      expect(h.entries.map(e => e.path)).toEqual(["/old", "/plain", "/next-parent"]);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/next-parent" });
+      expect(h.back()).toEqual({ action: "proxy", path: "/plain" });
+    }
+  });
+
   test("#1524 variant C: outer frame load between child responses does not seal top navigation", () => {
     for (const childrenFirst of [false, true]) {
       const h = new SiteHistory();
