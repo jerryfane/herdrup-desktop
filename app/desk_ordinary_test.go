@@ -770,6 +770,8 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 		recentText            = "LINE_01\nLINE_02\nLINE_03\nLINE_04\nLINE_05\nLINE_06"
 		recentTrunc           = true
 		maxScrollback  uint64 = 3
+		offset         uint64
+		viewportRows   uint64 = 3
 		recentReads    atomic.Int32
 		paneScrollHits atomic.Int32
 		eventsMu       sync.Mutex
@@ -806,16 +808,16 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 				}, nil
 			case "pane.list":
 				mu.Lock()
-				ms := maxScrollback
+				ms, position, height := maxScrollback, offset, viewportRows
 				mu.Unlock()
 				return map[string]any{
 					"type": "pane_list",
 					"panes": []map[string]any{{
 						"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1",
 						"scroll": map[string]any{
-							"offset_from_bottom":     0,
+							"offset_from_bottom":     position,
 							"max_offset_from_bottom": ms,
-							"viewport_rows":          3,
+							"viewport_rows":          height,
 						},
 					}},
 				}, nil
@@ -995,6 +997,7 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 	// output can be shown as scrollback before the current screen.
 	mu.Lock()
 	screenRev++
+	maxScrollback, offset = 2041, 2041
 	visibleText = "OUT_0001\nOUT_0002\nOUT_0003"
 	recentText = "OUT_1081\nOUT_1082\nOUT_1083\nOUT_1084\nOUT_1085"
 	recentTrunc = true
@@ -1007,6 +1010,67 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 	missing, err := d.TerminalHistory(context.Background(), "tok-hist1", *next)
 	if err != nil || missing.Page != nil || missing.Unavailable == "" {
 		t.Fatalf("unrelated rows before older host viewport: %+v, %v", missing, err)
+	}
+	if recentReads.Load() != 2 {
+		t.Fatal("fetched newer rows for an out-of-range viewport")
+	}
+	d.StopTerminal("tok-hist1", "stream-hist2")
+
+	reopen := func(id string) *herdrapi.PaneStreamFrame {
+		t.Helper()
+		eventsMu.Lock()
+		termEvents = nil
+		eventsMu.Unlock()
+		if err := d.StartTerminal("tok-hist1", id); err != nil {
+			t.Fatal(err)
+		}
+		frame := waitForFrames(1)[0].Frame
+		d.StopTerminal("tok-hist1", id)
+		return frame
+	}
+	// The first 20 rows of this 40-row screen fall outside recent. A
+	// later complete copy must not be used to manufacture earlier rows.
+	mu.Lock()
+	screenRev++
+	offset, viewportRows = 980, 40
+	visibleText = strings.TrimSuffix(strings.Repeat("repeat\n", 40), "\n")
+	recentText = strings.Repeat("later\n", 399) + visibleText + strings.Repeat("\nend", 561)
+	mu.Unlock()
+	partial := reopen("partial")
+	if partial.HistoryB64 != nil || recentReads.Load() != 2 {
+		t.Fatal("fetched unrelated output for a partly visible repeated screen")
+	}
+
+	// Both copies now fit; only the one at the reported position counts.
+	mu.Lock()
+	screenRev++
+	offset = 500
+	recentText = strings.Repeat("before\n", 460) + visibleText + "\n" + visibleText + strings.Repeat("\nend", 460)
+	mu.Unlock()
+	repeated := reopen("repeated")
+	if repeated.HistoryB64 == nil {
+		t.Fatal("lost history before a repeated screen")
+	}
+	data, _ := base64.StdEncoding.DecodeString(*repeated.HistoryB64)
+	if string(data) != strings.Repeat("before\r\n", 459)+"before\x1b[0m\r\n" {
+		t.Fatal("wrong history boundary for a repeated screen")
+	}
+
+	// clear -x leaves the 40-row viewport empty. Stock herdr omits
+	// those blank rows from the 1,000-row ANSI read.
+	mu.Lock()
+	screenRev++
+	offset = 0
+	visibleText = ""
+	recentText = strings.Repeat("earlier\r\n", 959) + "last retained"
+	mu.Unlock()
+	blank := reopen("cleared")
+	if blank.HistoryB64 == nil || blank.HistoryCursor == nil {
+		t.Fatal("cleared screen lost retained history or its truncation boundary")
+	}
+	data, _ = base64.StdEncoding.DecodeString(*blank.HistoryB64)
+	if string(data) != recentText+"\x1b[0m\r\n" {
+		t.Fatal("cleared viewport did not keep all 960 earlier rows")
 	}
 	if paneScrollHits.Load() != 0 {
 		t.Fatalf("pane.scroll was called %d times, must never move shared host viewport", paneScrollHits.Load())
