@@ -543,7 +543,9 @@ func normalizePaneReadANSI(text string) string {
 }
 
 // formatPaneReadRedraw redraws the visible screen in place without resetting
-// xterm state, clearing trailing cells on each line and below the last line.
+// xterm state. Clearing each line with EL 2 before writing avoids erasing the
+// final cell of a full-width line (where xterm has pending wrap) and avoids
+// bare trailing CR wiping the line before EL 0.
 func formatPaneReadRedraw(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(text, "\n")
@@ -554,8 +556,8 @@ func formatPaneReadRedraw(text string) string {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K")
+		b.WriteString("\x1b[2K")
+		b.WriteString(strings.TrimRight(line, "\r"))
 	}
 	b.WriteString("\x1b[J\x1b[?25h")
 	return b.String()

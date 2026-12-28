@@ -709,3 +709,13 @@ func TestOrdinaryHerdrNewLinkSameMachinePreservesFlag(t *testing.T) {
 		t.Fatal("ordinaryByMachine leaked to an unrelated machine ID")
 	}
 }
+
+func TestFormatPaneReadRedrawClearsBeforeLineAndStripsTrailingCR(t *testing.T) {
+	got := formatPaneReadRedraw("171\r\n172\r\r\n173")
+	if strings.Contains(got, "\x1b[K") {
+		t.Fatalf("redraw used EL 0 after line (erases last cell of full-width lines): %q", got)
+	}
+	if !strings.Contains(got, "\x1b[2K171\r\n\x1b[2K172\r\n\x1b[2K173") {
+		t.Fatalf("unexpected redraw sequence: %q", got)
+	}
+}
