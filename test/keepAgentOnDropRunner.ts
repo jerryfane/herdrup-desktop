@@ -202,6 +202,13 @@ function makeIdleBoard(two: boolean) {
   return { ...b, board: { ...b.board, sections: [{ key: "idle", label: "Idle", collapsed: true, agentCount: rows.length, rows, items: rows.map(row => ({ kind: "row", row })) }] } };
 }
 
+/** Agent i1 working (no idle agents), used to test working then resting again (#1521). */
+function makeWorkingBoard() {
+  const row = { ...WORKING_ROW, id: "i1", title: "i1" };
+  const b = makeBoard("m1", []);
+  return { ...b, board: { ...b.board, sections: [{ key: "working", label: "Working", collapsed: false, agentCount: 1, rows: [row], items: [{ kind: "row", row }] }] } };
+}
+
 const INITIAL_BOARD = makeBoard("m1", [WAITING_ROW, WORKING_ROW], "2026-12-26T09:00:00Z");
 
 const openViewCalls: { target: { machineID: string; session: string; paneID: string }; token: string }[] = [];
@@ -575,9 +582,16 @@ if (scenario === "drop-reconnect-chat") {
   await settle(40);
   assert.equal(sendButton().disabled, true, "a failed send must not enable Send while reconnecting");
   assert.equal(composerTextarea().value, "in flight", "the text comes back");
-} else if (scenario === "idle-one-opened" || scenario === "idle-one-left" || scenario === "idle-one-closed") {
+} else if (
+  scenario === "idle-one-opened"
+  || scenario === "idle-one-left"
+  || scenario === "idle-one-closed"
+  || scenario === "idle-one-works-and-rests"
+  || scenario === "idle-one-notification-works-and-rests"
+) {
   const press = async (id: string) => { doc.getElementById(id)!.dispatchEvent(new Event("click", { bubbles: true })); await settle(80); };
   const show = async (two: boolean) => { emit("board:changed", makeIdleBoard(two)); await settle(80); };
+  const showWorking = async () => { emit("board:changed", makeWorkingBoard()); await settle(80); };
   const listed = () => !!doc.getElementById("roster-row-i1");
   await show(false);
   assert.ok(listed(), "a single idle agent is listed at once");
@@ -588,6 +602,24 @@ if (scenario === "drop-reconnect-chat") {
   } else if (scenario === "idle-one-left") {
     await show(true);
     assert.ok(!listed(), "nobody opened it: two idle agents start closed");
+  } else if (scenario === "idle-one-works-and-rests" || scenario === "idle-one-notification-works-and-rests") {
+    if (scenario === "idle-one-notification-works-and-rests") {
+      emit("agent:open", { machineID: "m1", session: "", paneID: "i1" });
+      await settle(80);
+      assert.equal(openViewCalls.length, 1, "notification opens the idle agent");
+      assert.equal(openViewCalls[0]!.target.paneID, "i1");
+    } else {
+      await press("roster-row-i1");
+    }
+    await showWorking();
+    await show(true);
+    assert.ok(listed(), "Idle stays open when the open agent works and rests again with two idle agents");
+    await press("roster-disclosure-idle");
+    assert.ok(!listed(), "manual collapse closes Idle");
+    await show(true);
+    assert.ok(!listed(), "manual collapse stays closed with two idle agents");
+    await show(false);
+    assert.ok(!listed(), "manual collapse stays closed with one idle agent");
   } else {
     await press("roster-disclosure-idle");
     assert.ok(!listed(), "the row closes");

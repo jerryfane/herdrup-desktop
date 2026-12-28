@@ -50,11 +50,11 @@ const capabilities = { server_update: true, agent_groups: true, agent_avatar: tr
 const check = { running: { version: "0.9.5", build_id: "b5", commit_time: 1_800_000_000 }, latest: { version: "0.9.6", build_id: "b6", commit_time: 1_800_000_100, notes: "" }, update_available: true, mode: "live" };
 const offered = JSON.stringify(state({ capabilities, check }));
 
-type Stubs = Pick<typeof Desk, "settingsServerUpdate" | "applySettingsServerUpdate" | "recheckSettingsServerUpdate">;
+type Stubs = Pick<typeof Desk, "settingsServerUpdate" | "applySettingsServerUpdate" | "recheckSettingsServerUpdate" | "openExternalURL">;
 /** run with the fake document, a window whose timer (the card's 1 s re-read) runs only when the
  *  case calls reread, and the Desk's update methods as stubs says; all put back afterwards. */
 async function withCard(stubs: Partial<Stubs>, run: (card: { root: FakeElement; body: FakeElement; reported: unknown[]; reread: () => Promise<void> }) => Promise<void>) {
-  const saved = { document: Reflect.get(globalThis, "document"), window: Reflect.get(globalThis, "window"), read: Desk.settingsServerUpdate, apply: Desk.applySettingsServerUpdate, recheck: Desk.recheckSettingsServerUpdate };
+  const saved = { document: Reflect.get(globalThis, "document"), window: Reflect.get(globalThis, "window"), read: Desk.settingsServerUpdate, apply: Desk.applySettingsServerUpdate, recheck: Desk.recheckSettingsServerUpdate, openExternalURL: Desk.openExternalURL };
   const body = new FakeElement("body");
   let due: (() => void) | null = null;
   try {
@@ -68,7 +68,7 @@ async function withCard(stubs: Partial<Stubs>, run: (card: { root: FakeElement; 
     await run({ root: card.root as unknown as FakeElement, body, reported, reread: async () => { const f = due; due = null; f?.(); await settle(); } });
   } finally {
     Reflect.set(globalThis, "document", saved.document); Reflect.set(globalThis, "window", saved.window);
-    Desk.settingsServerUpdate = saved.read; Desk.applySettingsServerUpdate = saved.apply; Desk.recheckSettingsServerUpdate = saved.recheck;
+    Desk.settingsServerUpdate = saved.read; Desk.applySettingsServerUpdate = saved.apply; Desk.recheckSettingsServerUpdate = saved.recheck; Desk.openExternalURL = saved.openExternalURL;
   }
 }
 const button = (root: FakeElement, id: string) => { const b = root.find(id)!; return [b.textContent, b.disabled]; };
@@ -130,6 +130,32 @@ test("ordinary herdr shows no sidebar suggestion and one quiet line in machine s
     expect(root.hidden).toBe(false);
     expect(root.className).toContain("settings-ordinary-extra");
     expect(button(root, "server-ordinary-herdr-link")).toEqual(["Learn more", false]);
+  });
+});
+
+test("ordinary herdr Learn more opens the repo URL and reports a readable fallback with the URL on failure", async () => {
+  const ordinary = JSON.stringify(state({ ordinaryHerdr: true, capabilities: { live_handoff: true } }));
+  const opened: string[] = [];
+  await withCard({
+    settingsServerUpdate: async () => ordinary,
+    openExternalURL: async url => { opened.push(url); },
+  }, async ({ root, reported }) => {
+    root.find("server-ordinary-herdr-link")!.onclick!();
+    await settle();
+    expect(opened).toEqual(["https://github.com/jerryfane/herdr"]);
+    expect(reported).toEqual([]);
+  });
+
+  await withCard({
+    settingsServerUpdate: async () => ordinary,
+    openExternalURL: async () => { throw new Error("Operation not supported"); },
+  }, async ({ root, reported }) => {
+    root.find("server-ordinary-herdr-link")!.onclick!();
+    await settle();
+    expect(reported).toHaveLength(1);
+    const text = String(reported[0]);
+    expect(text).toContain("https://github.com/jerryfane/herdr");
+    expect(text).not.toContain("Operation not supported");
   });
 });
 

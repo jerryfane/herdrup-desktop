@@ -2,6 +2,8 @@ import { Desk } from "./mygo";
 import { installsItself, newerBuildOffered, requirementMet, updateMissing, waitingRestart, type UpdateState } from "./serverUpdatePolicy";
 import { progressBar, updateProgressBar } from "./spinner";
 
+const ORDINARY_HERDR_URL = "https://github.com/jerryfane/herdr";
+
 const baseVersion = (version: string) => version.split(/[- +]/, 1)[0] || version;
 function labels(old: string, next: string): [string, string] {
   if (baseVersion(old) !== baseVersion(next)) return [baseVersion(old), baseVersion(next)];
@@ -222,7 +224,12 @@ export class ServerUpdateSettings {
     if (s.ordinaryHerdr) {
       this.root.className = "settings-update-card settings-ordinary-extra";
       const line = node("p", "Optional: our herdr adds chat, live terminal streaming, Gram and push.", "settings-ordinary-extra-text");
-      const more = this.button("Learn more", () => { void Desk.openExternalURL("https://github.com/jerryfane/herdr").catch(this.report); }, "server-ordinary-herdr-link");
+      const at = this.generation;
+      const more = this.button("Learn more", () => {
+        void Desk.openExternalURL(ORDINARY_HERDR_URL).catch(() => {
+          if (at === this.generation) this.report(`Couldn't open a browser. Visit ${ORDINARY_HERDR_URL}`);
+        });
+      }, "server-ordinary-herdr-link");
       more.className = "button-plain button-compact";
       this.root.append(line, more);
       return;
