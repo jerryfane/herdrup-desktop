@@ -60,6 +60,29 @@ export interface AgentOpenedNotice {
 
 export type RuntimePlatformKind = "desktop" | "web" | "android";
 
+export interface NativeBrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+export interface NativeBrowserHandle {
+  tabId: string;
+  url: string;
+}
+
+export interface NativeBrowserState {
+  tabId: string;
+  url: string;
+  title?: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  error?: string;
+}
+
 export interface SiteBrowserBackend {
   platform(): RuntimePlatformKind;
   listSites(paneId: string): Promise<SiteListResult>;
@@ -69,6 +92,18 @@ export interface SiteBrowserBackend {
   navigateTab(tabId: string, path: string): Promise<string>;
   closeTab(tabId: string): Promise<void>;
   openPublicTab?(paneId: string, origin: string, appOrigin: string): Promise<SiteTabHandle>;
+  /** Embedded untrusted native child WebView (macOS desktop). */
+  nativeBrowserSupported?(): Promise<boolean>;
+  openNativeTab?(paneId: string, url: string, rect: NativeBrowserRect): Promise<NativeBrowserHandle>;
+  navigateNativeTab?(tabId: string, url: string): Promise<void>;
+  setNativeTabRect?(tabId: string, rect: NativeBrowserRect): Promise<void>;
+  backNativeTab?(tabId: string): Promise<void>;
+  forwardNativeTab?(tabId: string): Promise<void>;
+  reloadNativeTab?(tabId: string): Promise<void>;
+  closeNativeTab?(tabId: string): Promise<void>;
+  captureNativeTab?(tabId: string): Promise<Blob | null>;
+  captureNativeTabCrop?(tabId: string, rect: { x: number; y: number; width: number; height: number }): Promise<Blob | null>;
+  onNativeTabState?(tabId: string, cb: (state: NativeBrowserState) => void): () => void;
   openPublicSite(url: string): Promise<void>;
   openExternalBrowser(url: string): void;
   /** Captures a cropped native screenshot at OUR physical-pixel coordinates. */

@@ -2312,6 +2312,35 @@ export interface SiteInfo {
   source: string;
 }
 
+/** NativeBrowserHandle identifies one open embedded native browser tab. */
+export interface NativeBrowserHandle {
+  tabId: string;
+  url: string;
+}
+
+/**
+ * NativeBrowserRect places an embedded native browser view in logical window
+ * coordinates (origin top-left of the main window's content area).
+ */
+export interface NativeBrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+/** NativeBrowserState is one SiteBrowserState event payload. */
+export interface NativeBrowserState {
+  tabId: string;
+  url: string;
+  title?: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  error?: string;
+}
+
 /** SiteListChange is one SiteListChanged event payload. */
 export interface SiteListChange {
   token: string;
@@ -3717,6 +3746,44 @@ export const Desk = {
    */
   siteCloseTab: bind<[string], void>("Desk.SiteCloseTab", (tabID: string) => [tabID]),
   /** SiteList returns the live loopback sites owned by the target pane. */
+  /** SiteBrowserBack navigates back in an embedded native browser tab. */
+  siteBrowserBack: bind<[string], void>("Desk.SiteBrowserBack", (tabID: string) => [tabID]),
+  /**
+   * SiteBrowserCapture captures a full PNG snapshot of an embedded native browser
+   * tab (used to freeze the view behind Comment Mode).
+   */
+  siteBrowserCapture: bind<[string], string>("Desk.SiteBrowserCapture", (tabID: string) => [tabID]),
+  /**
+   * SiteBrowserCaptureCrop captures and crops an embedded native browser tab at
+   * physical-pixel coordinates relative to the child WebView's top-left corner.
+   */
+  siteBrowserCaptureCrop: bind<[string, number, number, number, number], string>("Desk.SiteBrowserCaptureCrop", (tabID: string, x: number, y: number, w: number, h: number) => [tabID, x, y, w, h]),
+  /**
+   * SiteBrowserClose closes and releases an embedded native browser tab and its
+   * ephemeral storage.
+   */
+  siteBrowserClose: bind<[string], void>("Desk.SiteBrowserClose", (tabID: string) => [tabID]),
+  /** SiteBrowserForward navigates forward in an embedded native browser tab. */
+  siteBrowserForward: bind<[string], void>("Desk.SiteBrowserForward", (tabID: string) => [tabID]),
+  /**
+   * SiteBrowserNavigate loads a new http(s) URL in an existing embedded native
+   * browser tab while keeping its isolated ephemeral session and history.
+   */
+  siteBrowserNavigate: bind<[string, string], void>("Desk.SiteBrowserNavigate", (tabID: string, rawURL: string) => [tabID, rawURL]),
+  /**
+   * SiteBrowserOpen opens a public http(s) website in an isolated, untrusted
+   * native child WebView inside the right panel (macOS desktop).
+   */
+  siteBrowserOpen: bind<[string, string, NativeBrowserRect], NativeBrowserHandle>("Desk.SiteBrowserOpen", (token: string, rawURL: string, rect: NativeBrowserRect) => [token, rawURL, rect]),
+  /** SiteBrowserReload reloads the current page in an embedded native browser tab. */
+  siteBrowserReload: bind<[string], void>("Desk.SiteBrowserReload", (tabID: string) => [tabID]),
+  /** SiteBrowserSetRect moves, resizes, shows, or hides an embedded native browser tab. */
+  siteBrowserSetRect: bind<[string, NativeBrowserRect], void>("Desk.SiteBrowserSetRect", (tabID: string, rect: NativeBrowserRect) => [tabID, rect]),
+  /**
+   * SiteBrowserSupported reports whether this desktop platform supports embedded
+   * untrusted native child WebViews inside the right panel.
+   */
+  siteBrowserSupported: bind<[], boolean>("Desk.SiteBrowserSupported", () => []),
   siteList: bind<[string], ListResult>("Desk.SiteList", (token: string) => [token]),
   /**
    * SiteNavigateTab issues a fresh one-time start address for nextPath on an
@@ -4172,6 +4239,11 @@ export const events = {
    */
   accountsChanged: event<Record<string, string>>("accounts:changed"),
   settingsAccountMenu: event<AccountMenuChoice>("settings:account-menu"),
+  /**
+   * SiteBrowserState notifies the UI when an embedded native browser tab's real
+   * navigation state changes (URL, title, back/forward availability, loading, error).
+   */
+  siteBrowserState: event<NativeBrowserState>("site-browser:state"),
   /**
    * SiteListChanged notifies the UI that the live site list for an agent pane
    * changed (e.g., a dev server started or stopped).

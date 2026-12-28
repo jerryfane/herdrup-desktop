@@ -920,3 +920,252 @@ describe("liveBrowser in-site navigation, Reload, and Back (P2)", () => {
     c.viewer.dispose();
   });
 });
+
+describe("liveBrowser native macOS inset browser", () => {
+  const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown; ResizeObserver?: unknown };
+  const saved = {
+    document: G.document,
+    window: G.window,
+    HTMLElement: G.HTMLElement,
+    ResizeObserver: G.ResizeObserver,
+  };
+
+  function setupDom() {
+    const doc = new FakeDocument();
+    const origCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag: string) => {
+      const node = origCreate(tag);
+      const classes = new Set<string>();
+      (node as unknown as { classList: Record<string, unknown> }).classList = {
+        toggle: (cls: string, force?: boolean) => {
+          const on = force === undefined ? !classes.has(cls) : force;
+          if (on) classes.add(cls);
+          else classes.delete(cls);
+          return on;
+        },
+        add: (...cls: string[]) => cls.forEach((c) => classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => classes.delete(c)),
+        contains: (cls: string) => classes.has(cls),
+      };
+      (node as unknown as { getBoundingClientRect: () => { left: number; top: number; width: number; height: number; right: number; bottom: number } }).getBoundingClientRect =
+        () => ({ left: 420, top: 72, width: 520, height: 620, right: 940, bottom: 692 });
+      return node;
+    };
+    (doc as unknown as { createElementNS(_ns: string, tag: string): FakeElement }).createElementNS =
+      (_ns: string, tag: string) => doc.createElement(tag);
+    G.document = doc;
+    G.window = Object.assign(doc.defaultView, { innerWidth: 1024, innerHeight: 800, devicePixelRatio: 2 });
+    G.HTMLElement = FakeElement;
+    G.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    return doc;
+  }
+
+  afterEach(() => {
+    G.document = saved.document;
+    G.window = saved.window;
+    G.HTMLElement = saved.HTMLElement;
+    G.ResizeObserver = saved.ResizeObserver;
+  });
+
+  function flushMicrotasks(): Promise<void> {
+    return new Promise((r) => setTimeout(r, 0));
+  }
+
+  test("opens public sites in native inset view, tracks cross-origin redirects, back/forward, resize, and cleans up on local switch and dispose", async () => {
+    const doc = setupDom();
+    const openedNative: Array<{ url: string; rect: { x: number; y: number; width: number; height: number; visible: boolean } }> = [];
+    const rects: Array<{ x: number; y: number; width: number; height: number; visible: boolean }> = [];
+    const openedPublicTabs: string[] = [];
+    const openedExternalWindows: string[] = [];
+    const closedNative: string[] = [];
+    const openedLocalTabs: string[] = [];
+    let backs = 0;
+    let forwards = 0;
+    let reloads = 0;
+    let emitState: ((st: { tabId: string; url: string; title?: string; canGoBack: boolean; canGoForward: boolean; loading: boolean; error?: string }) => void) | null = null;
+    const siteChanges: Array<string | null> = [];
+
+    const localSite: SiteInfo = {
+      id: "site_5173",
+      pane_id: "w1:p1",
+      port: 5173,
+      scheme: "http",
+      host_label: "localhost:5173",
+      started_unix_ms: 1,
+      source: "process_tree",
+    };
+
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites: [localSite], revision: 1 };
+      },
+      async openPort() {
+        throw new Error("unused");
+      },
+      async openTab(_paneId, siteId) {
+        openedLocalTabs.push(siteId);
+        return {
+          tabId: "local_1",
+          paneId: "w1:p1",
+          siteId,
+          origin: "http://127.0.0.1:45123",
+          startUrl: "http://127.0.0.1:45123/_herdrup_start?t=abc&next=/",
+          host: "127.0.0.1",
+          port: 45123,
+        };
+      },
+      async navigateTab(_tabId, path) {
+        return `http://127.0.0.1:45123/_herdrup_start?t=def&next=${encodeURIComponent(path)}`;
+      },
+      async closeTab() {},
+      async openPublicTab(_paneId, origin) {
+        openedPublicTabs.push(origin);
+        throw new Error("should not use loopback proxy when native inset is supported");
+      },
+      async nativeBrowserSupported() {
+        return true;
+      },
+      async openNativeTab(_paneId, url, rect) {
+        openedNative.push({ url, rect });
+        return { tabId: "nb_1", url };
+      },
+      async navigateNativeTab() {},
+      async setNativeTabRect(_tabId, rect) {
+        rects.push(rect);
+      },
+      async backNativeTab() {
+        backs++;
+      },
+      async forwardNativeTab() {
+        forwards++;
+      },
+      async reloadNativeTab() {
+        reloads++;
+      },
+      async closeNativeTab(tabId) {
+        closedNative.push(tabId);
+      },
+      onNativeTabState(_tabId, cb) {
+        emitState = cb;
+        return () => {
+          emitState = null;
+        };
+      },
+      async openPublicSite(url) {
+        openedExternalWindows.push(url);
+      },
+      openExternalBrowser() {},
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend,
+      initialUrl: "https://example.test",
+      onSiteChanged: (host) => siteChanges.push(host),
+    });
+    doc.body.append(viewer.element as unknown as FakeElement);
+    await flushMicrotasks();
+
+    // Opened native child WebView, NOT loopback public proxy and NOT a separate window.
+    expect(openedNative.length).toBe(1);
+    expect(openedNative[0]!.url).toBe("https://example.test/");
+    expect(openedNative[0]!.rect.visible).toBe(true);
+    expect(openedPublicTabs).toEqual([]);
+    expect(openedExternalWindows).toEqual([]);
+    const root = viewer.element as unknown as FakeElement;
+    expect(root.querySelector("iframe")).toBeNull();
+    expect((root as unknown as { classList: { contains(c: string): boolean } }).classList.contains("lb-native-inset")).toBe(true);
+
+    // Cross-origin redirect + SPA navigation updates real URL, host title, and Back/Forward controls.
+    emitState!({
+      tabId: "nb_1",
+      url: "https://www.example.test/watch?v=42",
+      title: "Example Video",
+      canGoBack: true,
+      canGoForward: true,
+      loading: false,
+    });
+    const addr = root.querySelector(".lb-addr-input") as FakeElement;
+    expect(addr.value).toBe("https://www.example.test/watch?v=42");
+    expect(siteChanges[siteChanges.length - 1]).toBe("www.example.test");
+
+    const ctrls = viewer.controls();
+    const backCtrl = ctrls.find((c) => c.id === "back")!;
+    const fwdCtrl = ctrls.find((c) => c.id === "forward")!;
+    const reloadCtrl = ctrls.find((c) => c.id === "reload")!;
+    const outsideCtrl = ctrls.find((c) => c.id === "outside")!;
+    expect(backCtrl.disabled).toBe(false);
+    expect(fwdCtrl.disabled).toBe(false);
+    expect(fwdCtrl.icon).toBe("chevron.right");
+
+    backCtrl.run();
+    fwdCtrl.run();
+    reloadCtrl.run();
+    outsideCtrl.run();
+    expect(backs).toBe(1);
+    expect(forwards).toBe(1);
+    expect(reloads).toBe(1);
+    expect(openedExternalWindows).toEqual(["https://www.example.test/watch?v=42"]);
+
+    // Switching back to a local site closes the native tab and opens the local loopback proxy iframe.
+    const select = root.querySelector(".lb-site-select") as FakeElement;
+    select.value = "site_5173";
+    select.dispatchEvent(new Event("change"));
+    await flushMicrotasks();
+    expect(closedNative).toEqual(["nb_1"]);
+    expect(openedLocalTabs).toEqual(["site_5173"]);
+    expect(root.querySelector("iframe")).not.toBeNull();
+
+    viewer.dispose();
+  });
+
+  test("falls back to loopback public tab on desktop OSes without native inset support", async () => {
+    setupDom();
+    const openedPublicTabs: string[] = [];
+    const backend: SiteBrowserBackend = {
+      platform: () => "desktop",
+      async listSites() {
+        return { type: "sites", sites: [], revision: 1 };
+      },
+      async openPort() {
+        throw new Error("unused");
+      },
+      async openTab() {
+        throw new Error("unused");
+      },
+      async navigateTab(_id, path) {
+        return `http://127.0.0.1:45123/_herdrup_start?t=x&next=${encodeURIComponent(path)}`;
+      },
+      async closeTab() {},
+      async nativeBrowserSupported() {
+        return false;
+      },
+      async openPublicTab(_paneId, origin) {
+        openedPublicTabs.push(origin);
+        return {
+          tabId: "pub_1",
+          paneId: "w1:p1",
+          siteId: "",
+          origin: "http://127.0.0.1:45124",
+          startUrl: "http://127.0.0.1:45124/_herdrup_start?t=p&next=/",
+          host: "127.0.0.1",
+          port: 45124,
+        };
+      },
+      async openPublicSite() {},
+      openExternalBrowser() {},
+    };
+
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend,
+      initialUrl: "https://example.test/docs",
+    });
+    await flushMicrotasks();
+    expect(openedPublicTabs).toEqual(["https://example.test"]);
+    viewer.dispose();
+  });
+});

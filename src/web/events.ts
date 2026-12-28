@@ -117,7 +117,8 @@ export const events: { [K in EventName]: GoEvent<Payload<K>> } = {
  pushStillRegistered: event("pushStillRegistered"),
  // Voice settings (app/voice_settings.go) are the desktop's: never emitted here.
  voiceSettingsChanged: event("voiceSettingsChanged"),
- // Live browser site list changes and proxy navigations (app/desk_site_proxy.go) are the desktop's: never emitted here.
+ // Live browser site list changes, proxy navigations, and embedded native browser state are desktop-only.
+ siteBrowserState: event("siteBrowserState"),
  siteListChanged: event("siteListChanged"),
  siteTabNavigated: event("siteTabNavigated"),
 };
