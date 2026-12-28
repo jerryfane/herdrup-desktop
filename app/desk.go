@@ -423,6 +423,9 @@ type Desk struct {
 	// usage is the anonymous daily usage count (usage_ping.go). It sends
 	// nothing until main gives it a URL.
 	usage *usagePing
+	// firstSteps is the one-time onboarding step signal (first_steps.go),
+	// under the same switch and install ID as usage.
+	firstSteps *firstSteps
 	// crash is the opt-in crash reports (crash_reports.go), under the same switch.
 	crash *crashReporter
 	// boards is the last listed board per machine and session, shown while
@@ -769,6 +772,7 @@ func newDesk(dir string) *Desk {
 	d.publishTopics = broadcastTopics
 	d.publishPromptLog = func(c PromptLogChange) { _ = PromptLogChanged.Broadcast(c) }
 	d.publishPromptSend = func(o PromptSendOutcome) { _ = PromptSendSettled.Broadcast(o) }
+	d.firstSteps = newFirstSteps(dir, d.usage, usagePingApp(runtime.GOOS), mygo.App.Version())
 	d.crash = newCrashReporter(filepath.Join(dir, "crash-reports"), d.usage, mygo.App.Version())
 	d.publishPushStillRegistered = func(p PushStillRegistered) { _ = PushStillRegisteredEvent.Broadcast(p) }
 	saved := func(path string) bool { _, err := os.Stat(path); return !errors.Is(err, os.ErrNotExist) }
@@ -1505,6 +1509,7 @@ func (d *Desk) Connect(m Machine, password string) error {
 	if err != nil {
 		return err
 	}
+	d.firstSteps.recordConnectTried()
 	d.start(saved, password)
 	return nil
 }
@@ -1717,6 +1722,8 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 		}
 		if listed {
 			backoff = 2 * time.Second
+		} else {
+			d.firstSteps.recordConnectFailed(err)
 		}
 		permanent := bridge.Permanent(err)
 		msg := err.Error()
@@ -1871,6 +1878,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				d.mu.Lock()
 				d.setOrdinaryLocked(l.id, ordinary)
 				d.mu.Unlock()
+				d.firstSteps.recordConnected(ordinary)
 				d.setState(wctx, ConnState{
 					Phase: "connected", Machine: label, Live: u.Live,
 					OrdinaryHerdr: ordinary,
@@ -1906,6 +1914,9 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			b := BoardUpdate{Board: herdr.BuildBoard(u.Agents, boardView), ListedAt: u.Listed.Format(time.RFC3339), Session: l.session, MachineID: l.id}
 			d.syncInteractionScopeDirsLocked(l, boardView.Groups)
 			d.publishLocked(b)
+			if b.Board.Total > 0 {
+				d.firstSteps.recordAgentSeen()
+			}
 			d.boards.store(b)
 			for _, a := range u.Agents {
 				if (a.MachineID == nil || *a.MachineID == "") && a.OriginMachineID != nil && *a.OriginMachineID != "" {

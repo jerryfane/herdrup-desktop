@@ -2993,7 +2993,7 @@ export const Desk = {
   getAppPreviews: bind<[], boolean>("Desk.GetAppPreviews", () => []),
   getNotificationSettings: bind<[], NotificationSettings>("Desk.GetNotificationSettings", () => []),
   /**
-   * GetShareUsageCount reports the "Share anonymous usage count" switch; it
+   * GetShareUsageCount reports the "Share anonymous usage" switch; it
    * defaults on.
    */
   getShareUsageCount: bind<[], boolean>("Desk.GetShareUsageCount", () => []),
@@ -3322,6 +3322,8 @@ export const Desk = {
    * renames it. A name with nothing left once trimmed does nothing.
    */
   nameFolder: bind<[FolderNaming, string], void>("Desk.NameFolder", (n: FolderNaming, text: string) => [n, text]),
+  /** NoteConnectTried reports that the user started pairing or adding a computer. */
+  noteConnectTried: bind<[], void>("Desk.NoteConnectTried", () => []),
   openAgentView: bind<[AgentTarget, string], AgentView>("Desk.OpenAgentView", (target: AgentTarget, token: string) => [target, token]),
   openCreation: bind<[string, string, string], void>("Desk.OpenCreation", (machineID: string, session: string, token: string) => [machineID, session, token]),
   /** OpenExternalURL deliberately excludes executable/file URLs from model output. */
@@ -3658,9 +3660,10 @@ export const Desk = {
    */
   setPaneMuted: bind<[string, boolean], void>("Desk.SetPaneMuted", (paneID: string, muted: boolean) => [paneID, muted]),
   /**
-   * SetShareUsageCount turns the anonymous usage count and crash reports on or
-   * off. Off deletes the install ID and every crash file and report, and stops
-   * pings at once; on makes a new ID.
+   * SetShareUsageCount turns the anonymous usage count, first steps, and crash
+   * reports on or off. Off deletes the install ID, clears any pending first
+   * steps and every crash file and report, and stops sends at once; on makes a
+   * new ID.
    */
   setShareUsageCount: bind<[boolean], void>("Desk.SetShareUsageCount", (on: boolean) => [on]),
   /**

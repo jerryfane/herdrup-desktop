@@ -241,6 +241,7 @@ func (d *Desk) PairMachine(ctx context.Context, qrText string) (PairedMachine, e
 		return PairedMachine{}, errors.New("A pairing exchange is already in progress.")
 	}
 	defer d.pairingMu.Unlock()
+	d.firstSteps.recordConnectTried()
 	payload, err := pairing.Parse(qrText)
 	if err != nil {
 		return PairedMachine{}, err
@@ -284,6 +285,7 @@ func (d *Desk) PairMachine(ctx context.Context, qrText string) (PairedMachine, e
 	}
 	defer clear(identity.PrivatePEM)
 	if err := pairing.Redeem(ctx, payload, identity.PublicLine, device); err != nil {
+		d.firstSteps.recordConnectFailed(err)
 		return PairedMachine{}, err
 	}
 	// Once acknowledged, finish saving even if the scanner has been dismissed.

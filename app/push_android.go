@@ -58,6 +58,9 @@ func (d *Desk) startMobilePush(win **mygo.Window) {
 				log.Printf("android push register: %v", err)
 				return
 			}
+			if token != "" {
+				d.firstSteps.recordPushAllowed()
+			}
 			if err := d.onMobilePushToken(ctx, token); err != nil {
 				log.Printf("android push enroll: %v", err)
 			}

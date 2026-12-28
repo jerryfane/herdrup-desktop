@@ -175,12 +175,12 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     notificationSummary.textContent = value; notificationSummary.classList.toggle("warn", warn); setHeader("notifications", header, warn);
   }, select => menuPicker(select));
   // usageCountRow (HerdrApp.swift): on by default; Go keeps the install ID and deletes it when off,
-  // the browser localStorage (web/usagePing.ts), which sends no crash reports.
+  // the browser localStorage (web/usagePing.ts), which sends no crash reports or first steps.
   const usageCount = new SavedSwitch(glyph("chart.bar", 18), {
-    title: "Share anonymous usage count", fallback: true,
+    title: webGuest ? "Share anonymous usage count" : "Share anonymous usage", fallback: true,
     subtitle: () => webGuest
       ? "Once a day: a random ID, the app version and the platform. Nothing about your agents or machines."
-      : "Once a day: a random ID, the app version and the platform. After a crash: where in the app it happened. Nothing about your agents or machines.",
+      : "One signal a day, and once each for the first steps like connecting. No names, no content.",
     load: () => Desk.getShareUsageCount(), save: on => Desk.setShareUsageCount(on),
   });
   usageCount.root.id = "settings-usage-count";

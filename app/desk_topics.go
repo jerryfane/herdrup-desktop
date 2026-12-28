@@ -731,6 +731,9 @@ func (d *Desk) topicSend(ctx context.Context, v *interaction, topicID, message s
 		}
 		return TopicSendReply{Delivery: topicSendDelivery(err), Problem: problem}
 	}
+	if v.at.link != nil && !v.at.link.demo {
+		d.firstSteps.recordMessageSent()
+	}
 	return TopicSendReply{Mode: string(sent.Mode), Delivery: "sent"}
 }
 
