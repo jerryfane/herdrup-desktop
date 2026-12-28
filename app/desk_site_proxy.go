@@ -114,20 +114,37 @@ func siteProxyAccessAllowed(v *interaction, l *link) error {
 	return nil
 }
 
+// siteView returns the authorized interaction view and link for token.
+func (d *Desk) siteView(token string) (*interaction, *link, error) {
+	v, l, _, err := d.chatFileView(token)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := siteProxyAccessAllowed(v, l); err != nil {
+		return nil, nil, err
+	}
+	return v, l, nil
+}
+
+// siteClient picks the active engine client for an authorized view/link pair.
+func siteClient(v *interaction, l *link) *engine.Client {
+	if v.client != nil {
+		return v.client
+	}
+	if l.watch != nil {
+		return l.watch.client
+	}
+	return nil
+}
+
 // resolveSiteClient looks up the authorized engine client, target pane, and
 // view-scoped request context for token in one place.
 func (d *Desk) resolveSiteClient(ctx context.Context, token string) (*engine.Client, string, context.Context, context.CancelFunc, error) {
-	v, l, _, err := d.chatFileView(token)
+	v, l, err := d.siteView(token)
 	if err != nil {
 		return nil, "", nil, func() {}, err
 	}
-	if err := siteProxyAccessAllowed(v, l); err != nil {
-		return nil, "", nil, func() {}, err
-	}
-	client := v.client
-	if client == nil && l.watch != nil {
-		client = l.watch.client
-	}
+	client := siteClient(v, l)
 	if client == nil {
 		return nil, "", nil, func() {}, errors.New("live browser backend not connected")
 	}
@@ -140,11 +157,8 @@ func (d *Desk) resolveSiteClient(ctx context.Context, token string) (*engine.Cli
 }
 
 func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.Backend, string, context.Context, context.CancelFunc, error) {
-	v, l, _, err := d.chatFileView(token)
+	v, l, err := d.siteView(token)
 	if err != nil {
-		return nil, "", nil, func() {}, err
-	}
-	if err := siteProxyAccessAllowed(v, l); err != nil {
 		return nil, "", nil, func() {}, err
 	}
 	st := d.siteState()
@@ -159,10 +173,7 @@ func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.
 		reqCtx, cancel := viewRequest(ctx, v.ctx)
 		return b, target, reqCtx, cancel, nil
 	}
-	client := v.client
-	if client == nil && l.watch != nil {
-		client = l.watch.client
-	}
+	client := siteClient(v, l)
 	if client == nil {
 		return nil, "", nil, func() {}, errors.New("live browser backend not connected")
 	}
@@ -177,11 +188,8 @@ func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.
 // SiteSupported reports whether the connected herdr server for this agent view
 // advertises capabilities.site_proxy.
 func (d *Desk) SiteSupported(ctx context.Context, token string) (bool, error) {
-	v, l, _, err := d.chatFileView(token)
+	v, l, err := d.siteView(token)
 	if err != nil {
-		return false, nil
-	}
-	if err := siteProxyAccessAllowed(v, l); err != nil {
 		return false, nil
 	}
 	st := d.siteState()
@@ -191,10 +199,7 @@ func (d *Desk) SiteSupported(ctx context.Context, token string) (bool, error) {
 	if b != nil {
 		return true, nil
 	}
-	client := v.client
-	if client == nil && l.watch != nil {
-		client = l.watch.client
-	}
+	client := siteClient(v, l)
 	if client == nil {
 		return false, nil
 	}
