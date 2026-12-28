@@ -172,9 +172,6 @@ function headerIconBtn(label: string, icon: string, click: () => void) {
  return b;
 }
 
-/** Owned by one Detail. Content-centric side panel with one row of content tabs,
- *  the "Made in this chat" start page, floating item controls, and sheet mode on Android.
- *  Keeps each open tool/viewer mounted so switching tabs preserves state. */
 let lastInputWasKeyboard = false;
 let modalityInstalled = false;
 
@@ -198,6 +195,9 @@ export function hadKeyboardInput(): boolean {
  return lastInputWasKeyboard;
 }
 
+/** Owned by one Detail. Content-centric side panel with one row of content tabs,
+ *  the "Made in this chat" start page, floating item controls, and sheet mode on Android.
+ *  Keeps each open tool/viewer mounted so switching tabs preserves state. */
 export class ChatTools {
  readonly element = part("aside", "chat-tools");
  private readonly scrim = part("div", "panel-sheet-scrim");
