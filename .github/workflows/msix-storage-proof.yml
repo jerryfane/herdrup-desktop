@@ -51,19 +51,17 @@ jobs:
           if (!$pkg) { throw 'package not installed' }
           $exe = Join-Path $pkg.InstallLocation 'herdrup-mcp.exe'
           function Check-List($path, $dataDir) {
-            $start = New-Object System.Diagnostics.ProcessStartInfo
-            $start.FileName = (Resolve-Path $path).Path
-            if ($dataDir) { $start.Arguments = '--data-dir "' + $dataDir + '"' }
-            $start.UseShellExecute = $false
-            $start.RedirectStandardInput = $true
-            $start.RedirectStandardOutput = $true
-            $proc = [Diagnostics.Process]::Start($start)
-            $request = [Text.Encoding]::ASCII.GetBytes('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}' + "`n")
-            $proc.StandardInput.BaseStream.Write($request,0,$request.Length)
-            $proc.StandardInput.BaseStream.Close()
-            $reply = $proc.StandardOutput.ReadToEnd()
-            $proc.WaitForExit()
-            if ($proc.ExitCode -ne 0) { throw "MCP failed: $($proc.ExitCode)" }
+            # Windows PowerShell can prepend a BOM even on redirected stdin.
+            $requestFile = "$env:RUNNER_TEMP\request.json"
+            $responseFile = "$env:RUNNER_TEMP\response.json"
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}' | Set-Content -Encoding Ascii $requestFile
+            $flags = if ($dataDir) { '--data-dir "' + $dataDir + '"' } else { '' }
+            $exePath = (Resolve-Path $path).Path
+            $command = "@`"$exePath`" $flags < `"$requestFile`" > `"$responseFile`""
+            $command | Set-Content -Encoding Ascii .\read-list.cmd
+            & .\read-list.cmd
+            if ($LASTEXITCODE -ne 0) { throw "MCP failed: $LASTEXITCODE" }
+            $reply = Get-Content -Raw $responseFile
             $rpc = $reply | ConvertFrom-Json
             if ($rpc.id -ne 1 -or $rpc.error -or $rpc.result.isError) { throw "list_agents failed: $reply" }
             $list = $rpc.result.content[0].text | ConvertFrom-Json
