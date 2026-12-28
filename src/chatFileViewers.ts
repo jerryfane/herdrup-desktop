@@ -6,7 +6,7 @@ import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import { webGuest } from "./platform";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
-import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
+import { captureNativeCommentCrop, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
   formatFileSize,
@@ -1113,6 +1113,16 @@ function createFallbackViewer(file: ChatFile): ChatFileViewer {
 // ---- Public seam entry points ----
 
 export function openViewer(file: ChatFile): ChatFileViewer {
+  if (isSecretFilePath(file.path)) {
+    const root = el("div", "cf-viewer cf-viewer--missing");
+    renderMessageState(root, file.title || "File", "This file cannot be opened here.");
+    return {
+      element: root,
+      controls: () => [],
+      onControlsChanged() {},
+      dispose() { root.replaceChildren(); },
+    };
+  }
   if (!file.exists) {
     const root = el("div", "cf-viewer cf-viewer--missing");
     renderMessageState(root, file.title || "File", "This file is no longer on the machine.");

@@ -88,6 +88,24 @@ export interface ChatFileViewer {
   dispose(): void;
 }
 
+export function isSecretFilePath(path: string): boolean {
+ let s = path.trim();
+ if (!s) return false;
+ const hash = s.indexOf("#");
+ if (hash >= 0) s = s.slice(0, hash);
+ const q = s.indexOf("?");
+ if (q >= 0) s = s.slice(0, q);
+ s = s.replace(/\\/g, "/").replace(/\/+$/, "");
+ const base = s.slice(s.lastIndexOf("/") + 1);
+ if (!base) return false;
+ if (isSecretFilename(base)) return true;
+ try {
+  const decoded = decodeURIComponent(base);
+  if (decoded !== base && isSecretFilename(decoded)) return true;
+ } catch { /* ignore invalid escape */ }
+ return false;
+}
+
 export {
   openViewer,
   thumbnail,
@@ -614,10 +632,11 @@ export function collectReplyChatFiles(
  const files: ChatFile[] = [];
  for (const el of container.querySelectorAll<HTMLElement>(".chat-file-link[data-file-path]")) {
   const path = el.dataset.filePath || el.getAttribute("data-file-path") || "";
-  if (!path || seen.has(path)) continue;
+  if (!path || seen.has(path) || isSecretFilePath(path)) continue;
   seen.add(path);
   const resolved = meta.resolveFile?.(path);
   if (resolved) {
+   if (isSecretFilePath(resolved.path)) continue;
    files.push(resolved.viewToken || !meta.viewToken ? resolved : { ...resolved, viewToken: meta.viewToken });
   } else {
    files.push(chatFileFromPath(path, meta));

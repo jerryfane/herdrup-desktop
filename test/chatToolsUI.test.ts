@@ -709,3 +709,100 @@ test("ChatTools restored preview tabs do not overwrite each other and each tab l
 
  tools.dispose();
 });
+
+test("secret files (.env, id_rsa, secrets.json, server.key) are hidden from start page, cards, links, remembered tabs, folder page, and never open or offer Save/Share", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath, linkChatFiles, renderChatFileCards, openViewer, saveChatFile, shareChatFile } = await import("../src/chatFiles");
+ const { extractChatFilesFromEntries } = await import("../src/chatToolsModel");
+ const { mergeGramFiles, filterGramFiles } = await import("../src/chatToolFiles");
+
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const termEl = document.createElement("div");
+ const readCalls: string[] = [];
+ const viewerCalls: string[] = [];
+
+ const envFile = chatFileFromPath("/work/.env", { paneId: "p1", hostId: "h1" });
+ const rsaFile = chatFileFromPath("/work/.ssh/id_rsa", { paneId: "p1", hostId: "h1" });
+ const secretsJson = chatFileFromPath("/work/secrets.json", { paneId: "p1", hostId: "h1" });
+ const keyFile = chatFileFromPath("/work/server.key", { paneId: "p1", hostId: "h1" });
+ const safeFile = chatFileFromPath("/work/report.md", { paneId: "p1", hostId: "h1" });
+
+ // 1. Reply cards skip secret files.
+ const cards = renderChatFileCards([envFile, rsaFile, secretsJson, keyFile, safeFile], () => {});
+ expect(cards).not.toBeNull();
+ const cardPaths = findAll(cards, ".cf-card").map(c => c.dataset.filePath);
+ expect(cardPaths).toEqual(["/work/report.md"]);
+
+ // 2. Fallback reply extraction skips secret files (including secrets.json, id_rsa, .env).
+ const extracted = extractChatFilesFromEntries(
+  [{ id: "e1", kind: "reply", ts_ms: 1000, text: "Check `/work/.env`, `/work/.ssh/id_rsa`, `/work/secrets.json`, `/work/server.key`, and `/work/report.md`." }],
+  { paneId: "p1", hostId: "h1" },
+ );
+ expect(extracted.map(f => f.path)).toEqual(["/work/report.md"]);
+
+ // 3. Folder page (Gram files) filters out secret filenames.
+ const gramMerged = mergeGramFiles([], [
+  { id: "m1", name: ".env", mime: "text/plain", typeLabel: "Text", fromAgent: true, expired: false, previewKind: "text", tsMs: 1 } as never,
+  { id: "m2", name: "id_rsa", mime: "application/octet-stream", typeLabel: "File", fromAgent: true, expired: false, previewKind: "none", tsMs: 2 } as never,
+  { id: "m3", name: "credentials.yaml", mime: "text/yaml", typeLabel: "Text", fromAgent: true, expired: false, previewKind: "text", tsMs: 3 } as never,
+  { id: "m4", name: "report.md", mime: "text/markdown", typeLabel: "Text", fromAgent: true, expired: false, previewKind: "text", tsMs: 4 } as never,
+ ]);
+ expect(gramMerged.map(i => i.name)).toEqual(["report.md"]);
+ expect(filterGramFiles(gramMerged, "").map(i => i.name)).toEqual(["report.md"]);
+
+ // 5. Start page, openChatFile, read, showRequest, and remembered tabs refuse secret files.
+ const tools = new ChatTools({
+  changed() {},
+  listFiles: async () => [envFile, rsaFile, secretsJson, keyFile, safeFile],
+  openViewer: file => {
+   viewerCalls.push(file.path);
+   return { element: document.createElement("div"), controls: () => [{ id: "save", label: "Save", icon: "arrow.down.circle", run() {} }], onControlsChanged() {}, dispose() {} };
+  },
+  read: async path => {
+   readCalls.push(path);
+   return { name: path, mime: "text/plain", size: 5, dataBase64: btoa("hello") };
+  },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: termEl, selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ tools.setChatFiles([envFile, rsaFile, secretsJson, keyFile, safeFile]);
+ tools.openStartPage();
+ const startTitles = findAll(tools.element, ".panel-file-card").map(c => c.title);
+ expect(startTitles).toEqual(["/work/report.md"]);
+
+ // Direct openChatFile / read / showRequest / restoreState on secret files must not open tabs or expose Share/Save.
+ tools.openChatFile(envFile);
+ tools.openChatFile(rsaFile);
+ tools.openChatFile(secretsJson);
+ await tools.read("/work/.env");
+ await tools.read("/work/id_rsa");
+ tools.showRequest({ paneID: "p1", tool: "preview", path: "/work/.env", requestedAtMs: Date.now() });
+ tools.restoreState({
+  openTabs: [
+   { kind: "file", file: envFile },
+   { kind: "preview", path: "/work/id_rsa" },
+  ],
+  activeTabId: `file:${envFile.id}`,
+ });
+ expect(findAll(tools.element, ".panel-tab-btn").length).toBe(0);
+ expect(findAll(tools.element, 'button[aria-label="Share"]').length).toBe(0);
+ expect(findAll(tools.element, 'button[aria-label="Save"]').length).toBe(0);
+ expect(viewerCalls).toEqual([]);
+ expect(readCalls).toEqual([]);
+
+ // 6. Direct openViewer / saveChatFile / shareChatFile on secret file refuses without Save/Share.
+ const refusedViewer = openViewer(envFile);
+ expect(refusedViewer.controls()).toEqual([]);
+ expect(findAll(refusedViewer.element, "button").length).toBe(0);
+ refusedViewer.dispose();
+ await expect(saveChatFile(envFile, new Uint8Array([1, 2, 3]))).rejects.toThrow();
+ await expect(shareChatFile(rsaFile, new Uint8Array([1, 2, 3]))).rejects.toThrow();
+
+ tools.dispose();
+});

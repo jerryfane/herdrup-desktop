@@ -1,6 +1,7 @@
 import { ChatFilePreview } from "./chatFilePreview";
 import {
  chatFileFromPath,
+ isSecretFilePath,
  openViewer as defaultOpenViewer,
  setActiveChatFileToken,
  setActiveCommentSender,
@@ -394,16 +395,17 @@ export class ChatTools {
  }
 
  setChatFiles(files: readonly ChatFile[] | null) {
-  this.serverFiles = files ? files.map(f => this.bindViewToken(f)) : null;
+  this.serverFiles = files ? files.filter(f => !isSecretFilePath(f.path)).map(f => this.bindViewToken(f)) : null;
   this.renderStartPage();
  }
 
  findChatFile(path: string): ChatFile | undefined {
+  if (isSecretFilePath(path)) return undefined;
   return this.currentFiles().find(f => f.path === path);
  }
 
  private currentFiles(): readonly ChatFile[] {
-  return this.serverFiles ?? this.fallbackFiles;
+  return (this.serverFiles ?? this.fallbackFiles).filter(f => !isSecretFilePath(f.path));
  }
 
  toggle() {
@@ -482,6 +484,7 @@ export class ChatTools {
  }
 
  openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
+  if (isSecretFilePath(file.path)) return;
   const bound = this.bindViewToken(file);
   setActiveChatFileToken(this.viewToken);
   setActiveCommentSender(this.actions.sendComment ?? null);
@@ -603,7 +606,7 @@ export class ChatTools {
 
  showRequest(request: PaneToolRequest) {
   if (request.tool === "preview") {
-   if (request.path) {
+   if (request.path && !isSecretFilePath(request.path)) {
     const namedAt = request.requestedAtMs || Date.now();
     this.toolMentionedPaths.push({ path: request.path, namedAt });
     this.rebuildFallbackFiles();
@@ -677,11 +680,11 @@ export class ChatTools {
   if (plan.openTabs) {
    for (const item of plan.openTabs) {
     if (item.kind === "file") {
-     this.openChatFile(item.file, { focus: false });
+     if (!isSecretFilePath(item.file.path)) this.openChatFile(item.file, { focus: false });
     } else if (item.kind === "tool") {
      this.openTool(item.tool, { focus: false });
     } else if (item.kind === "preview") {
-     this.ensurePreviewTab(item.path);
+     if (!isSecretFilePath(item.path)) this.ensurePreviewTab(item.path);
     }
    }
   }
@@ -798,7 +801,7 @@ export class ChatTools {
     this.serverFiles = null;
     this.serverFilesSupported = false;
    } else {
-    this.serverFiles = list.map(f => this.bindViewToken(f));
+    this.serverFiles = list.filter(f => !isSecretFilePath(f.path)).map(f => this.bindViewToken(f));
     this.serverFilesSupported = true;
    }
    if (this.activeId === "start") this.renderStartPage();
@@ -1270,6 +1273,7 @@ export class ChatTools {
  }
 
  async read(path: string, attachment?: AttachmentSource, opts?: { focus?: boolean }) {
+  if (isSecretFilePath(path) || (attachment && isSecretFilePath(attachment.name))) return;
   const loadKey = attachment ? attachment.key : path;
   const tabKey = attachment ? `\0gram:${attachment.key}` : path;
   const tab = this.ensurePreviewTab(path, attachment);

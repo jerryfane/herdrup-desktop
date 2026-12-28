@@ -1,5 +1,6 @@
 import { parseAttachmentPrompt } from "./chatAttachments";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
+import { isSecretFilename } from "./chatFilePolicy";
 import { isMine } from "./chatJumpMine";
 import { TURN_START_KINDS, type Entry } from "./interactionModel";
 
@@ -415,6 +416,7 @@ function normalizeMentionPath(raw: string): string | null {
   if (first.startsWith("www.") || (dot > 0 && REPLY_WEB_TLDS.has(first.slice(dot + 1)))) return null;
  }
  const base = segments[segments.length - 1]!;
+ if (isSecretFilename(base)) return null;
  const dot = base.lastIndexOf(".");
  if (dot <= 0 || dot === base.length - 1) return null;
  const ext = base.slice(dot + 1).toLowerCase();
