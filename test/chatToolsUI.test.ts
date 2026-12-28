@@ -916,6 +916,7 @@ test("restored background tabs do not load until activated, and remembered site 
 });
 
 test("start page shows running local sites above files, updates live, opens on tap, and hides section when empty or unauthorized", async () => {
+ const { setChatFileSource } = await import("../src/chatFileReader");
  const { ChatTools } = await import("../src/chatTools");
  const { chatFileFromPath } = await import("../src/chatFiles");
 
@@ -959,7 +960,24 @@ test("start page shows running local sites above files, updates live, opens on t
 
   const original = findAll(tools.element, ".panel-file-thumb")[0]!;
   const photo = chatFileFromPath("/work/photo.png");
+  let online = false;
+  const bytes = Uint8Array.fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+  const stat = { size: bytes.length, version: "1", mime: "image/png" };
+  setChatFileSource({
+   async stat(file) {
+    if (file.path !== photo.path) throw new Error("not found");
+    return stat;
+   },
+   async readRange() { throw new Error("not available"); },
+   async readAll(file) {
+    if (file.path !== photo.path || !online) throw new Error("offline");
+    return { ...stat, bytes };
+   },
+  });
   tools.setChatFiles([photo, { ...report }]);
+  await Bun.sleep(0);
+  expect(findAll(tools.element, ".cf-thumb-img")).toHaveLength(0);
+  online = true;
   const image = findAll(tools.element, ".panel-file-thumb")[0]!;
   expect(findAll(tools.element, ".panel-file-thumb")[1]).toBe(original);
 
@@ -976,6 +994,7 @@ test("start page shows running local sites above files, updates live, opens on t
   expect(siteIdx).toBeGreaterThanOrEqual(0);
   expect(filesIdx).toBeGreaterThan(siteIdx);
   expect(findAll(tools.element, ".panel-file-thumb")[0]).toBe(image);
+  expect(findAll(tools.element, ".cf-thumb-img")).toHaveLength(1);
   tools.setChatFiles([{ ...photo, namedAt: photo.namedAt + 1 }]);
   const refreshed = findAll(tools.element, ".panel-file-thumb");
   expect(refreshed).toHaveLength(1);
@@ -1000,6 +1019,7 @@ test("start page shows running local sites above files, updates live, opens on t
 
   tools.dispose();
  } finally {
+  setChatFileSource(null);
   events.siteListChanged.on = origSiteChanged;
  }
 });

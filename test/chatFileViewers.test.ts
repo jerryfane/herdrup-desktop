@@ -381,6 +381,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
   test("bounded tile previews read header/rows for CSV, page/slide 1 for Office, cache by version, and skip huge Office files", async () => {
     clearThumbPreviewCache();
     const enc = new TextEncoder();
+    let offline = true;
     const csvText = "Order ID,Product,Units\nORD-1,Gift box,2\nORD-2,Candle set,3\n";
     const csvBytes = enc.encode(csvText);
     const docxBytes = makeStoredZip({
@@ -404,6 +405,7 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       },
       async readRange(file, offset, length) {
         if (file.path === "/shop/orders.csv") {
+          if (offline) throw new Error("offline");
           csvRangeCalls++;
           expect(length).toBeLessThanOrEqual(8192);
           const slice = csvBytes.subarray(offset, Math.min(csvBytes.length, offset + length));
@@ -417,6 +419,8 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     setChatFileSource(source);
 
     const csvFile = chatFileFromPath("/shop/orders.csv");
+    expect(await loadThumbPreview(csvFile)).toBeNull();
+    offline = false;
     const csvPreview = await loadThumbPreview(csvFile);
     expect(csvPreview).toEqual({
       kind: "sheet",

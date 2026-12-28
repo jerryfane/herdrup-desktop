@@ -135,6 +135,7 @@ export class ChatToolTerminals {
  private readonly transientShells = new Map<string, TerminalPane>();
  private readonly runtimes = new Map<string, ShellRuntime>();
  private selectedKey = AGENT_KEY;
+ private renderedSelection?: string;
  private restoringKey: string | null = null;
  private selectionWantsFocus = true;
  private visible = false;
@@ -235,7 +236,7 @@ export class ChatToolTerminals {
   if (opts.focus === false) this.selectionWantsFocus = false;
   const wantFocus = changed && opts.focus !== false && this.selectionWantsFocus;
   if (changed && this.caps.canList) void this.refreshTerminals();
-  this.scrollSelectedTabIntoView();
+  if (changed) this.scrollSelectedTabIntoView();
   if (!this.isAgentSelected) {
    if (this.restoringKey === this.selectedKey) return;
    const runtime = this.runtimes.get(this.selectedKey);
@@ -941,7 +942,8 @@ export class ChatToolTerminals {
    nodes.push(tab);
   }
   this.tablist.replaceChildren(...nodes);
-  this.scrollSelectedTabIntoView(selectedTab);
+  if (selectedTab && this.renderedSelection !== this.selectedKey) this.scrollSelectedTabIntoView(selectedTab);
+  this.renderedSelection = selectedTab ? this.selectedKey : undefined;
  }
 
  private scrollSelectedTabIntoView(tab?: HTMLElement | null) {

@@ -1409,6 +1409,11 @@ async function readBoundedRanges(
 
 /** Read and parse only the bounded beginning of a table, document, or slide deck for its tile preview. */
 export async function loadThumbPreview(file: ChatFile): Promise<ThumbPreviewData | null> {
+  return (await readThumbPreview(file)) ?? null;
+}
+
+// A read failure is retryable; a successfully read but unsupported file is not.
+async function readThumbPreview(file: ChatFile): Promise<ThumbPreviewData | null | undefined> {
   if (!file.exists) return null;
   if (file.kind !== "sheet" && file.kind !== "document" && file.kind !== "slides") return null;
 
@@ -1417,7 +1422,7 @@ export async function loadThumbPreview(file: ChatFile): Promise<ThumbPreviewData
   try {
     st = await source.stat(file);
   } catch {
-    return null;
+    return undefined;
   }
   const version = st.version || `${st.size}:${file.namedAt}`;
   const key = `${file.hostId}\0${file.paneId}\0${file.path}\0${version}`;
@@ -1501,7 +1506,7 @@ export async function loadThumbPreview(file: ChatFile): Promise<ThumbPreviewData
       }
     }
   } catch {
-    result = null;
+    return undefined;
   }
 
   putThumbCache(key, result);
@@ -1560,6 +1565,17 @@ function makeIconThumbGlyph(kind: ChatFileKind): HTMLElement {
   return icon;
 }
 
+function previewOfficeFile(box: HTMLElement, file: ChatFile) {
+  observeThumbVisible(box, () => {
+    enqueueThumbWork(async () => {
+      if (!box.isConnected) return;
+      const data = await readThumbPreview(file);
+      if (data === undefined) box.dataset.previewFailed = "true";
+      else if (data && box.isConnected) box.replaceChildren(renderThumbPreviewDom(data));
+    });
+  });
+}
+
 /** Build a lightweight miniature preview for a file (used in reply cards and the start page). */
 export function thumbnail(file: ChatFile): HTMLElement {
   const box = el("div", `cf-thumb cf-thumb--${file.kind}`);
@@ -1589,15 +1605,10 @@ export function thumbnail(file: ChatFile): HTMLElement {
       const canvas = el("canvas", "cf-thumb-canvas");
       void renderPdfThumbnail(file, canvas).then(ok => {
         if (ok && box.isConnected) box.replaceChildren(canvas);
+        else if (!ok) box.dataset.previewFailed = "true";
       });
     } else if ((file.kind === "document" || file.kind === "slides") && file.exists) {
-      observeThumbVisible(box, () => {
-        enqueueThumbWork(async () => {
-          if (!box.isConnected) return;
-          const data = await loadThumbPreview(file);
-          if (data && box.isConnected) box.replaceChildren(renderThumbPreviewDom(data));
-        });
-      });
+      previewOfficeFile(box, file);
     }
     return box;
   }
@@ -1610,13 +1621,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
     }
     box.append(grid);
     if (file.exists) {
-      observeThumbVisible(box, () => {
-        enqueueThumbWork(async () => {
-          if (!box.isConnected) return;
-          const data = await loadThumbPreview(file);
-          if (data && box.isConnected) box.replaceChildren(renderThumbPreviewDom(data));
-        });
-      });
+      previewOfficeFile(box, file);
     }
     return box;
   }
@@ -1638,12 +1643,17 @@ export function thumbnail(file: ChatFile): HTMLElement {
           img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(cleaned.svg);
         } else {
           const url = URL.createObjectURL(new Blob([toBlobPart(loaded.bytes)], { type: loaded.mime || file.mime || "image/png" }));
-          img.onload = img.onerror = () => URL.revokeObjectURL(url);
+          img.onload = () => URL.revokeObjectURL(url);
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            box.dataset.previewFailed = "true";
+            box.replaceChildren(makeIconThumbGlyph("image"));
+          };
           img.src = url;
         }
         box.className = `cf-thumb cf-thumb--${file.kind}`;
         box.replaceChildren(img);
-      }).catch(() => {});
+      }).catch(() => { box.dataset.previewFailed = "true"; });
     }
     return box;
   }

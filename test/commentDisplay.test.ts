@@ -105,6 +105,10 @@ test("parseCommentPrompt handles synthetic image, PDF, page, and batched comment
   "1. Tighten the spacing around this badge\n2. Update the Q4 figure in this table row\n3. Make the primary action button easier to spot",
  );
 
+ const numbered = "Fix two things:\n1. crop it\n2. brighten it";
+ const nested = parseCommentPrompt(formatCommentMessage([{ ...imageDraft, comment: numbered }, pdfDraft]));
+ expect(nested?.items.map(item => item.comment)).toEqual([numbered, pdfDraft.comment]);
+
  const sameKindBatch = parseCommentPrompt(formatCommentMessage([
   imageDraft,
   { ...imageDraft, id: 2, comment: "Soften the shadow", attachmentName: "comment-2.png" },

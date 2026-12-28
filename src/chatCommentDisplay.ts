@@ -43,7 +43,6 @@ const OMITTED_NOTICES = [
  "The screenshots are not included because they could not be attached.",
 ] as const;
 const SINGLE_ATTACHED_RE = /^\(attached: ([^)\r\n]+)\)$/;
-const MULTI_ATTACHED_RE = /^ {3}\(attached: ([^)\r\n]+)\)$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
  return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -118,34 +117,31 @@ function parseMultiCommentTexts(
  if (!body.startsWith(MULTI_HEADER)) return null;
  const rest = body.slice(MULTI_HEADER.length);
  const lines = rest.split("\n");
- const chunks: string[][] = [];
- let expectedIndex = 1;
- for (const line of lines) {
-  const prefix = `${expectedIndex}. `;
-  if (expectedIndex <= items.length && line.startsWith(prefix)) {
-   chunks.push([line.slice(prefix.length)]);
-   expectedIndex++;
-  } else if (chunks.length > 0) {
-   chunks[chunks.length - 1]!.push(line);
-  } else {
-   return null;
-  }
- }
- if (chunks.length !== items.length) return null;
-
  const comments: string[] = [];
- for (let i = 0; i < chunks.length; i++) {
-  const itemLines = [...chunks[i]!];
+ let cursor = 0;
+ for (let i = 0; i < items.length; i++) {
+  const prefix = `${i + 1}. `;
+  const first = lines[cursor++];
+  if (!first?.startsWith(prefix)) return null;
+  const text = [first.slice(prefix.length)];
   const attachment = items[i]!.attachment;
-  if (attachment && itemLines.length >= 2) {
-   const match = MULTI_ATTACHED_RE.exec(itemLines[itemLines.length - 1]!);
-   if (match && match[1] === attachment) itemLines.pop();
+  const marker = attachment ? `   (attached: ${attachment})` : null;
+  const next = i + 1 < items.length ? `${i + 2}. ` : null;
+  // A numbered list in the user's own text is not a new annotated region.
+  while (cursor < lines.length) {
+   const line = lines[cursor]!;
+   if (marker && line === marker && (next ? lines[cursor + 1]?.startsWith(next) : cursor + 1 === lines.length)) break;
+   if (!marker && next && line.startsWith(next)) break;
+   if (i > 0 && !items[i - 1]!.attachment && line.startsWith(prefix)) return null;
+   text.push(line);
+   cursor++;
   }
-  const comment = itemLines.join("\n").trim();
+  if (marker && lines[cursor++] !== marker) return null;
+  const comment = text.join("\n").trim();
   if (!comment) return null;
   comments.push(comment);
  }
- return comments;
+ return cursor === lines.length ? comments : null;
 }
 
 /**
