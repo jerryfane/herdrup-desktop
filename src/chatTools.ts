@@ -175,6 +175,29 @@ function headerIconBtn(label: string, icon: string, click: () => void) {
 /** Owned by one Detail. Content-centric side panel with one row of content tabs,
  *  the "Made in this chat" start page, floating item controls, and sheet mode on Android.
  *  Keeps each open tool/viewer mounted so switching tabs preserves state. */
+let lastInputWasKeyboard = false;
+let modalityInstalled = false;
+
+function installInputModalityTracker() {
+ if (modalityInstalled || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+ modalityInstalled = true;
+ const onPointer = () => { lastInputWasKeyboard = false; };
+ const onKey = (e: KeyboardEvent) => {
+  if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
+  lastInputWasKeyboard = true;
+ };
+ document.addEventListener("pointerdown", onPointer, true);
+ document.addEventListener("mousedown", onPointer, true);
+ document.addEventListener("touchstart", onPointer, { capture: true, passive: true });
+ document.addEventListener("keydown", onKey, true);
+}
+
+/** Whether the most recent user input was a keyboard press rather than pointer/touch. */
+export function hadKeyboardInput(): boolean {
+ installInputModalityTracker();
+ return lastInputWasKeyboard;
+}
+
 export class ChatTools {
  readonly element = part("aside", "chat-tools");
  private readonly scrim = part("div", "panel-sheet-scrim");
@@ -245,7 +268,9 @@ export class ChatTools {
    files: part("section", "tool-pane"),
   };
 
+  installInputModalityTracker();
   this.element.setAttribute("aria-label", "Side panel");
+  this.element.tabIndex = -1;
   this.element.hidden = true;
 
   this.scrim.hidden = true;
@@ -491,7 +516,11 @@ export class ChatTools {
   this.notifyTabsChanged();
   this.actions.changed(opts);
   if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) {
-   this.header.querySelector<HTMLButtonElement>("button")?.focus();
+   if (hadKeyboardInput()) {
+    this.header.querySelector<HTMLButtonElement>("button")?.focus();
+   } else {
+    this.element.focus({ preventScroll: true });
+   }
   }
  }
 
@@ -1005,7 +1034,11 @@ export class ChatTools {
   this.notifyTabsChanged();
   this.actions.changed(opts);
   if (opts.focus !== false && this.overlays && !this.element.contains(document.activeElement)) {
-   this.header.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+   if (hadKeyboardInput()) {
+    this.header.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+   } else {
+    this.element.focus({ preventScroll: true });
+   }
   }
  }
 

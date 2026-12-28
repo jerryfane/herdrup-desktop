@@ -75,7 +75,7 @@ import { reconcileCommentAttachments } from "./commentModeModel";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
 import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
-import { ChatTools } from "./chatTools";
+import { ChatTools, hadKeyboardInput } from "./chatTools";
 import { defaultToolMemory as toolMemory } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
@@ -2877,7 +2877,7 @@ class Detail {
     this.syncToolsOverlay();
     this.renderStatus();
     this.relayout();
-    if (!open && focus && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
+    if (!open && focus && hadKeyboardInput() && this.toolsToggle && !this.toolsToggle.hidden) this.toolsToggle.focus();
    },
    closedByUser: () => { const k = this.agentToolKey(); if (k) toolMemory.forget(k); },
    previewChanged: path => { const k = this.agentToolKey(); if (k) toolMemory.rememberPreview(k, path); },
