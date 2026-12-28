@@ -743,14 +743,21 @@ func chatMediaCacheKey(realPath string, modTimeNs, size int64) string {
 	return "cwd-" + hex.EncodeToString(sum[:16])
 }
 
+func (d *Desk) activeViewLinkLocked(token string) (*interaction, *link, error) {
+	v := d.interaction
+	if v == nil || v.Token != token || !d.currentLocked(v.at) || v.ctx.Err() != nil {
+		return nil, nil, errors.New("agent view changed; request was not sent")
+	}
+	return v, d.link, nil
+}
+
 func (d *Desk) chatFileView(token string) (*interaction, *link, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.interaction
-	if v == nil || v.Token != token || !d.currentLocked(v.at) || v.ctx.Err() != nil {
-		return nil, nil, "", errors.New("agent view changed; request was not sent")
+	v, l, err := d.activeViewLinkLocked(token)
+	if err != nil {
+		return nil, nil, "", err
 	}
-	l := d.link
 	if l == nil {
 		return nil, nil, "", errors.New("File preview is only available for your own SSH connections.")
 	}

@@ -405,19 +405,36 @@ func TestP3SiteWatchListEmitsOnServerEvent(t *testing.T) {
 	if err := d.SiteWatchList(ctx, "tok-watch"); err != nil {
 		t.Fatalf("SiteWatchList: %v", err)
 	}
-	// Simulate server emitting site.list_changed when a dev server starts.
+	// Simulate server acknowledging subscription, emitting site.list_changed,
+	// lagging, and reconnecting.
 	evStream.lines <- []byte(`{"id":"1","result":{"type":"subscription_started","subscriptions":[]}}`)
 	evStream.lines <- []byte(`{"event":"site.list_changed","data":{"type":"site_list_changed","pane_id":"w1:p1","revision":7}}`)
+	evStream.lines <- []byte(`{"control":"lagged","seq":10,"first_missed_seq":2,"last_missed_seq":9}`)
 
-	select {
-	case change := <-gotCh:
-		if change.Token != "tok-watch" || change.PaneID != "w1:p1" || change.Revision != 7 {
-			t.Fatalf("unexpected SiteListChange: %+v", change)
+	wantRevs := []uint64{0, 7, 0}
+	for i, wantRev := range wantRevs {
+		select {
+		case change := <-gotCh:
+			if change.Token != "tok-watch" || change.PaneID != "w1:p1" || change.Revision != wantRev {
+				t.Fatalf("event[%d] = %+v, want token=tok-watch pane=w1:p1 revision=%d", i, change, wantRev)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for SiteListChange[%d] (want rev=%d, method=%q)", i, wantRev, gotSubMethod)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for SiteListChange (method=%q)", gotSubMethod)
 	}
 
 	d.SiteUnwatchList("tok-watch")
 	_ = evStream.Close()
+}
+
+func TestSiteViewDoesNotDependOnChatFileLookup(t *testing.T) {
+	d := newDesk(t.TempDir())
+	attachOwnerSiteView(d, "tok-site", "w1:p1")
+	v, l, err := d.siteView("tok-site")
+	if err != nil || v == nil || l == nil {
+		t.Fatalf("siteView = (%v, %v, %v), want valid view and link", v, l, err)
+	}
+	if err := siteProxyAccessAllowed(v, nil); err == nil || err.Error() != "Live browser is only available for your own connections." {
+		t.Fatalf("siteProxyAccessAllowed(v, nil) = %v, want live-browser error", err)
+	}
 }
