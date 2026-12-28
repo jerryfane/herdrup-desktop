@@ -220,6 +220,13 @@ func proof(token string, parts ...string) []byte {
 	return mac.Sum(nil)
 }
 
+// Redeem errors distinguish connection outcomes without exposing the reply.
+var (
+	ErrUnreachable = errors.New("Couldn't reach that computer. Check the network connection, then run herdr pair again.")
+	ErrUnverified  = errors.New("That computer couldn't prove it made this pairing code, so this device wasn't paired. Get a new pairing code and try again.")
+	ErrRefused     = errors.New("The computer turned down this code. Pairing codes work once and expire; run herdr pair for a fresh one.")
+)
+
 // Redeem performs one bounded exchange. It never retries: a lost response can
 // follow a successful authorized_keys write, and this token is single-use.
 func Redeem(ctx context.Context, payload Payload, publicKey, device string) error {
@@ -233,7 +240,7 @@ func Redeem(ctx context.Context, payload Payload, publicKey, device string) erro
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(payload.Host, strconv.Itoa(payload.Port)))
 	if err != nil {
-		return errors.New("Couldn't reach that computer. Check the network connection, then run herdr pair again.")
+		return ErrUnreachable
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -278,11 +285,11 @@ func Redeem(ctx context.Context, payload Payload, publicKey, device string) erro
 	case "pair.ok":
 		if proven && !okGenuine(reply.Version, reply.Proof, payload.token, publicKey) {
 			// A forged success is exactly what an on-path attacker would send.
-			return errors.New("That computer couldn't prove it made this pairing code, so this device wasn't paired. Get a new pairing code and try again.")
+			return ErrUnverified
 		}
 		return nil
 	case "pair.error":
-		return errors.New("The computer turned down this code. Pairing codes work once and expire; run herdr pair for a fresh one.")
+		return ErrRefused
 	default:
 		return errors.New("Got an unexpected pairing reply. Check the computer for a herdr-pair key before pairing again.")
 	}
