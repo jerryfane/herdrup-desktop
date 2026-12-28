@@ -248,10 +248,19 @@
  overflow: hidden;
 }
 
+.ctt-shell-canvas.host-grid-scroll {
+ overflow: auto;
+}
+
 .ctt-shell-canvas .xterm {
  height: 100%;
  padding: 8px 10px;
  box-sizing: border-box;
+}
+
+.ctt-shell-canvas.host-grid-scroll .xterm {
+ width: max-content;
+ height: max-content;
 }
 
 .ctt-sr-only {

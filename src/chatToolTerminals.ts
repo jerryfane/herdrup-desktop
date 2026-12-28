@@ -4,7 +4,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import terminalTheme from "../third_party/herdrup/terminal-theme.json";
 import { Desk, type AgentTarget, type TerminalEvent, type TerminalPane } from "./mygo";
 import { bytes, MAX_TERMINAL_INPUT_BYTES, TerminalSequence } from "./interactionModel";
-import { unsupportedResize } from "./guestAnswersModel";
+import { applyHostGridViewport, resetHostGridViewport, scrollHostGridCursorIntoView } from "./hostGridViewport";
 import { isDocumentHidden } from "./chatPoll";
 import { deskOffers } from "./shellModel";
 import { errorText } from "./errors";
@@ -62,7 +62,7 @@ interface ShellRuntime {
  reconnectAt: number;
  sequence: TerminalSequence;
  streamGrid: { cols: number; rows: number } | null;
- resizeRefused: boolean;
+ hostGrid: boolean;
  visSeq: number;
  lastVis: boolean | null;
  lastSentSize: { streamID: string; cols: number; rows: number } | null;
@@ -597,7 +597,13 @@ export class ChatToolTerminals {
   try {
    if (f.frame === "reset") {
     runtime.term.reset();
-    if (f.cols && f.rows) { runtime.streamGrid = { cols: f.cols, rows: f.rows }; runtime.term.resize(f.cols, f.rows); }
+    runtime.hostGrid = !!event.hostGrid;
+    if (f.cols && f.rows) runtime.streamGrid = { cols: f.cols, rows: f.rows };
+    if (runtime.hostGrid) this.keepShellGrid(runtime);
+    else {
+     resetHostGridViewport(runtime.canvas, runtime.term, textSize("terminal"));
+     if (f.cols && f.rows) runtime.term.resize(f.cols, f.rows);
+    }
     if (f.history_b64) runtime.term.write(bytes(f.history_b64));
     const data = bytes(f.data_b64);
     if (data.length) runtime.term.write(data);
@@ -606,7 +612,8 @@ export class ChatToolTerminals {
     if (data.length) runtime.term.write(data);
    } else if (f.frame === "resize" && f.cols && f.rows) {
     runtime.streamGrid = { cols: f.cols, rows: f.rows };
-    runtime.term.resize(f.cols, f.rows);
+    if (runtime.hostGrid) this.keepShellGrid(runtime);
+    else runtime.term.resize(f.cols, f.rows);
    } else if (f.frame === "exited") {
     runtime.state = "disconnected";
     this.setShellStatus(runtime, "Pane exited.", true);
@@ -668,7 +675,7 @@ export class ChatToolTerminals {
     reconnectAt: 0,
     sequence: new TerminalSequence(),
     streamGrid: null,
-    resizeRefused: false,
+    hostGrid: false,
     visSeq: 0,
     lastVis: null,
     lastSentSize: null,
@@ -723,6 +730,9 @@ export class ChatToolTerminals {
   }));
   term.open(runtime.canvas);
   term.onData(text => this.enqueueShellInput(runtime, text));
+  term.onWriteParsed?.(() => {
+   if (runtime.hostGrid) scrollHostGridCursorIntoView(runtime.canvas, term);
+  });
   runtime.term = term;
   runtime.fit = fit;
   if (typeof ResizeObserver !== "undefined") {
@@ -758,15 +768,14 @@ export class ChatToolTerminals {
  }
 
  private keepShellGrid(runtime: ShellRuntime) {
-  const grid = runtime.streamGrid, term = runtime.term;
-  if (grid && term && (term.cols !== grid.cols || term.rows !== grid.rows)) term.resize(grid.cols, grid.rows);
+  applyHostGridViewport(runtime.canvas, runtime.term, runtime.streamGrid, textSize("terminal"));
  }
 
  private fitShell(runtime: ShellRuntime) {
   if (this.disposed || runtime.disposed || !this.visible || this.selectedKey !== runtime.paneID) return;
   if (runtime.state !== "ready" || !runtime.term || !runtime.fit || !runtime.streamID) return;
   if (!runtime.canvas.clientWidth) return;
-  if (runtime.resizeRefused) { this.keepShellGrid(runtime); return; }
+  if (runtime.hostGrid) { this.keepShellGrid(runtime); return; }
   runtime.fit.fit();
   const cols = runtime.term.cols;
   const rows = runtime.term.rows;
@@ -779,7 +788,6 @@ export class ChatToolTerminals {
   void Desk.terminalSize(boundToken, sent.streamID, cols, rows).catch(error => {
    if (runtime.lastSentSize === sent) runtime.lastSentSize = null;
    if (this.disposed || runtime.disposed || runtime.streamID !== sent.streamID) return;
-   if (unsupportedResize(String(error))) { runtime.resizeRefused = true; this.keepShellGrid(runtime); return; }
    this.setShellStatus(runtime, `Resize: ${errorText(error)}`, true);
   });
  }
@@ -801,6 +809,8 @@ export class ChatToolTerminals {
   const streamID = crypto.randomUUID();
   runtime.streamID = streamID;
   runtime.state = "opening";
+  runtime.hostGrid = false;
+  resetHostGridViewport(runtime.canvas, runtime.term, textSize("terminal"));
   runtime.focusOnReady = opts.focusOnReady;
   runtime.lastSentSize = null;
   runtime.visSeq = 0;

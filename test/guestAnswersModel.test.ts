@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, unsupportedResize, waitingForOwner, withheldFromCaller } from "../src/guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "../src/guestAnswersModel";
 
 // herdrup f2df68b ChatView.swift (ChatAskCard) and GuestPaneView.swift (noteRow, showsMenuKeys).
 const single = (answerable: boolean, options = ["Yes", "No"], multi = false) =>
@@ -64,9 +64,6 @@ describe("web owner terminal", () => {
     expect(refusesResize("Error: herdr: guest_forbidden: guests can't resize")).toBe(true);
     expect(refusesResize("Error: herdr: owner_forbidden: not in this scope")).toBe(true);
     expect(refusesResize("Error: herdr: pane_not_found: gone")).toBe(false);
-    expect(unsupportedResize("Error: herdr 0.9.5 does not know pane.set_pty_size")).toBe(true);
-    expect(unsupportedResize("Error: this herdr does not support pane.set_pty_size (no cap)")).toBe(true);
-    expect(unsupportedResize("Error: herdr: pane_not_found: gone")).toBe(false);
   });
 
   test("only the owner on desktop or a web owner link opens owner detail sheets", () => {

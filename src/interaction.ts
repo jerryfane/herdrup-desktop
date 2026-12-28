@@ -30,7 +30,8 @@ import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciC
 import { ChatTail, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
-import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, unsupportedResize, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { applyHostGridViewport, resetHostGridViewport, scrollHostGridCursorIntoView } from "./hostGridViewport";
 import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
 import type { GuestQuestion, Viewer } from "./guestAnswersModel";
@@ -612,8 +613,12 @@ class Detail {
  // The guest's host refused its terminal size: herdrup's note line says so instead of an error
  // (GuestPaneView.resizeRefused, GuestPaneView.swift:81, 449, 573).
  resizeRefused = false;
- // The host's grid, from the stream's reset and resize frames: what a refused guest draws at.
+ // The active stream declared that the host owns the terminal grid (e.g. ordinary herdr polled
+ // via pane.read). Tied to the stream and cleared whenever a new stream starts.
+ hostGrid = false;
+ // The host's grid, from the stream's reset and resize frames: what a host-grid or refused guest draws at.
  streamGrid: { cols: number; rows: number } | null = null;
+ terminalCanvas: HTMLElement | null = null;
  // The shared agent isn't running (GuestPaneView availability .paused); null while it runs.
  guestPaused: GuestPausedPage | null = null;
  /** Connection dropped and automatic reconnect is running: page stays visible with
@@ -1745,6 +1750,7 @@ class Detail {
   this.syncToolTerminalCapabilities();
   if (!this.resizeRefused) return;
   this.resizeRefused = false;
+  if (!this.hostGrid) resetHostGridViewport(this.terminalCanvas, this.terminal, textSize("terminal"));
   this.updateGuestQuestion();
   this.fitTerminal?.();
  }
@@ -3225,6 +3231,9 @@ class Detail {
   const streamID = opts.streamID ?? crypto.randomUUID();
   this.terminalStreamEpoch++;
   this.terminalID = streamID;
+  this.hostGrid = false;
+  this.resizeRefused = false;
+  resetHostGridViewport(this.terminalCanvas, this.terminal, textSize("terminal"));
   this.inputFailed = false;
   if (this.statusHold === "stream") this.endHold();
   this.lastSentTerminalSize = null;
@@ -3364,6 +3373,7 @@ class Detail {
   this.terminalID = streamID;
   this.needsInitialTerminalFocus = focus;
   const canvas = el("div", "terminal-canvas");
+  this.terminalCanvas = canvas;
   this.historyButton.className = "terminal-history-load"; this.historyButton.hidden = true;
   setPillVisible(this.terminalJump, false);
   this.terminalSurface.append(canvas, this.historyButton, this.terminalJump);
@@ -3435,7 +3445,11 @@ class Detail {
   });
   // New output and the reader's own scrolling both move the viewport against the tail.
   term.onScroll(() => { this.updateHistoryPaging(true); this.updateTerminalJump(); });
-  term.onWriteParsed(() => { this.updateHistoryPaging(); this.updateTerminalJump(); });
+  term.onWriteParsed(() => {
+   this.updateHistoryPaging();
+   this.updateTerminalJump();
+   if (this.hostGrid || this.resizeRefused) scrollHostGridCursorIntoView(canvas, term);
+  });
   term.attachCustomKeyEventHandler(e => {
    if (e.defaultPrevented) return false;
    if (e.type === "keydown" && (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "c") { void Desk.gramCopyText(term.getSelection()); return false; }
@@ -3456,9 +3470,9 @@ class Detail {
   const fit = () => {
    if (this.disposed || generation !== this.generation || term !== this.terminal || !this.isTerminalReady() || !canvas.clientWidth) return;
    const activeStreamID = this.terminalID;
-   // Once the host refused guest resizing it stays on its own grid: draw that grid and propose
-   // nothing more (LiveTerminalView.fitsStreamWidth, GuestPaneView.swift:442).
-   if (this.resizeRefused) { this.keepStreamGrid(); this.updateHistoryPaging(); this.updateTerminalJump(); return; }
+   // Once the host owns the grid or refused guest resizing it stays on its own grid: draw that
+   // grid and propose nothing more (LiveTerminalView.fitsStreamWidth, GuestPaneView.swift:442).
+   if (this.hostGrid || this.resizeRefused) { this.keepStreamGrid(); this.updateHistoryPaging(); this.updateTerminalJump(); return; }
    this.fit?.fit();
    this.updateHistoryPaging(); this.updateTerminalJump();
    // Answered under the scope it was sent under: a refusal from before a scope change (a
@@ -3473,7 +3487,6 @@ class Detail {
     if (generation !== this.generation || activeStreamID !== this.terminalID || scopeAsked !== this.scopeGeneration) return;
     const raw = String(e);
     if (this.view?.guest && refusesResize(raw)) { this.resizeRefused = true; this.keepStreamGrid(); this.updateGuestQuestion(); return; }
-    if (unsupportedResize(raw)) { this.resizeRefused = true; this.keepStreamGrid(); return; }
     const message = errorText(e);
     if (this.view?.guest && isRelayRateLimited(message)) this.setConnectionStatus(RELAY_RECONNECTING);
     else this.setStatus("Resize: " + message);
@@ -3484,7 +3497,7 @@ class Detail {
   this.resize.observe(canvas);
   await this.beginTerminalStream(generation, { streamID, stopPrevious: false, focusOnReady: focus, reconnecting: false });
  }
- frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean }) {
+ frame(event: { streamID: string; frame?: ByteFrame; error?: string; inputError?: string; reconnect?: boolean; hostGrid?: boolean }) {
   if (!this.terminal) return;
   const isCurrent = event.streamID === this.terminalID;
   const retiringEpoch = !isCurrent && this.terminalState.kind === "opening" && this.terminalState.retiringStreamID === event.streamID
@@ -3561,7 +3574,13 @@ class Detail {
     clearTimeout(this.historyTimer);
     this.prediction?.reset();
     this.terminal.reset();
-    if (f.cols && f.rows) { this.streamGrid = { cols: f.cols, rows: f.rows }; this.terminal.resize(f.cols, f.rows); }
+    this.hostGrid = !!event.hostGrid;
+    if (f.cols && f.rows) this.streamGrid = { cols: f.cols, rows: f.rows };
+    if (this.hostGrid || this.resizeRefused) this.keepStreamGrid();
+    else {
+     resetHostGridViewport(this.terminalCanvas, this.terminal, textSize("terminal"));
+     if (f.cols && f.rows) this.terminal.resize(f.cols, f.rows);
+    }
     if (f.history_b64) { this.terminal.write(bytes(f.history_b64)); triggersWriteParsed = true; }
     const data = bytes(f.data_b64);
     if (data.length) triggersWriteParsed = true;
@@ -3572,7 +3591,11 @@ class Detail {
     this.terminal.write(data, () => { if (data.length) prediction?.outputParsed(); });
     triggersWriteParsed = true;
    }
-   else if (f.frame === "resize" && f.cols && f.rows) { this.streamGrid = { cols: f.cols, rows: f.rows }; this.terminal.resize(f.cols, f.rows); }
+   else if (f.frame === "resize" && f.cols && f.rows) {
+    this.streamGrid = { cols: f.cols, rows: f.rows };
+    if (this.hostGrid || this.resizeRefused) this.keepStreamGrid();
+    else this.terminal.resize(f.cols, f.rows);
+   }
    else if (f.frame === "exited") {
     this.prediction?.reset();
     this.setTerminalStatus("");
@@ -3589,10 +3612,10 @@ class Detail {
   }
   if (!triggersWriteParsed) { this.updateHistoryPaging(); this.updateTerminalJump(); }
  }
- /** A refused guest's terminal back on the host's grid, whatever the window fitted it to. */
+ /** Keep the host-owned grid on xterm, scaling font down to the readable limit and scrolling
+  *  to keep the cursor row in view when the grid exceeds the container. */
  private keepStreamGrid() {
-  const grid = this.streamGrid, term = this.terminal;
-  if (grid && term && (term.cols !== grid.cols || term.rows !== grid.rows)) term.resize(grid.cols, grid.rows);
+  applyHostGridViewport(this.terminalCanvas, this.terminal, this.streamGrid, textSize("terminal"));
  }
  updateHistoryPaging(schedule = false) {
   const term = this.terminal;

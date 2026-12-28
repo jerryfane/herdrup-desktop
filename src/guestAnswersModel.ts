@@ -101,8 +101,3 @@ export function opensAgentDetails(guest: boolean, ownerScope: string | undefined
 export function refusesResize(message: string): boolean {
  return message.includes("guest_forbidden") || message.includes("owner_forbidden");
 }
-
-/** A host that lacks pane.set_pty_size (ordinary herdr) stays on its own grid. */
-export function unsupportedResize(message: string): boolean {
- return message.includes("does not know pane.set_pty_size") || message.includes("does not support pane.set_pty_size");
-}
