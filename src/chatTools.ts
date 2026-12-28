@@ -1286,16 +1286,18 @@ export class ChatTools {
    sitesSection.append(part("h3", "panel-section-label", "Running locally"));
    const sitesList = part("div", "panel-sites-list");
    for (const site of this.runningSites) {
+    const addr = `localhost:${site.port}`;
     const label = (site.host_label || site.process || "Local site").trim();
+    const showAddrLine = label.toLowerCase() !== addr.toLowerCase();
     const card = part("button", "panel-site-card");
     card.type = "button";
-    card.title = `${label} — localhost:${site.port}`;
+    card.title = showAddrLine ? `${label} — ${addr}` : addr;
     card.setAttribute("aria-label", `Open ${label} on port ${site.port}`);
     const body = part("span", "panel-site-body");
-    body.append(
-     part("span", "panel-site-name", label),
-     part("span", "panel-site-port", `localhost:${site.port}`),
-    );
+    body.append(part("span", "panel-site-name", label));
+    if (showAddrLine) {
+     body.append(part("span", "panel-site-port", addr));
+    }
     card.append(part("span", "tool-icon ti-page"), body);
     card.onclick = () => this.openBrowser({ siteId: site.id, port: site.port, label });
     sitesList.append(card);
