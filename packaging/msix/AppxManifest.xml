@@ -11,10 +11,10 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
-   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
-   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-   IgnorableNamespaces="uap uap3 uap5 desktop4 rescap">
+  IgnorableNamespaces="uap uap3 uap5 desktop4 rescap">
   <!-- x64: the release builds windows/amd64 only. -->
   <Identity Name="{{xml .Name}}" Publisher="{{xml .Publisher}}" Version="{{xml .Version}}" ProcessorArchitecture="x64" />
   <!-- DisplayName must be a name reserved for the app in Partner Center. -->
@@ -37,11 +37,6 @@
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
       <Extensions>
-         <uap5:Extension Category="windows.appExecutionAlias" Executable="herdrup-mcp.exe" EntryPoint="Windows.FullTrustApplication">
-           <uap5:AppExecutionAlias desktop4:Subsystem="console">
-             <uap5:ExecutionAlias Alias="herdrup-mcp.exe" />
-           </uap5:AppExecutionAlias>
-         </uap5:Extension>
         <!-- herdrup:// links run herdrup.exe "<url>", as the installer's
              registration does: Parameters, which only uap3:Protocol has,
              passes the URL to a full trust app. The package owns the
@@ -49,6 +44,16 @@
         <uap3:Extension Category="windows.protocol">
           <uap3:Protocol Name="herdrup" Parameters="&quot;%1&quot;" />
         </uap3:Extension>
+      </Extensions>
+    </Application>
+    <Application Id="MCP" Executable="herdrup-mcp.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
+      <uap:VisualElements AppListEntry="none" DisplayName="Herdrup MCP" Description="Herdrup MCP" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="herdrup-mcp.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="herdrup-mcp.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
       </Extensions>
     </Application>
   </Applications>
