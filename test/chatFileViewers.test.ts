@@ -16,7 +16,7 @@ import { clearThumbPreviewCache, loadThumbPreview } from "../src/chatFileViewers
 import { readFullViaRanges } from "../src/chatFileReader";
 import { openZip } from "../src/chatFileZip";
 import { parseCsv } from "../src/chatFileCsv";
-import { parseDocx, parsePptx, parseXlsx } from "../src/chatFileOffice";
+import { openXlsxWorkbook, parseDocx, parsePptx, parseXlsx } from "../src/chatFileOffice";
 import { sanitizeSVG } from "../src/svgDiagram";
 
 /** Lightweight XML DOMParser for Bun unit tests (browsers use native DOMParser). */
@@ -883,6 +883,163 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       viewer.dispose();
     } finally {
       releaseSecondRead?.();
+      docAny.createDocumentFragment = origFrag;
+      setChatFileSource(null);
+    }
+  });
+
+  test("opens a CSV over 25 MB by reading only a bounded range prefix and cutting at the last full line", async () => {
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+
+    const enc = new TextEncoder();
+    const header = "id,region,value\n";
+    const row = "ROW-0001,eu-central,123.45\n";
+    const totalFakeSize = 32 * 1024 * 1024; // 32 MiB (> 25 MiB limit)
+    let bytesRequested = 0;
+
+    setChatFileSource({
+      async stat() { return { size: totalFakeSize, mime: "text/csv", version: "v32m" }; },
+      async readRange(_file, offset, length) {
+        bytesRequested += length;
+        // Synthesize valid CSV bytes starting at offset.
+        const out = new Uint8Array(Math.min(length, Math.max(0, totalFakeSize - offset)));
+        let pos = 0;
+        if (offset === 0) {
+          const hb = enc.encode(header);
+          out.set(hb.subarray(0, Math.min(hb.length, out.length)), 0);
+          pos = Math.min(hb.length, out.length);
+        }
+        const rb = enc.encode(row);
+        while (pos < out.length) {
+          const rem = out.length - pos;
+          out.set(rb.subarray(0, Math.min(rb.length, rem)), pos);
+          pos += Math.min(rb.length, rem);
+        }
+        return { bytes: out, size: totalFakeSize, eof: offset + out.length >= totalFakeSize, version: "v32m" };
+      },
+      async readAll() {
+        throw new Error("This file (32.0 MB) is larger than the 25.0 MB viewer limit.");
+      },
+    });
+
+    try {
+      const file = chatFileFromPath("huge.csv", { paneId: "p1", hostId: "h1", mime: "text/csv", size: totalFakeSize });
+      const viewer = openViewer(file);
+      await Bun.sleep(60);
+
+      const allNodes = (viewer.element as unknown as FakeElement).all();
+      const table = allNodes.find(n => n.tagName === "table");
+      expect(table).toBeDefined();
+      const statusText = allNodes.find(n => n.className.includes("cf-sheet-status"))?.textContent ?? "";
+      expect(statusText.toLowerCase()).toContain("showing first");
+      // Must NOT have tried to read all 32 MiB.
+      expect(bytesRequested).toBeLessThan(16 * 1024 * 1024);
+      viewer.dispose();
+    } finally {
+      docAny.createDocumentFragment = origFrag;
+      setChatFileSource(null);
+    }
+  });
+
+  test("XLSX streams oversized sheets up to a bound, handles truncated sharedStrings safely, and shows plain errors for broken later sheets", async () => {
+    // 1. Sheet exceeding maxSheetBytes stops at last full row instead of throwing technical entry error.
+    const rowXml = `<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>42</v></c></row>`;
+    const bigSheetXml = `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>1</v></c></row>${rowXml.repeat(40)}</sheetData></worksheet>`;
+    const xlsxBytes = makeStoredZip({
+      "xl/workbook.xml": `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Big" sheetId="1" r:id="rId1"/><sheet name="Broken" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`,
+      "xl/sharedStrings.xml": `<sst><si><t>Alpha</t></si><si><t>Beta</t></si></sst>`,
+      "xl/worksheets/sheet1.xml": bigSheetXml,
+      // Sheet 2 has unsupported compression method or invalid XML; here we test bounded read first.
+      "xl/worksheets/sheet2.xml": `<worksheet><sheetData><row r="1"><c r="A1"><v>ok</v></c></row></sheetData></worksheet>`,
+    });
+
+    const wb = await openXlsxWorkbook(xlsxBytes, { maxEntryBytes: 512 });
+    const s1 = await wb.loadSheet(0);
+    expect(s1.rows.length).toBeGreaterThanOrEqual(2);
+    expect(s1.rows.length).toBeLessThan(41);
+    expect(s1.truncated).toBe(true);
+    expect(s1.rows[0]![0]).toBe("Alpha");
+
+    // 2. Truncated sharedStrings must NOT turn missing string indices into empty/wrong values.
+    const ssBig = `<sst>${"<si><t>Item</t></si>".repeat(50)}</sst>`;
+    const xlsxTruncSs = makeStoredZip({
+      "xl/workbook.xml": `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+      "xl/sharedStrings.xml": ssBig,
+      "xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>45</v></c></row></sheetData></worksheet>`,
+    });
+    const wbSs = await openXlsxWorkbook(xlsxTruncSs, { maxEntryBytes: 200 });
+    const sSs = await wbSs.loadSheet(0);
+    expect(sSs.truncated).toBe(true);
+    // Row 2 references shared string #45 which was beyond the truncated prefix: must NOT be emitted as "".
+    expect(sSs.rows.length).toBe(1);
+    expect(sSs.rows[0]).toEqual(["Item"]);
+
+    // 3. Viewer error never exposes technical text like Archive entry "..." to the user.
+    setChatFileSource({
+      async stat() { throw new Error('Archive entry "xl/worksheets/sheet1.xml" exceeds the unpacked size limit.'); },
+      async readRange() { throw new Error('Archive entry "xl/worksheets/sheet1.xml" exceeds the unpacked size limit.'); },
+    });
+    try {
+      const brokenFile = chatFileFromPath("broken.xlsx", { paneId: "p1", hostId: "h1", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const viewer = openViewer(brokenFile);
+      await Bun.sleep(30);
+      const text = (viewer.element as unknown as FakeElement).text();
+      expect(text).toContain("This table could not be opened");
+      expect(text).not.toContain("xl/worksheets/sheet1.xml");
+      expect(text).not.toContain("Archive entry");
+      viewer.dispose();
+    } finally {
+      setChatFileSource(null);
+    }
+
+    // 4. Finding 6: clicking a later sheet that fails to load does NOT stay on "Opening sheet…" forever.
+    const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
+    const origFrag = docAny.createDocumentFragment;
+    docAny.createDocumentFragment = () => new FakeElement("#fragment", document as unknown as FakeDocument);
+    // Build a 2-sheet XLSX where sheet2 has a corrupted compression method (99) so loadSheet(1) rejects.
+    const twoSheet = makeStoredZip({
+      "xl/workbook.xml": `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="First" sheetId="1" r:id="rId1"/><sheet name="Second" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`,
+      "xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`,
+      "xl/worksheets/sheet2.xml": `<worksheet><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>`,
+    });
+    // Patch sheet2's compression method in the central directory from 0 to 99 (unsupported).
+    const cdSig = [0x50, 0x4b, 0x01, 0x02];
+    const nameBytes = new TextEncoder().encode("xl/worksheets/sheet2.xml");
+    for (let i = 0; i < twoSheet.length - 46 - nameBytes.length; i++) {
+      if (twoSheet[i] === cdSig[0] && twoSheet[i + 1] === cdSig[1] && twoSheet[i + 2] === cdSig[2] && twoSheet[i + 3] === cdSig[3]) {
+        const match = nameBytes.every((b, k) => twoSheet[i + 46 + k] === b);
+        if (match) {
+          twoSheet[i + 10] = 99;
+          twoSheet[i + 11] = 0;
+          break;
+        }
+      }
+    }
+    setChatFileSource({
+      async stat() { return { size: twoSheet.length, mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", version: "v2s" }; },
+      async readRange(_f, off, len) {
+        const s = twoSheet.subarray(off, Math.min(twoSheet.length, off + len));
+        return { bytes: s, size: twoSheet.length, eof: off + s.length >= twoSheet.length, version: "v2s" };
+      },
+    });
+    try {
+      const f2 = chatFileFromPath("two.xlsx", { paneId: "p1", hostId: "h1", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: twoSheet.length });
+      const v2 = openViewer(f2);
+      await Bun.sleep(40);
+      const tabs = (v2.element as unknown as FakeElement).all().filter(n => n.className === "cf-sheet-tab");
+      expect(tabs.length).toBe(2);
+      tabs[1]!.click();
+      await Bun.sleep(40);
+      const bodyText = (v2.element as unknown as FakeElement).text();
+      expect(bodyText).not.toContain("Opening sheet");
+      expect(bodyText).toContain("could not be opened");
+      v2.dispose();
+    } finally {
       docAny.createDocumentFragment = origFrag;
       setChatFileSource(null);
     }

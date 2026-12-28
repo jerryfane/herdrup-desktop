@@ -57,7 +57,7 @@ export function toBlobPart(bytes: Uint8Array): BlobPart {
 export interface ChatFileByteSource {
   stat(file: ChatFile, signal?: AbortSignal): Promise<FileStatResult>;
   readRange(file: ChatFile, offset: number, length: number, version?: string, signal?: AbortSignal): Promise<FileRangeResult>;
-  readAll?(file: ChatFile, maxBytes: number, signal?: AbortSignal): Promise<FileFullResult>;
+  readAll?(file: ChatFile, maxBytes: number, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void): Promise<FileFullResult>;
 }
 
 let activeViewToken = "";
@@ -126,13 +126,13 @@ const deskByteSource: ChatFileByteSource = {
     }
     throw new Error(RANGE_UNSUPPORTED_ERROR);
   },
-  async readAll(file, maxBytes, signal) {
+  async readAll(file, maxBytes, signal, onProgress) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const token = resolveChatFileToken(file);
     // Prefer range reads when available so large files don't hit single-call caps.
     if (typeof Desk.chatFileRange === "function" && typeof Desk.chatFileStat === "function") {
       try {
-        return await readFullViaRanges(deskByteSource, file, maxBytes, signal);
+        return await readFullViaRanges(deskByteSource, file, maxBytes, signal, onProgress);
       } catch (err) {
         if (!isRangeUnsupportedError(err)) throw err;
       }
@@ -425,10 +425,59 @@ export async function loadFileBytes(
   }
   const limit = FILE_SIZE_LIMITS[file.kind] ?? FILE_SIZE_LIMITS.other;
   const result = source.readAll
-    ? await source.readAll(file, limit, signal)
+    ? await source.readAll(file, limit, signal, onProgress)
     : await readFullViaRanges(source, file, limit, signal, onProgress);
   putCache(file, result);
   return result;
+}
+
+/** Read up to `maxBytes` from the start of a file using range requests, stopping cleanly at `maxBytes`
+ *  with `truncated: true` instead of failing on files larger than the viewer limit. */
+export async function readRangePrefix(
+  source: ChatFileByteSource,
+  file: ChatFile,
+  maxBytes: number,
+  version: string,
+  totalSize: number,
+  initialChunk?: Uint8Array,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ bytes: Uint8Array; truncated: boolean; version: string }> {
+  const targetBytes = totalSize > 0 ? Math.min(totalSize, maxBytes) : maxBytes;
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  let curVersion = version;
+  let eof = false;
+  if (initialChunk && initialChunk.length > 0) {
+    const take = initialChunk.length > maxBytes ? initialChunk.subarray(0, maxBytes) : initialChunk;
+    parts.push(take);
+    offset = take.length;
+    onProgress?.(offset, targetBytes);
+  }
+  while (offset < maxBytes) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const want = Math.min(RANGE_CHUNK_BYTES, maxBytes - offset);
+    const chunk = await source.readRange(file, offset, want, curVersion, signal);
+    if (chunk.version) curVersion = chunk.version;
+    if (chunk.bytes.length > 0) {
+      const take = offset + chunk.bytes.length > maxBytes ? chunk.bytes.subarray(0, maxBytes - offset) : chunk.bytes;
+      parts.push(take);
+      offset += take.length;
+      onProgress?.(offset, targetBytes);
+    }
+    if (chunk.eof || chunk.bytes.length === 0) {
+      eof = true;
+      break;
+    }
+  }
+  const merged = new Uint8Array(offset);
+  let pos = 0;
+  for (const p of parts) {
+    merged.set(p, pos);
+    pos += p.length;
+  }
+  const truncated = !eof && (totalSize > offset || offset >= maxBytes);
+  return { bytes: merged, truncated, version: curVersion };
 }
 
 export function formatFileSize(bytes?: number): string {

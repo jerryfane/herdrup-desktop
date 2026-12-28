@@ -2,7 +2,7 @@
  *  Never executes scripts, never loads external references, and enforces strict limits
  *  on sheets, rows, cells, blocks, and slides. */
 
-import { openZip } from "./chatFileZip";
+import { MAX_ZIP_ENTRY_BYTES, openZip } from "./chatFileZip";
 import { MAX_SHEET_CELL_CHARS, MAX_SHEET_CELLS, MAX_SHEET_COLS, MAX_SHEET_ROWS, type ParsedSheet } from "./chatFileCsv";
 
 const MAX_XLSX_SHEETS = 50;
@@ -236,6 +236,7 @@ function scanXlsxSheetXml(
   xml: string,
   name: string,
   sharedStrings: readonly string[],
+  sharedStringsTruncated: boolean,
   dateStyleIndices: ReadonlySet<number>,
   date1904: boolean,
   maxRows: number,
@@ -270,6 +271,7 @@ function scanXlsxSheetXml(
     const rowBody = upToLastClose(rowMatch[2] ?? "", `${prefix}c`);
     const outRow: string[] = [];
     let nextCol = 0;
+    let missingSharedString = false;
     cellRe.lastIndex = 0;
     let cMatch: RegExpExecArray | null;
     while ((cMatch = cellRe.exec(rowBody)) !== null) {
@@ -288,7 +290,16 @@ function scanXlsxSheetXml(
       if (type === "s") {
         const vm = vRe.exec(cBody);
         const sIdx = vm?.[2] ? Number(vm[2]) : -1;
-        val = Number.isInteger(sIdx) && sIdx >= 0 && sIdx < sharedStrings.length ? sharedStrings[sIdx]! : "";
+        if (Number.isInteger(sIdx) && sIdx >= 0 && sIdx < sharedStrings.length) {
+          val = sharedStrings[sIdx]!;
+        } else if (sharedStringsTruncated && Number.isInteger(sIdx) && sIdx >= sharedStrings.length) {
+          // Stop before emitting a row with a missing shared string so it never becomes a wrong value.
+          missingSharedString = true;
+          truncated = true;
+          break;
+        } else {
+          val = "";
+        }
       } else if (type === "inlineStr") {
         tRe.lastIndex = 0;
         const parts: string[] = [];
@@ -327,6 +338,9 @@ function scanXlsxSheetXml(
         break;
       }
     }
+    if (missingSharedString) {
+      break;
+    }
     rows.push(outRow);
   }
   return { sheet: { name, rows, truncated }, cellsRead };
@@ -334,19 +348,21 @@ function scanXlsxSheetXml(
 
 export interface LazyXlsxWorkbook {
   readonly sheetNames: readonly string[];
-  loadSheet(index: number, maxRowsOverride?: number): Promise<ParsedSheet>;
+  loadSheet(index: number): Promise<ParsedSheet>;
 }
 
 /** Open an XLSX workbook and parse only shared metadata (workbook, rels, styles, sharedStrings).
- *  Individual sheets are inflated and scanned on demand so Sheet 1 renders immediately. */
+ *  Individual sheets are inflated and scanned on demand up to maxEntryBytes so large sheets
+ *  show their beginning cleanly without hitting unpacked-size errors. */
 export async function openXlsxWorkbook(
   bytes: Uint8Array,
-  opts: { maxSheets?: number; maxRows?: number; maxCols?: number } = {},
+  opts: { maxSheets?: number; maxRows?: number; maxCols?: number; maxEntryBytes?: number } = {},
 ): Promise<LazyXlsxWorkbook> {
   const maxSheets = Math.min(opts.maxSheets ?? MAX_XLSX_SHEETS, MAX_XLSX_SHEETS);
   const maxRows = Math.min(opts.maxRows ?? MAX_SHEET_ROWS, MAX_SHEET_ROWS);
   const maxCols = Math.min(opts.maxCols ?? MAX_SHEET_COLS, MAX_SHEET_COLS);
-  const zip = openZip(bytes);
+  const maxEntryBytes = Math.min(opts.maxEntryBytes ?? MAX_ZIP_ENTRY_BYTES, MAX_ZIP_ENTRY_BYTES);
+  const zip = openZip(bytes, { allowLargeDeclared: true });
   const wbXml = await zip.readText("xl/workbook.xml");
   if (!wbXml) throw new Error("This spreadsheet is missing its workbook data.");
   const wbDoc = parseXml(wbXml);
@@ -355,8 +371,9 @@ export async function openXlsxWorkbook(
   const wbPr = elementsByLocalName(wbDoc, "workbookPr")[0];
   const date1904 = wbPr ? attrAny(wbPr, "date1904") === "1" || attrAny(wbPr, "date1904") === "true" : false;
 
-  const ssXml = await zip.readText("xl/sharedStrings.xml");
-  const sharedStrings = ssXml ? scanSharedStringsXml(ssXml) : [];
+  const ssRes = await zip.readTextPrefix("xl/sharedStrings.xml", maxEntryBytes);
+  const sharedStrings = ssRes ? scanSharedStringsXml(ssRes.text) : [];
+  const sharedStringsTruncated = Boolean(ssRes?.truncated);
 
   const sheetEls = elementsByLocalName(wbDoc, "sheet").slice(0, maxSheets);
   const sheetDefs = sheetEls.map((sEl, idx) => {
@@ -374,19 +391,29 @@ export async function openXlsxWorkbook(
 
   return {
     sheetNames: sheetDefs.map(d => d.name),
-    async loadSheet(index: number, maxRowsOverride?: number): Promise<ParsedSheet> {
+    async loadSheet(index: number): Promise<ParsedSheet> {
       const def = sheetDefs[index];
       if (!def) throw new Error("Sheet index out of range.");
-      if (!maxRowsOverride && cache.has(index)) return cache.get(index)!;
-      const sheetXml = await zip.readText(def.target);
-      if (!sheetXml) {
+      if (cache.has(index)) return cache.get(index)!;
+      const sheetRes = await zip.readTextPrefix(def.target, maxEntryBytes);
+      if (!sheetRes) {
         const empty: ParsedSheet = { name: def.name, rows: [], truncated: false };
-        if (!maxRowsOverride) cache.set(index, empty);
+        cache.set(index, empty);
         return empty;
       }
-      const cap = maxRowsOverride ? Math.min(maxRowsOverride, maxRows) : maxRows;
-      const { sheet } = scanXlsxSheetXml(sheetXml, def.name, sharedStrings, dateStyleIndices, date1904, cap, maxCols, MAX_SHEET_CELLS);
-      if (!maxRowsOverride) cache.set(index, sheet);
+      const { sheet } = scanXlsxSheetXml(
+        sheetRes.text,
+        def.name,
+        sharedStrings,
+        sharedStringsTruncated,
+        dateStyleIndices,
+        date1904,
+        maxRows,
+        maxCols,
+        MAX_SHEET_CELLS,
+      );
+      if (sheetRes.truncated) sheet.truncated = true;
+      cache.set(index, sheet);
       return sheet;
     },
   };

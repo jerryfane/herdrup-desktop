@@ -40,8 +40,73 @@ export class ZipArchive {
     const entry = this.get(name);
     if (!entry || entry.isDir) return null;
     if (entry.uncompressedSize > maxEntryBytes) {
-      throw new Error(`Archive entry "${entry.name}" exceeds the unpacked size limit.`);
+      console.warn(`[chat-zip] Archive entry "${entry.name}" exceeds the unpacked size limit (${entry.uncompressedSize} > ${maxEntryBytes}).`);
+      throw new Error("This file is too large to open here.");
     }
+    const raw = this.rawEntryBytes(entry);
+
+    let out: Uint8Array;
+    if (entry.method === 0) {
+      if (raw.length > maxEntryBytes) {
+        console.warn(`[chat-zip] Archive entry "${entry.name}" exceeds the unpacked size limit (${raw.length} > ${maxEntryBytes}).`);
+        throw new Error("This file is too large to open here.");
+      }
+      out = raw.slice();
+    } else if (entry.method === 8) {
+      const res = await inflateRawBounded(raw, Math.min(maxEntryBytes, MAX_ZIP_TOTAL_BYTES - this.unpackedTotal), false);
+      out = res.bytes;
+    } else {
+      throw new Error("This file uses an unsupported compression method.");
+    }
+
+    this.unpackedTotal += out.length;
+    if (this.unpackedTotal > MAX_ZIP_TOTAL_BYTES) {
+      throw new Error("This file is too large to open here.");
+    }
+    return out;
+  }
+
+  /** Stream up to maxEntryBytes (capped by remaining MAX_ZIP_TOTAL_BYTES) without failing on oversized entries. */
+  async readBytesPrefix(name: string, maxEntryBytes = MAX_ZIP_ENTRY_BYTES): Promise<{ bytes: Uint8Array; truncated: boolean } | null> {
+    const entry = this.get(name);
+    if (!entry || entry.isDir) return null;
+    const remaining = Math.max(0, MAX_ZIP_TOTAL_BYTES - this.unpackedTotal);
+    const limit = Math.min(maxEntryBytes, remaining);
+    if (limit <= 0) {
+      return { bytes: new Uint8Array(0), truncated: true };
+    }
+    const raw = this.rawEntryBytes(entry);
+
+    let bytes: Uint8Array;
+    let truncated = false;
+    if (entry.method === 0) {
+      truncated = raw.length > limit;
+      bytes = raw.slice(0, Math.min(raw.length, limit));
+    } else if (entry.method === 8) {
+      const res = await inflateRawBounded(raw, limit, true);
+      bytes = res.bytes;
+      truncated = res.truncated;
+    } else {
+      throw new Error("This file uses an unsupported compression method.");
+    }
+
+    this.unpackedTotal += bytes.length;
+    return { bytes, truncated };
+  }
+
+  async readText(name: string, maxEntryBytes = MAX_ZIP_ENTRY_BYTES): Promise<string | null> {
+    const bytes = await this.readBytes(name, maxEntryBytes);
+    if (!bytes) return null;
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+
+  async readTextPrefix(name: string, maxEntryBytes = MAX_ZIP_ENTRY_BYTES): Promise<{ text: string; truncated: boolean } | null> {
+    const res = await this.readBytesPrefix(name, maxEntryBytes);
+    if (!res) return null;
+    return { text: new TextDecoder("utf-8").decode(res.bytes), truncated: res.truncated };
+  }
+
+  private rawEntryBytes(entry: ZipEntry): Uint8Array {
     const view = new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
     const off = entry.localHeaderOffset;
     if (off < 0 || off + 30 > this.data.length) {
@@ -57,35 +122,15 @@ export class ZipArchive {
     if (dataEnd > this.data.length) {
       throw new Error("This file is truncated and cannot be opened.");
     }
-    const raw = this.data.subarray(dataStart, dataEnd);
-
-    let out: Uint8Array;
-    if (entry.method === 0) {
-      if (raw.length > maxEntryBytes) {
-        throw new Error(`Archive entry "${entry.name}" exceeds the unpacked size limit.`);
-      }
-      out = raw.slice();
-    } else if (entry.method === 8) {
-      out = await inflateRawBounded(raw, Math.min(maxEntryBytes, MAX_ZIP_TOTAL_BYTES - this.unpackedTotal));
-    } else {
-      throw new Error("This file uses an unsupported compression method.");
-    }
-
-    this.unpackedTotal += out.length;
-    if (this.unpackedTotal > MAX_ZIP_TOTAL_BYTES) {
-      throw new Error("This archive unpacks past the safety size limit.");
-    }
-    return out;
-  }
-
-  async readText(name: string, maxEntryBytes = MAX_ZIP_ENTRY_BYTES): Promise<string | null> {
-    const bytes = await this.readBytes(name, maxEntryBytes);
-    if (!bytes) return null;
-    return new TextDecoder("utf-8").decode(bytes);
+    return this.data.subarray(dataStart, dataEnd);
   }
 }
 
-async function inflateRawBounded(compressed: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+async function inflateRawBounded(
+  compressed: Uint8Array,
+  maxBytes: number,
+  stopAtLimit: boolean,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
   if (typeof DecompressionStream !== "function") {
     throw new Error("Compressed Office files are not supported in this environment.");
   }
@@ -98,16 +143,27 @@ async function inflateRawBounded(compressed: Uint8Array, maxBytes: number): Prom
   const reader = ds.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let truncated = false;
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       if (value && value.length > 0) {
-        total += value.length;
-        if (total > maxBytes) {
+        if (total + value.length > maxBytes) {
+          if (stopAtLimit) {
+            const take = maxBytes - total;
+            if (take > 0) {
+              chunks.push(value.subarray(0, take));
+              total += take;
+            }
+            truncated = true;
+            await reader.cancel().catch(() => {});
+            break;
+          }
           await reader.cancel().catch(() => {});
-          throw new Error("This archive unpacks past the safety size limit.");
+          throw new Error("This file is too large to open here.");
         }
+        total += value.length;
         chunks.push(value);
       }
     }
@@ -121,13 +177,15 @@ async function inflateRawBounded(compressed: Uint8Array, maxBytes: number): Prom
     out.set(c, pos);
     pos += c.length;
   }
-  return out;
+  return { bytes: out, truncated };
 }
 
 export interface OpenZipOptions {
   maxEntries?: number;
   /** When true (e.g. archive listing only), truncate cleanly at maxEntries instead of failing on large archives. */
   truncateEntries?: boolean;
+  /** When true (e.g. bounded prefix streaming for XLSX), rely on actual per-entry and total unpacked caps instead of rejecting declared central-directory sizes upfront. */
+  allowLargeDeclared?: boolean;
 }
 
 /** Parse a ZIP central directory without decompressing entries. */
@@ -137,6 +195,7 @@ export function openZip(data: Uint8Array, maxEntriesOrOpts: number | OpenZipOpti
     : maxEntriesOrOpts;
   const maxEntries = opts.maxEntries ?? MAX_ZIP_ENTRIES;
   const truncateEntries = Boolean(opts.truncateEntries);
+  const allowLargeDeclared = Boolean(opts.allowLargeDeclared);
 
   if (data.length < 22) {
     throw new Error("This file is not a valid archive.");
@@ -191,8 +250,8 @@ export function openZip(data: Uint8Array, maxEntriesOrOpts: number | OpenZipOpti
     const rawName = dec.decode(data.subarray(nameStart, nameEnd)).replace(/\\/g, "/");
     if (!rawName.split("/").includes("..")) {
       declaredTotal += uncompressedSize;
-      if (!truncateEntries && declaredTotal > MAX_ZIP_TOTAL_BYTES * 2) {
-        throw new Error("This archive unpacks past the safety size limit.");
+      if (!truncateEntries && !allowLargeDeclared && declaredTotal > MAX_ZIP_TOTAL_BYTES * 2) {
+        throw new Error("This file is too large to open here.");
       }
       entries.push({
         name: rawName.replace(/^\/+/, ""),
