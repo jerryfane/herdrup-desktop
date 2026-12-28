@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -368,5 +367,3 @@ type memPins map[string]string
 
 func (m memPins) Pin(addr string) (string, bool, error) { fp, ok := m[addr]; return fp, ok, nil }
 func (m memPins) SetPin(addr, fp string) error          { m[addr] = fp; return nil }
-
-var _ = strconv.Itoa
