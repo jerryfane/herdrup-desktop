@@ -147,6 +147,7 @@ type interaction struct {
 	terminalCtx         context.Context
 	pollVisible         *atomic.Bool
 	pollNudge           chan struct{}
+	pollVisSeq          uint64
 	composer            *gramstore.Composer
 	topicComposers      map[string]*gramstore.Composer
 	recipient           string
@@ -1077,10 +1078,12 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		nudge := make(chan struct{}, 1)
 		v.pollVisible = visible
 		v.pollNudge = nudge
+		v.pollVisSeq = 0
 		startPaneReadPoller(ctx, client, paneID, *pollInitial, pollCols, pollRows, token, streamID, visible, nudge, emitTerminalEvent)
 	} else {
 		v.pollVisible = nil
 		v.pollNudge = nil
+		v.pollVisSeq = 0
 		// Start draining pane.stream immediately before opening pane.input.stream,
 		// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
 		startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
@@ -1100,8 +1103,10 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 }
 
 // SetTerminalVisible pauses or resumes pane.read polling when the terminal
-// surface is hidden or shown. No-op for streaming terminals.
-func (d *Desk) SetTerminalVisible(token, streamID string, visible bool) {
+// surface is hidden or shown. Calls with a sequence number older than or equal
+// to the last applied call for this stream are ignored so out-of-order hides
+// cannot freeze a visible terminal. No-op for streaming terminals.
+func (d *Desk) SetTerminalVisible(token, streamID string, visible bool, seq uint64) {
 	v, err := d.terminalView(token)
 	if err != nil {
 		return
@@ -1110,6 +1115,13 @@ func (d *Desk) SetTerminalVisible(token, streamID string, visible bool) {
 	if v.terminalID != streamID || v.pollVisible == nil {
 		v.mu.Unlock()
 		return
+	}
+	if seq > 0 && seq <= v.pollVisSeq {
+		v.mu.Unlock()
+		return
+	}
+	if seq > 0 {
+		v.pollVisSeq = seq
 	}
 	prev := v.pollVisible.Swap(visible)
 	nudge := v.pollNudge

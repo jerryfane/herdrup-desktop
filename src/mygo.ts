@@ -3512,7 +3512,7 @@ export const Desk = {
    * SetTerminalVisible pauses or resumes pane.read polling when the terminal
    * surface is hidden or shown. No-op for streaming terminals.
    */
-  setTerminalVisible: bind<[string, string, boolean], void>("Desk.SetTerminalVisible", (token: string, streamID: string, visible: boolean) => [token, streamID, visible]),
+  setTerminalVisible: bind<[string, string, boolean, number], void>("Desk.SetTerminalVisible", (token: string, streamID: string, visible: boolean, seq: number) => [token, streamID, visible, seq]),
   /**
    * SettingsAccountMenu snapshots one account. A menu selection is only an intent;
    * the actual mutation still requires a current Settings token and confirmation.

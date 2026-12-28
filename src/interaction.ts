@@ -2784,10 +2784,12 @@ class Detail {
  private syncToolTerminalCapabilities() {
   this.toolTerminals?.setCapabilities(this.toolTerminalCapabilities());
  }
+ private terminalVisSeq = 0;
  private syncTerminalPollVisibility() {
   if (!this.terminalID || !deskOffers("setTerminalVisible")) return;
   const visible = !this.disposed && !this.reconnecting && this.terminalVisible && !isDocumentHidden();
-  void Desk.setTerminalVisible(this.token, this.terminalID, visible).catch(() => undefined);
+  const seq = ++this.terminalVisSeq;
+  void Desk.setTerminalVisible(this.token, this.terminalID, visible, seq).catch(() => undefined);
  }
  private placeTerminal(opts: { focus?: boolean } = {}) {
   const visible = this.terminalVisible;
