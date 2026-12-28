@@ -366,6 +366,17 @@ export interface AgentView {
    */
   askForm: boolean;
   /**
+   * ChatUnsupported is true when the host's capabilities are known and do
+   * not advertise agent_transcript (e.g. ordinary herdr), so agents open
+   * directly in the terminal without attempting agent.transcript.
+   */
+  chatUnsupported?: boolean;
+  /**
+   * ShareUnsupported is true when the host runs ordinary herdr without
+   * guest sharing support, so Share actions are hidden.
+   */
+  shareUnsupported?: boolean;
+  /**
    * TranscriptAgy: the host serves Antigravity CLI (agy) transcripts
    * (capabilities.agent_transcript && capabilities.transcript_agy).
    */
@@ -702,6 +713,11 @@ export interface ConnState {
   herdr: string;
   /** Live is true when events_v2 drives updates, false when polling. */
   live: boolean;
+  /**
+   * OrdinaryHerdr is true when the connected host runs upstream herdr
+   * without our fork's api-bridge (connected via remote-api-bridge).
+   */
+  ordinaryHerdr?: boolean;
   /** Demo is true while the app is showing the offline sample workspace. */
   demo?: boolean;
   guest?: GuestConnection;
@@ -2397,6 +2413,12 @@ export interface TerminalEvent {
    * stream_failed; herdr #410) and expects the app to open a new one.
    */
   reconnect?: boolean;
+  /**
+   * HostGrid: true when the host owns the terminal grid (e.g. ordinary herdr
+   * polled via pane.read without pane.set_pty_size). Sent on the polled reset
+   * frame so the client locks to the host's grid as data.
+   */
+  hostGrid?: boolean;
 }
 
 /**
@@ -3638,6 +3660,13 @@ export const Desk = {
    * pings at once; on makes a new ID.
    */
   setShareUsageCount: bind<[boolean], void>("Desk.SetShareUsageCount", (on: boolean) => [on]),
+  /**
+   * SetTerminalVisible pauses or resumes pane.read polling when the terminal
+   * surface is hidden or shown. Calls with a sequence number older than or equal
+   * to the last applied call for this stream are ignored so out-of-order hides
+   * cannot freeze a visible terminal. No-op for streaming terminals.
+   */
+  setTerminalVisible: bind<[string, string, boolean, number], void>("Desk.SetTerminalVisible", (token: string, streamID: string, visible: boolean, seq: number) => [token, streamID, visible, seq]),
   /**
    * SettingsAccountMenu snapshots one account. A menu selection is only an intent;
    * the actual mutation still requires a current Settings token and confirmation.

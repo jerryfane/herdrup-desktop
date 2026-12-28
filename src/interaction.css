@@ -118,6 +118,9 @@
 .agent-detail .composer-line-action, .composer-line-action { flex: none; padding: 0; border: 0; border-radius: 0; background: none; color: var(--color-text); font: inherit; cursor: pointer; }
 .agent-detail .composer-line-action:hover { text-decoration: underline; }
 .terminal-canvas { position: relative; flex: 1; min-height: 0; min-width: 0; padding: 0 8px; background: var(--color-ground-machine); overflow: hidden; }
+.terminal-canvas.host-grid-scroll { overflow: auto; }
+.terminal-canvas.host-grid-scroll .xterm { width: max-content; height: max-content; }
+.terminal-canvas.host-grid-scroll .xterm-viewport { background-color: var(--color-ground-machine); }
 .terminal-tools { font-size: 12px; }
 .terminal-tools input { width: 160px; }
 .terminal-key-row { position: absolute; left: 0; right: 0; bottom: var(--composer-height, 68px); display: flex; align-items: center; gap: 8px; height: 50px; }

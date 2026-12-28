@@ -1,0 +1,160 @@
+name: Ordinary herdr compatibility
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ordinary-herdr-compat
+  cancel-in-progress: false
+
+jobs:
+  ordinary-herdr:
+    name: Test against newest 3 stable herdrdev/herdr releases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run compatibility tests against newest 3 stable releases
+        id: compat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          WORKDIR=$(mktemp -d)
+          trap 'rm -rf "$WORKDIR"' EXIT
+
+          python3 - "$WORKDIR" <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys, urllib.request
+
+          workdir = pathlib.Path(sys.argv[1])
+          req = urllib.request.Request(
+              "https://api.github.com/repos/herdrdev/herdr/releases?per_page=20",
+              headers={"Accept": "application/vnd.github+json", "User-Agent": "herdrup-desktop-compat"},
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              releases = json.load(resp)
+
+          stable = [r for r in releases if not r.get("draft") and not r.get("prerelease")][:3]
+          if not stable:
+              print("No stable herdrdev/herdr releases found", file=sys.stderr)
+              sys.exit(1)
+
+          results = []
+          failed = False
+
+          for rel in stable:
+              tag = rel["tag_name"]
+              assets = rel.get("assets", [])
+              asset = next((a for a in assets if a["name"] == "herdr-linux-x86_64"), None)
+              if asset is None:
+                  results.append(f"- `{tag}`: FAIL (missing `herdr-linux-x86_64` asset)")
+                  failed = True
+                  continue
+
+              dest = workdir / f"herdr-{tag}"
+              urllib.request.urlretrieve(asset["browser_download_url"], dest)
+              dest.chmod(0o755)
+
+              # Verify published sha256 digest when provided by the release.
+              digest = (asset.get("digest") or "").strip()
+              if digest.startswith("sha256:"):
+                  want = digest.split(":", 1)[1].lower()
+                  got = hashlib.sha256(dest.read_bytes()).hexdigest().lower()
+                  if got != want:
+                      results.append(f"- `{tag}`: FAIL (checksum mismatch: got `{got}`, want `{want}`)")
+                      failed = True
+                      continue
+
+              env = os.environ.copy()
+              env["ORDINARY_HERDR_BIN"] = str(dest)
+              proc = subprocess.run(
+                  ["go", "test", "-v", "-count=1", "./internal/engine", "-run", "TestRealOrdinaryHerdrBinary"],
+                  env=env,
+                  capture_output=True,
+                  text=True,
+              )
+              print(f"=== {tag} (exit {proc.returncode}) ===")
+              print(proc.stdout)
+              if proc.stderr:
+                  print(proc.stderr, file=sys.stderr)
+              if proc.returncode == 0:
+                  results.append(f"- `{tag}`: PASS")
+              else:
+                  failed = True
+                  tail = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-15:])
+                  results.append(f"- `{tag}`: FAIL\n  ```text\n  {tail}\n  ```")
+
+          summary = "\n".join(results)
+          (workdir / "summary.md").write_text(summary, encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"failed={'true' if failed else 'false'}\n")
+              out.write("summary<<EOF\n" + summary + "\nEOF\n")
+          PY
+
+      - name: Open or update tracking issue on failure
+        if: always() && steps.compat.outputs.failed != ''
+        uses: actions/github-script@v7
+        env:
+          COMPAT_FAILED: ${{ steps.compat.outputs.failed }}
+          COMPAT_SUMMARY: ${{ steps.compat.outputs.summary }}
+        with:
+          script: |
+            const title = 'Ordinary herdr compatibility check failed';
+            const failed = process.env.COMPAT_FAILED === 'true';
+            const summary = process.env.COMPAT_SUMMARY || '';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 50,
+            });
+            const existing = issues.find(i => !i.pull_request && i.title === title);
+            if (failed) {
+              const body = [
+                'Scheduled compatibility check against the newest three stable releases of `herdrdev/herdr` failed.',
+                '',
+                summary,
+                '',
+                `Workflow run: ${runUrl}`,
+              ].join('\n');
+              if (existing) {
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  body,
+                });
+              } else {
+                await github.rest.issues.create({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  title,
+                  body,
+                });
+              }
+              core.setFailed('Ordinary herdr compatibility check failed');
+            } else if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body: `Compatibility check passed again for all three newest stable releases.\n\n${summary}\n\nWorkflow run: ${runUrl}`,
+              });
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                state: 'closed',
+              });
+            }

@@ -101,7 +101,26 @@ export class FakeElement extends Listened {
  parent: FakeElement | null = null;
  readonly children: FakeElement[] = [];
  readonly attributes = new Map<string, string>();
- readonly classList = { toggle() {}, add() {}, remove() {}, contains: (name: string) => this.className.split(" ").includes(name) };
+ readonly classList = {
+  add: (...names: string[]) => {
+   const set = new Set(this.className.split(/\s+/).filter(Boolean));
+   for (const n of names) if (n) set.add(n);
+   this.className = [...set].join(" ");
+  },
+  remove: (...names: string[]) => {
+   const set = new Set(this.className.split(/\s+/).filter(Boolean));
+   for (const n of names) set.delete(n);
+   this.className = [...set].join(" ");
+  },
+  toggle: (name: string, force?: boolean) => {
+   const has = this.className.split(/\s+/).filter(Boolean).includes(name);
+   const next = force ?? !has;
+   if (next) this.classList.add(name);
+   else this.classList.remove(name);
+   return next;
+  },
+  contains: (name: string) => this.className.split(/\s+/).includes(name),
+ };
  /** Inline style: properties set directly or with setProperty (custom properties too). */
  readonly style: Record<string, string> = Object.defineProperty({}, "setProperty", { value(this: Record<string, string>, name: string, value: string) { this[name] = value; } });
  readonly dataset: Record<string, string> = {};

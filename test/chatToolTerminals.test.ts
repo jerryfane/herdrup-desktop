@@ -915,4 +915,138 @@ describe("ChatToolTerminals", () => {
   expect(tablist).toMatch(/min-width:\s*min\(140px,\s*100%\)/);
   expect(emptyNote).toMatch(/flex:\s*1 0 100%/);
  });
+
+ test("shell terminals report visibility to pause polling when deselected or hidden", async () => {
+  handlers["Desk.Terminals"] = async () => ({
+   panes: [{ paneID: "pane-shell", label: "Shell", cwd: "/root" }],
+   supported: true,
+  });
+  handlers["Desk.OpenTerminalView"] = async () => ({ paneID: "pane-shell" });
+  handlers["Desk.StartTerminal"] = async () => undefined;
+  handlers["Desk.SetTerminalVisible"] = async () => undefined;
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "s1", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   agentCwd: "/root",
+   agentScopeDirs: ["/root"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  ctrl.setVisible(true);
+  await settle();
+
+  ctrl.selectTab("pane-shell");
+  await settle();
+
+  const visCalls = () => calls.filter(c => c.method === "Desk.SetTerminalVisible").map(c => ({ visible: c.args[2], seq: c.args[3] }));
+
+  // Switch away to agent tab -> shell must pause polling.
+  ctrl.selectTab("__agent__");
+  await settle();
+  expect(visCalls().some(c => c.visible === false)).toBe(true);
+
+  // Switch back -> shell resumes with higher sequence number.
+  const beforeShow = visCalls().length;
+  ctrl.selectTab("pane-shell");
+  await settle();
+  const afterShow = visCalls().slice(beforeShow);
+  expect(afterShow.length).toBeGreaterThan(0);
+  expect(afterShow.at(-1)!.visible).toBe(true);
+
+  // Hide panel -> shell pauses polling.
+  const beforeHide = visCalls().length;
+  ctrl.setVisible(false);
+  await settle();
+  const afterHide = visCalls().slice(beforeHide);
+  expect(afterHide.at(-1)!.visible).toBe(false);
+  expect(Number(afterHide.at(-1)!.seq)).toBeGreaterThan(Number(afterShow.at(-1)!.seq));
+
+  ctrl.dispose();
+ });
+
+ test("hostGrid on polled reset locks shell to remote grid and clears on a new non-hostGrid stream", async () => {
+  let token = "";
+  let streamID = "";
+  let sendHostGrid = true;
+  handlers["Desk.Terminals"] = async () => ({
+   panes: [{ paneID: "pane-shell", label: "Shell", cwd: "/root" }],
+   supported: true,
+  });
+  handlers["Desk.OpenTerminalView"] = async (_target: unknown, tok: unknown) => {
+   token = String(tok);
+   return { paneID: "pane-shell" };
+  };
+  handlers["Desk.StartTerminal"] = async (_tok: unknown, sid: unknown) => {
+   streamID = String(sid);
+   ctrl.handleTerminalEvent({
+    token,
+    streamID,
+    hostGrid: sendHostGrid,
+    frame: {
+     stream: "pane",
+     frame: "reset",
+     epoch: 1,
+     seq: 1,
+     cols: 120,
+     rows: 40,
+     data_b64: btoa("$ ready\r\n"),
+    },
+   });
+  };
+  handlers["Desk.StopTerminal"] = async () => undefined;
+  handlers["Desk.TerminalSize"] = async () => undefined;
+  handlers["Desk.SetTerminalVisible"] = async () => undefined;
+
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "s1", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   agentCwd: "/root",
+   agentScopeDirs: ["/root"],
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {},
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  ctrl.setVisible(true);
+  await settle();
+
+  ctrl.selectTab("pane-shell");
+  await settle();
+
+  // First stream had hostGrid=true: must NOT call Desk.TerminalSize and must enable host-grid-scroll.
+  expect(calls.filter(c => c.method === "Desk.TerminalSize").length).toBe(0);
+  const canvas = (ctrl.element as unknown as FakeElement).querySelector(".ctt-shell-canvas")!;
+  expect(canvas.classList.contains("host-grid-scroll")).toBe(true);
+
+  // A polled picture does not carry the real cursor: typing must not pull the reader to where xterm's ends up.
+  Object.assign(canvas, { clientHeight: 300, clientWidth: 374, scrollTop: 233, scrollLeft: 250 });
+  mountedTerms.at(-1)!.onData.forEach(cb => cb("a"));
+  expect([(canvas as any).scrollTop, (canvas as any).scrollLeft]).toEqual([233, 250]);
+
+  // Now host gains resizing; reconnect opens a new stream with hostGrid=false.
+  sendHostGrid = false;
+  const reconnectBtn = (ctrl.element as unknown as FakeElement).querySelector(".ctt-reconnect") as FakeElement | null;
+  if (reconnectBtn) {
+   reconnectBtn.dispatchEvent({ type: "click" });
+  } else {
+   ctrl.handleTerminalEvent({ token, streamID, error: "stream ended", reconnect: true });
+  }
+  await settle();
+
+  expect(canvas.classList.contains("host-grid-scroll")).toBe(false);
+  expect(calls.filter(c => c.method === "Desk.TerminalSize").length).toBeGreaterThan(0);
+
+  ctrl.dispose();
+ });
 });

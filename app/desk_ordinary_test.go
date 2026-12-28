@@ -1,0 +1,753 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
+)
+
+func TestOrdinaryHerdrConnectsAndPollsTerminal(t *testing.T) {
+	// Speed up polling intervals for a deterministic, fast test.
+	origFast, origCalm, origNudge := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
+	panePollFastInterval = 25 * time.Millisecond
+	panePollCalmSteps = []time.Duration{40 * time.Millisecond, 60 * time.Millisecond, 80 * time.Millisecond}
+	panePollNudgeDelay = 5 * time.Millisecond
+	t.Cleanup(func() {
+		panePollFastInterval = origFast
+		panePollCalmSteps = origCalm
+		panePollNudgeDelay = origNudge
+	})
+
+	var (
+		mu          sync.Mutex
+		screenRev   uint64 = 1
+		screenText         = "$ ready\n"
+		readCount   atomic.Int32
+		sentInputs  []string
+		eventsMu    sync.Mutex
+		termEvents  []TerminalEvent
+		eventNotify = make(chan struct{}, 32)
+	)
+
+	origEmit := emitTerminalEvent
+	emitTerminalEvent = func(ev TerminalEvent) {
+		eventsMu.Lock()
+		termEvents = append(termEvents, ev)
+		eventsMu.Unlock()
+		select {
+		case eventNotify <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { emitTerminalEvent = origEmit })
+
+	d, srv := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{
+						"live_handoff":                 true,
+						"endpoint_protocol_generation": 1,
+						"surface_interest":             true,
+					},
+				}, nil
+			case "agent.list":
+				return map[string]any{
+					"type": "agent_list",
+					"agents": []map[string]any{{
+						"pane_id": "w1:p1",
+						"name":    "atlas",
+						"agent":   "omp",
+						"status":  "idle",
+						"cwd":     "/tmp/demo",
+					}},
+				}, nil
+			case "pane.read":
+				readCount.Add(1)
+				mu.Lock()
+				rev, txt := screenRev, screenText
+				mu.Unlock()
+				return map[string]any{
+					"type": "pane_read",
+					"read": map[string]any{
+						"pane_id":      "w1:p1",
+						"workspace_id": "w1",
+						"tab_id":       "t1",
+						"source":       "visible",
+						"format":       "ansi",
+						"revision":     rev,
+						"text":         txt,
+						"truncated":    false,
+					},
+				}, nil
+			case "pane.send_text":
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(params, &p)
+				mu.Lock()
+				sentInputs = append(sentInputs, p.Text)
+				screenRev++
+				screenText += p.Text
+				mu.Unlock()
+				return map[string]any{"type": "ok"}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+	_ = srv
+
+	b := d.Board()
+	if b == nil || b.Board.Total == 0 {
+		t.Fatal("expected agents on board from ordinary herdr")
+	}
+	st := d.State()
+	if st.Phase != "connected" || !st.OrdinaryHerdr {
+		t.Fatalf("state = %+v, want connected with OrdinaryHerdr=true", st)
+	}
+
+	// Agent without chat support opens with ChatUnsupported=true and ShareUnsupported=true.
+	view, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "tok1")
+	if err != nil {
+		t.Fatalf("OpenAgentView failed: %v", err)
+	}
+	if !view.ChatUnsupported || !view.ShareUnsupported {
+		t.Fatalf("got ChatUnsupported=%v ShareUnsupported=%v, want both true", view.ChatUnsupported, view.ShareUnsupported)
+	}
+
+	// StartTerminal falls back from unsupported pane.stream to pane.read polling.
+	if err := d.StartTerminal("tok1", "stream1"); err != nil {
+		t.Fatalf("StartTerminal failed on ordinary herdr: %v", err)
+	}
+
+	waitForFrames := func(want int) []TerminalEvent {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			eventsMu.Lock()
+			n := len(termEvents)
+			out := append([]TerminalEvent(nil), termEvents...)
+			eventsMu.Unlock()
+			if n >= want {
+				return out
+			}
+			select {
+			case <-eventNotify:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %d terminal events, got %d", want, n)
+			}
+		}
+	}
+
+	// Initial reset frame arrives immediately with HostGrid=true and CRLF-normalized screen.
+	evs := waitForFrames(1)
+	if !evs[0].HostGrid || evs[0].Frame == nil || evs[0].Frame.Frame != "reset" || evs[0].Frame.DataB64 == nil {
+		t.Fatalf("first event = %+v, want HostGrid=true reset frame with data", evs[0])
+	}
+	decoded, _ := base64.StdEncoding.DecodeString(*evs[0].Frame.DataB64)
+	if string(decoded) != "$ ready\r\n" {
+		t.Fatalf("initial screen = %q, want %q", string(decoded), "$ ready\r\n")
+	}
+
+	// TerminalSize is a no-op on polled streams because HostGrid=true already tells the client.
+	if err := d.TerminalSize(context.Background(), "tok1", "stream1", 80, 24); err != nil {
+		t.Fatalf("TerminalSize returned unexpected error on polled stream: %v", err)
+	}
+
+	// Typing sends via pane.send_text and nudges the poller to emit the updated screen.
+	if err := d.TerminalInput(context.Background(), "tok1", "stream1", "hi\n"); err != nil {
+		t.Fatalf("TerminalInput failed: %v", err)
+	}
+	evs = waitForFrames(2)
+	if evs[1].Frame == nil || evs[1].Frame.Frame != "data" || evs[1].Frame.DataB64 == nil {
+		t.Fatalf("second event = %+v, want data redraw frame", evs[1])
+	}
+	decoded2, _ := base64.StdEncoding.DecodeString(*evs[1].Frame.DataB64)
+	if !strings.Contains(string(decoded2), "hi") {
+		t.Fatalf("updated screen %q did not include typed text", string(decoded2))
+	}
+
+	// Hiding the terminal pauses pane.read polling completely.
+	d.SetTerminalVisible("tok1", "stream1", false, 1)
+	time.Sleep(60 * time.Millisecond)
+	pausedAt := readCount.Load()
+	time.Sleep(120 * time.Millisecond)
+	if got := readCount.Load(); got != pausedAt {
+		t.Fatalf("poller kept calling pane.read while hidden: before=%d after=%d", pausedAt, got)
+	}
+
+	// SettingsServerUpdate reports ordinaryHerdr=true cleanly.
+	if err := d.OpenSettings(b.MachineID, b.Session, "set1"); err != nil {
+		t.Fatalf("OpenSettings failed: %v", err)
+	}
+	raw, err := d.SettingsServerUpdate(context.Background(), "set1", true)
+	if err != nil {
+		t.Fatalf("SettingsServerUpdate failed: %v", err)
+	}
+	var upd serverUpdateState
+	if err := json.Unmarshal([]byte(raw), &upd); err != nil {
+		t.Fatalf("unmarshal update state: %v", err)
+	}
+	if !upd.OrdinaryHerdr || !upd.Known || upd.Version != "0.9.5" {
+		t.Fatalf("update state = %+v, want OrdinaryHerdr=true Known=true Version=0.9.5", upd)
+	}
+
+	d.StopTerminal("tok1", "stream1")
+}
+
+func TestOrdinaryHerdrUpgradeWhileConnected(t *testing.T) {
+	var upgraded atomic.Bool
+	d, srv := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				if upgraded.Load() {
+					return map[string]any{
+						"type": "pong", "version": "0.9.6", "protocol": 22,
+						"capabilities": map[string]any{
+							"api_bridge_multi": true,
+							"server_update":    false,
+							"agent_transcript": true,
+						},
+					}, nil
+				}
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{
+						"live_handoff": true,
+					},
+				}, nil
+			case "agent.list":
+				return map[string]any{"type": "agent_list", "agents": []map[string]any{}}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	b := d.Board()
+	if b == nil {
+		t.Fatal("expected board")
+	}
+	if !d.State().OrdinaryHerdr {
+		t.Fatalf("initial state = %+v, want OrdinaryHerdr=true", d.State())
+	}
+	if err := d.OpenSettings(b.MachineID, b.Session, "set-upg"); err != nil {
+		t.Fatalf("OpenSettings: %v", err)
+	}
+
+	// Host upgrades to our fork while the app stays connected.
+	srv.UpgradeToFork()
+	upgraded.Store(true)
+
+	raw, err := d.SettingsServerUpdate(context.Background(), "set-upg", true)
+	if err != nil {
+		t.Fatalf("SettingsServerUpdate: %v", err)
+	}
+	var upd serverUpdateState
+	if err := json.Unmarshal([]byte(raw), &upd); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if upd.Version != "0.9.6" {
+		t.Fatalf("version = %q, want 0.9.6", upd.Version)
+	}
+	if upd.OrdinaryHerdr {
+		t.Fatalf("first refresh after upgrade still reported OrdinaryHerdr=true: %+v", upd)
+	}
+	// The new watch publishes state and capabilities from one answer, and
+	// Settings can be opened again on it.
+	deadline := time.Now().Add(5 * time.Second)
+	for d.State().OrdinaryHerdr {
+		if time.Now().After(deadline) {
+			t.Fatalf("ConnState still has OrdinaryHerdr=true after upgrade refresh: %+v", d.State())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for {
+		d.mu.Lock()
+		caps := d.link.caps
+		d.mu.Unlock()
+		if herdrapi.CapabilityAgentTranscript.Supported(caps) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("capabilities still from before the upgrade: %+v", caps)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := d.OpenSettings(b.MachineID, b.Session, "set-after"); err != nil {
+		t.Fatalf("OpenSettings after the upgrade: %v", err)
+	}
+	if _, err := d.SettingsServerUpdate(context.Background(), "set-after", true); err != nil {
+		t.Fatalf("SettingsServerUpdate after the upgrade: %v", err)
+	}
+}
+
+func TestOrdinaryHerdrPolledTerminalCarriesRemoteGrid(t *testing.T) {
+	origFast, origCalm, origNudge := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
+	panePollFastInterval = 25 * time.Millisecond
+	panePollCalmSteps = []time.Duration{40 * time.Millisecond, 60 * time.Millisecond}
+	panePollNudgeDelay = 5 * time.Millisecond
+	t.Cleanup(func() {
+		panePollFastInterval = origFast
+		panePollCalmSteps = origCalm
+		panePollNudgeDelay = origNudge
+	})
+
+	var (
+		mu          sync.Mutex
+		screenRev   uint64 = 1
+		screenText         = "$ ready\n"
+		paneWidth   uint16 = 120
+		paneHeight  uint16 = 40
+		eventsMu    sync.Mutex
+		termEvents  []TerminalEvent
+		eventNotify = make(chan struct{}, 32)
+	)
+
+	origEmit := emitTerminalEvent
+	emitTerminalEvent = func(ev TerminalEvent) {
+		eventsMu.Lock()
+		termEvents = append(termEvents, ev)
+		eventsMu.Unlock()
+		select {
+		case eventNotify <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { emitTerminalEvent = origEmit })
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{
+					"type": "agent_list",
+					"agents": []map[string]any{{
+						"pane_id": "w1:p1", "name": "atlas", "agent": "omp", "status": "idle", "cwd": "/tmp/demo",
+					}},
+				}, nil
+			case "pane.layout":
+				mu.Lock()
+				w, h := paneWidth, paneHeight
+				mu.Unlock()
+				return map[string]any{
+					"type": "pane_layout",
+					"layout": map[string]any{
+						"workspace_id": "w1", "tab_id": "t1", "focused_pane_id": "w1:p1", "zoomed": false,
+						"area":   map[string]any{"x": 0, "y": 0, "width": w, "height": h},
+						"splits": []any{},
+						"panes": []map[string]any{{
+							"pane_id": "w1:p1", "focused": true,
+							"rect": map[string]any{"x": 0, "y": 0, "width": w, "height": h},
+						}},
+					},
+				}, nil
+			case "pane.read":
+				mu.Lock()
+				rev, txt := screenRev, screenText
+				mu.Unlock()
+				return map[string]any{
+					"type": "pane_read",
+					"read": map[string]any{
+						"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1",
+						"source": "visible", "format": "ansi", "revision": rev, "text": txt, "truncated": false,
+					},
+				}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "tok-grid"); err != nil {
+		t.Fatalf("OpenAgentView: %v", err)
+	}
+	if err := d.StartTerminal("tok-grid", "stream-grid"); err != nil {
+		t.Fatalf("StartTerminal: %v", err)
+	}
+	defer d.StopTerminal("tok-grid", "stream-grid")
+
+	waitForFrames := func(want int) []TerminalEvent {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			eventsMu.Lock()
+			n := len(termEvents)
+			out := append([]TerminalEvent(nil), termEvents...)
+			eventsMu.Unlock()
+			if n >= want {
+				return out
+			}
+			select {
+			case <-eventNotify:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %d terminal events, got %d", want, n)
+			}
+		}
+	}
+
+	evs := waitForFrames(1)
+	f0 := evs[0].Frame
+	if !evs[0].HostGrid || f0 == nil || f0.Frame != "reset" || f0.Cols == nil || f0.Rows == nil || *f0.Cols != 120 || *f0.Rows != 40 {
+		t.Fatalf("reset event = %+v (frame=%+v), want HostGrid=true cols=120 rows=40", evs[0], f0)
+	}
+
+	// TerminalSize is a no-op on polled streams; HostGrid=true on the reset frame locks the grid.
+	if err := d.TerminalSize(context.Background(), "tok-grid", "stream-grid", 80, 24); err != nil {
+		t.Fatalf("TerminalSize returned unexpected error on polled stream: %v", err)
+	}
+
+	// When the remote pane resizes and redraws, a resize frame must precede the data frame.
+	mu.Lock()
+	paneWidth, paneHeight = 100, 30
+	screenRev++
+	screenText = "$ resized\n"
+	mu.Unlock()
+
+	evs = waitForFrames(3)
+	if evs[1].Frame == nil || evs[1].Frame.Frame != "resize" || evs[1].Frame.Cols == nil || evs[1].Frame.Rows == nil || *evs[1].Frame.Cols != 100 || *evs[1].Frame.Rows != 30 {
+		t.Fatalf("second frame = %+v, want resize 100x30", evs[1].Frame)
+	}
+	if evs[2].Frame == nil || evs[2].Frame.Frame != "data" {
+		t.Fatalf("third frame = %+v, want data", evs[2].Frame)
+	}
+}
+
+func TestOrdinaryHerdrSetTerminalVisibleIgnoresStaleHide(t *testing.T) {
+	origFast, origCalm, origNudge := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
+	panePollFastInterval = 25 * time.Millisecond
+	panePollCalmSteps = []time.Duration{40 * time.Millisecond, 60 * time.Millisecond}
+	panePollNudgeDelay = 5 * time.Millisecond
+	t.Cleanup(func() {
+		panePollFastInterval = origFast
+		panePollCalmSteps = origCalm
+		panePollNudgeDelay = origNudge
+	})
+
+	var (
+		mu          sync.Mutex
+		screenRev   uint64 = 1
+		screenText         = "$ ready\n"
+		eventsMu    sync.Mutex
+		termEvents  []TerminalEvent
+		eventNotify = make(chan struct{}, 32)
+	)
+	origEmit := emitTerminalEvent
+	emitTerminalEvent = func(ev TerminalEvent) {
+		eventsMu.Lock()
+		termEvents = append(termEvents, ev)
+		eventsMu.Unlock()
+		select {
+		case eventNotify <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { emitTerminalEvent = origEmit })
+
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{
+					"type": "agent_list",
+					"agents": []map[string]any{{
+						"pane_id": "w1:p1", "name": "atlas", "agent": "omp", "status": "idle", "cwd": "/tmp/demo",
+					}},
+				}, nil
+			case "pane.read":
+				mu.Lock()
+				rev, txt := screenRev, screenText
+				mu.Unlock()
+				return map[string]any{
+					"type": "pane_read",
+					"read": map[string]any{
+						"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1",
+						"source": "visible", "format": "ansi", "revision": rev, "text": txt, "truncated": false,
+					},
+				}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	b := d.Board()
+	if _, err := d.OpenAgentView(AgentTarget{MachineID: b.MachineID, Session: b.Session, PaneID: "w1:p1"}, "tok-vis"); err != nil {
+		t.Fatalf("OpenAgentView: %v", err)
+	}
+	if err := d.StartTerminal("tok-vis", "stream-vis"); err != nil {
+		t.Fatalf("StartTerminal: %v", err)
+	}
+	defer d.StopTerminal("tok-vis", "stream-vis")
+
+	waitForFrames := func(want int) []TerminalEvent {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			eventsMu.Lock()
+			n := len(termEvents)
+			out := append([]TerminalEvent(nil), termEvents...)
+			eventsMu.Unlock()
+			if n >= want {
+				return out
+			}
+			select {
+			case <-eventNotify:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %d terminal events, got %d", want, n)
+			}
+		}
+	}
+
+	waitForFrames(1)
+	// Hide (seq 1) and show (seq 2) arrive out of order: show first, then stale hide.
+	d.SetTerminalVisible("tok-vis", "stream-vis", true, 2)
+	d.SetTerminalVisible("tok-vis", "stream-vis", false, 1)
+
+	mu.Lock()
+	screenRev++
+	screenText = "$ still-alive\n"
+	mu.Unlock()
+
+	evs := waitForFrames(2)
+	if evs[1].Frame == nil || evs[1].Frame.Frame != "data" {
+		t.Fatalf("expected poller to keep running after stale hide, got %+v", evs[1])
+	}
+}
+
+func TestOrdinaryHerdrReconnectPreservesFlag(t *testing.T) {
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{"type": "agent_list", "agents": []map[string]any{}}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	if !d.State().OrdinaryHerdr {
+		t.Fatalf("initial state = %+v, want OrdinaryHerdr=true", d.State())
+	}
+
+	// Drop the underlying SSH connection so Desk.run enters error/connecting reconnect.
+	d.mu.Lock()
+	bc := d.link.client
+	d.mu.Unlock()
+	_ = bc.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	sawDrop := false
+	for time.Now().Before(deadline) {
+		s := d.State()
+		if s.Phase == "error" || s.Phase == "connecting" {
+			sawDrop = true
+			if !s.OrdinaryHerdr {
+				t.Fatalf("reconnect state %+v lost OrdinaryHerdr=true", s)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawDrop {
+		t.Fatal("timed out waiting for reconnect state after closing SSH")
+	}
+}
+
+func TestResolveRemotePaneGrid(t *testing.T) {
+	mkList := func(paneID string, viewportRows uint64) *herdrapi.ResponseResultPaneList {
+		return &herdrapi.ResponseResultPaneList{
+			Panes: []herdrapi.PaneInfo{{
+				PaneID: paneID,
+				Scroll: &herdrapi.PaneScrollInfo{ViewportRows: viewportRows},
+			}},
+		}
+	}
+	mkLayout := func(paneID string, zoomed bool, focused string, areaW, areaH, rectW, rectH uint16) *herdrapi.ResponseResultPaneLayout {
+		return &herdrapi.ResponseResultPaneLayout{
+			Layout: herdrapi.PaneLayoutSnapshot{
+				FocusedPaneID: focused,
+				Zoomed:        zoomed,
+				Area:          herdrapi.PaneLayoutRect{Width: areaW, Height: areaH},
+				Panes: []herdrapi.PaneLayoutPane{{
+					PaneID: paneID,
+					Rect:   herdrapi.PaneLayoutRect{Width: rectW, Height: rectH},
+				}},
+			},
+		}
+	}
+
+	cases := []struct {
+		name     string
+		list     *herdrapi.ResponseResultPaneList
+		layout   *herdrapi.ResponseResultPaneLayout
+		text     string
+		wantCols uint16
+		wantRows uint16
+	}{
+		{
+			name:     "unsplit no client",
+			list:     mkList("w1:p1", 40),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 120, 40),
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "split down no client keeps 40 rows and area width 120",
+			list:     mkList("w1:p1", 40),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 60, 20),
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "split right no client keeps area width 120 when unresized",
+			list:     mkList("w1:p1", 40),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 60, 40),
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "split pane with borders uses rect width and viewport rows",
+			list:     mkList("w1:p2", 38),
+			layout:   mkLayout("w1:p2", false, "w1:p1", 120, 40, 60, 40),
+			wantCols: 60, wantRows: 38,
+		},
+		{
+			name:     "zoomed pane with client uses area width and viewport rows",
+			list:     mkList("w1:p1", 47),
+			layout:   mkLayout("w1:p1", true, "w1:p1", 134, 49, 67, 25),
+			wantCols: 134, wantRows: 47,
+		},
+		{
+			name:     "wide pane keeps its lines on their rows",
+			list:     mkList("w1:p1", 49),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 624, 49, 624, 49),
+			text:     strings.Repeat("x", 599),
+			wantCols: 624, wantRows: 49,
+		},
+		{
+			name:     "layout unavailable falls back to 120 cols instead of 80",
+			list:     mkList("w1:p1", 40),
+			layout:   nil,
+			wantCols: 120, wantRows: 40,
+		},
+		{
+			name:     "wide ansi line prevents under-estimating columns",
+			list:     mkList("w1:p1", 23),
+			layout:   mkLayout("w1:p1", false, "w1:p1", 120, 40, 120, 40),
+			text:     "\x1b[32m" + strings.Repeat("x", 150) + "\x1b[0m\n",
+			wantCols: 150, wantRows: 23,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cols, rows := resolveRemotePaneGrid("w1:p1", tc.list, tc.layout, tc.text)
+			if tc.name == "split pane with borders uses rect width and viewport rows" {
+				cols, rows = resolveRemotePaneGrid("w1:p2", tc.list, tc.layout, tc.text)
+			}
+			if cols != tc.wantCols || rows != tc.wantRows {
+				t.Fatalf("resolveRemotePaneGrid = %dx%d, want %dx%d", cols, rows, tc.wantCols, tc.wantRows)
+			}
+		})
+	}
+}
+
+func TestOrdinaryHerdrNewLinkSameMachinePreservesFlag(t *testing.T) {
+	d, _ := federatedDesk(t, func(s *fakeherdr.Server) {
+		s.OrdinaryHerdr = true
+		s.Handle = func(method string, params json.RawMessage) (any, *fakeherdr.APIError) {
+			switch method {
+			case "ping":
+				return map[string]any{
+					"type": "pong", "version": "0.9.5", "protocol": 22,
+					"capabilities": map[string]any{"live_handoff": true},
+				}, nil
+			case "agent.list":
+				return map[string]any{"type": "agent_list", "agents": []map[string]any{}}, nil
+			default:
+				return nil, &fakeherdr.APIError{
+					Code:    "invalid_request",
+					Message: "invalid request: unknown variant `" + method + "`",
+				}
+			}
+		}
+	})
+
+	if !d.State().OrdinaryHerdr {
+		t.Fatalf("initial state = %+v, want OrdinaryHerdr=true", d.State())
+	}
+	b := d.Board()
+	if b == nil {
+		t.Fatal("expected board")
+	}
+
+	// Verify Desk remembered ordinaryHerdr for this machine ID and carries it
+	// onto a new link for the same machine, not a different machine.
+	d.mu.Lock()
+	sameKnown := d.ordinaryByMachine[b.MachineID]
+	otherKnown := d.ordinaryByMachine["other-machine-id"]
+	d.mu.Unlock()
+	if !sameKnown {
+		t.Fatalf("expected ordinaryByMachine[%q] = true", b.MachineID)
+	}
+	if otherKnown {
+		t.Fatal("ordinaryByMachine leaked to an unrelated machine ID")
+	}
+}
+
+func TestFormatPaneReadRedrawClearsBeforeLineAndStripsTrailingCR(t *testing.T) {
+	got := formatPaneReadRedraw("171\r\n172\r\r\n173")
+	if strings.Contains(got, "\x1b[K") {
+		t.Fatalf("redraw used EL 0 after line (erases last cell of full-width lines): %q", got)
+	}
+	if !strings.Contains(got, "\x1b[2K171\r\n\x1b[2K172\r\n\x1b[2K173") {
+		t.Fatalf("unexpected redraw sequence: %q", got)
+	}
+}

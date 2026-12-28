@@ -181,6 +181,12 @@ func (c *Client) learnCapability(reply []byte) {
 		return
 	}
 	supported := r.Result.Capabilities != nil && r.Result.Capabilities.APIBridgeMulti
+	if supported {
+		// Host now advertises api-bridge --multi (e.g. after updating from
+		// ordinary herdr to our fork): return to the fork's bridge path.
+		c.remoteBridge.Store(false)
+		c.bridgeSettled.Store(true)
+	}
 	p := &c.pool
 	p.mu.Lock()
 	defer p.mu.Unlock()

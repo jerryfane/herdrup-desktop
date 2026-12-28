@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
@@ -51,6 +52,13 @@ type AgentView struct {
 	// A guest's gate advertises no capabilities, so for a guest herdr's
 	// form_answerable on the pending ask decides alone.
 	AskForm bool `json:"askForm"`
+	// ChatUnsupported is true when the host's capabilities are known and do
+	// not advertise agent_transcript (e.g. ordinary herdr), so agents open
+	// directly in the terminal without attempting agent.transcript.
+	ChatUnsupported bool `json:"chatUnsupported,omitempty"`
+	// ShareUnsupported is true when the host runs ordinary herdr without
+	// guest sharing support, so Share actions are hidden.
+	ShareUnsupported bool `json:"shareUnsupported,omitempty"`
 	// TranscriptAgy: the host serves Antigravity CLI (agy) transcripts
 	// (capabilities.agent_transcript && capabilities.transcript_agy).
 	TranscriptAgy bool `json:"transcriptAgy,omitempty"`
@@ -138,6 +146,9 @@ type interaction struct {
 	terminalCancel      context.CancelFunc
 	terminalID          string
 	terminalCtx         context.Context
+	pollVisible         *atomic.Bool
+	pollNudge           chan struct{}
+	pollVisSeq          uint64
 	checkedFiles        map[string]string // file path asked for -> version whose resolved path was checked
 	composer            *gramstore.Composer
 	topicComposers      map[string]*gramstore.Composer
@@ -188,6 +199,10 @@ type TerminalEvent struct {
 	// Reconnect: herdr ended the stream on purpose (stream_stalled,
 	// stream_failed; herdr #410) and expects the app to open a new one.
 	Reconnect bool `json:"reconnect,omitempty"`
+	// HostGrid: true when the host owns the terminal grid (e.g. ordinary herdr
+	// polled via pane.read without pane.set_pty_size). Sent on the polled reset
+	// frame so the client locks to the host's grid as data.
+	HostGrid bool `json:"hostGrid,omitempty"`
 }
 
 // streamEndedForReconnect reports whether herdr ended a pane stream on
@@ -331,7 +346,9 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			WakeError:         wakeErr,
 			Guest:             l.guest != nil, GuestGram: l.guest != nil && l.guest.Features().Gram,
 			GuestOwner: guestOwner(l), GuestSelf: guestSelf(l),
-			AskForm: l.guest != nil || herdrapi.CapabilityAskForm.Supported(l.caps),
+			AskForm:          l.guest != nil || herdrapi.CapabilityAskForm.Supported(l.caps),
+			ChatUnsupported:  l.guest == nil && l.caps != nil && !herdrapi.CapabilityAgentTranscript.Supported(l.caps),
+			ShareUnsupported: l.guest == nil && l.client != nil && l.client.UsingRemoteBridge(),
 			TranscriptAgy: l.guest == nil &&
 				herdrapi.CapabilityAgentTranscript.Supported(l.caps) &&
 				l.transcriptAgy,
@@ -498,7 +515,400 @@ var (
 	terminalBatchWindow      = defaultTerminalBatchWindow
 	terminalBatchMaxBytes    = defaultTerminalBatchMaxBytes
 	emitTerminalEvent        = func(ev TerminalEvent) { _ = TerminalChanged.Broadcast(ev) }
+	// Adaptive polling cadence when pane.stream is unsupported (ordinary herdr).
+	panePollFastInterval = 350 * time.Millisecond
+	panePollCalmSteps    = []time.Duration{
+		500 * time.Millisecond,
+		1000 * time.Millisecond,
+		1500 * time.Millisecond,
+		2500 * time.Millisecond,
+	}
+	panePollNudgeDelay = 80 * time.Millisecond
 )
+
+func (v *interaction) nudgePoll() {
+	v.mu.Lock()
+	ch := v.pollNudge
+	v.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// normalizePaneReadANSI converts bare LF to CRLF so xterm starts every line
+// at column 0 when rendering a pane.read ANSI snapshot.
+func normalizePaneReadANSI(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.ReplaceAll(text, "\n", "\r\n")
+}
+
+// formatPaneReadRedraw redraws the visible screen in place without resetting
+// xterm state. Clearing each line with EL 2 before writing avoids erasing the
+// final cell of a full-width line (where xterm has pending wrap) and avoids
+// bare trailing CR wiping the line before EL 0.
+func formatPaneReadRedraw(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	var b strings.Builder
+	b.Grow(len(text) + len(lines)*6 + 20)
+	b.WriteString("\x1b[?25l\x1b[H")
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString("\x1b[2K")
+		b.WriteString(strings.TrimRight(line, "\r"))
+	}
+	b.WriteString("\x1b[J\x1b[?25h")
+	return b.String()
+}
+
+const (
+	defaultRemotePaneCols = 120
+	maxRemotePaneCols     = 1000 // the limits of TerminalSize
+	maxRemotePaneRows     = 500
+)
+
+// maxVisibleANSICols returns the maximum visible column width across lines of
+// an ANSI-formatted pane.read snapshot (skipping CSI/OSC/ESC sequences),
+// capped at maxRemotePaneCols.
+func maxVisibleANSICols(text string) uint16 {
+	var maxCols, cur int
+	i := 0
+	for i < len(text) {
+		b := text[i]
+		if b == '\r' {
+			i++
+			continue
+		}
+		if b == '\n' {
+			if cur > maxCols {
+				maxCols = cur
+			}
+			cur = 0
+			i++
+			continue
+		}
+		if b == 0x1b {
+			i++
+			if i >= len(text) {
+				break
+			}
+			switch text[i] {
+			case '[':
+				i++
+				for i < len(text) && (text[i] < 0x40 || text[i] > 0x7e) {
+					i++
+				}
+				if i < len(text) {
+					i++
+				}
+			case ']':
+				i++
+				for i < len(text) {
+					if text[i] == 0x07 {
+						i++
+						break
+					}
+					if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
+						i += 2
+						break
+					}
+					i++
+				}
+			default:
+				i++
+			}
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+		if r >= 0x1100 {
+			cur += 2
+		} else {
+			cur++
+		}
+	}
+	if cur > maxCols {
+		maxCols = cur
+	}
+	if maxCols > maxRemotePaneCols {
+		maxCols = maxRemotePaneCols
+	}
+	return uint16(maxCols)
+}
+
+// resolveRemotePaneGrid computes the remote pane's terminal grid from
+// pane.list (scroll.viewport_rows), pane.layout (area/rect/zoomed), and the
+// visible ANSI text. Rows always come from scroll.viewport_rows when present
+// because pane.layout rect reflects split geometry rather than the pane's PTY
+// size (especially when zoomed or split without an attached client). Columns
+// never go below the real width: use layout.area.width when zoomed or when
+// viewport_rows >= rect.height (an unresized split pane), fall back to
+// defaultRemotePaneCols (120) when layout has no width, and never go below the
+// widest visible line in text.
+func resolveRemotePaneGrid(paneID string, list *herdrapi.ResponseResultPaneList, layout *herdrapi.ResponseResultPaneLayout, text string) (uint16, uint16) {
+	var rows, cols uint16
+	if list != nil {
+		for _, p := range list.Panes {
+			if p.PaneID == paneID && p.Scroll != nil && p.Scroll.ViewportRows > 0 {
+				vr := p.Scroll.ViewportRows
+				if vr > maxRemotePaneRows {
+					vr = maxRemotePaneRows
+				}
+				rows = uint16(vr)
+				break
+			}
+		}
+	}
+	var rectW, rectH, areaW, areaH uint16
+	var zoomedFocused bool
+	if layout != nil {
+		areaW, areaH = layout.Layout.Area.Width, layout.Layout.Area.Height
+		zoomedFocused = layout.Layout.Zoomed && layout.Layout.FocusedPaneID == paneID
+		for _, p := range layout.Layout.Panes {
+			if p.PaneID == paneID {
+				rectW, rectH = p.Rect.Width, p.Rect.Height
+				break
+			}
+		}
+	}
+	if rows == 0 {
+		if zoomedFocused && areaH > 0 {
+			rows = areaH
+		} else if rectH > 0 {
+			rows = rectH
+		} else if areaH > 0 {
+			rows = areaH
+		}
+	}
+	if zoomedFocused && areaW > 0 {
+		cols = areaW
+	} else if rows > 0 && rectH > 0 && rows >= rectH && areaW > rectW {
+		cols = areaW
+	} else if rectW > 0 {
+		cols = rectW
+	} else if areaW > 0 {
+		cols = areaW
+	}
+	if rows > 0 && cols == 0 {
+		cols = defaultRemotePaneCols
+	}
+	if lineCols := maxVisibleANSICols(text); lineCols > cols {
+		cols = lineCols
+	}
+	if cols > maxRemotePaneCols {
+		cols = maxRemotePaneCols
+	}
+	return cols, rows
+}
+
+// fetchRemotePaneGrid queries the remote pane's real grid size from pane.list
+// (scroll.viewport_rows) and pane.layout (area/rect/zoomed).
+func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID, text string) (uint16, uint16) {
+	var listPtr *herdrapi.ResponseResultPaneList
+	if list, err := client.PaneList(ctx); err == nil {
+		listPtr = &list
+	}
+	var layoutPtr *herdrapi.ResponseResultPaneLayout
+	if layout, err := client.PaneLayout(ctx, paneID); err == nil {
+		layoutPtr = &layout
+	}
+	return resolveRemotePaneGrid(paneID, listPtr, layoutPtr, text)
+}
+
+// startPaneReadPoller polls pane.read (visible ANSI) when pane.stream is not
+// supported by the server. It emits the initial screen as a reset frame, then
+// redraws in place only when revision or text changes, slows down calmly when
+// idle, wakes promptly on input via nudge, and pauses completely while visible
+// is false.
+func startPaneReadPoller(
+	ctx context.Context,
+	client *engine.Client,
+	paneID string,
+	initial herdrapi.ResponseResultPaneRead,
+	initCols, initRows uint16,
+	token, streamID string,
+	visible *atomic.Bool,
+	nudge <-chan struct{},
+	emit func(TerminalEvent),
+) {
+	// Read once here: the poller outlives its caller, tests set these.
+	fastInterval, calmSteps, nudgeDelay := panePollFastInterval, panePollCalmSteps, panePollNudgeDelay
+	var seq uint64 = 1
+	lastRev := initial.Read.Revision
+	lastText := initial.Read.Text
+	curCols, curRows := initCols, initRows
+	initData := base64.StdEncoding.EncodeToString([]byte(normalizePaneReadANSI(lastText)))
+	resetFrame := &herdrapi.PaneStreamFrame{
+		Stream:  herdrapi.PaneStreamTag,
+		Frame:   herdrapi.PaneStreamFrameReset,
+		Epoch:   1,
+		Seq:     seq,
+		DataB64: &initData,
+	}
+	if curCols > 0 && curRows > 0 {
+		c, r := curCols, curRows
+		resetFrame.Cols = &c
+		resetFrame.Rows = &r
+	}
+	// Emit the initial reset frame synchronously before StartTerminal returns
+	// so the client learns hostGrid=true before its first fit/resize pass.
+	emit(TerminalEvent{
+		Token:    token,
+		StreamID: streamID,
+		Frame:    resetFrame,
+		HostGrid: true,
+	})
+
+	go func() {
+		idleStep := 0
+		nextDelay := fastInterval
+		format := herdrapi.ReadFormatAnsi
+
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			// Pause polling completely while the terminal is not visible.
+			if !visible.Load() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-nudge:
+					if visible.Load() {
+						idleStep = 0
+						nextDelay = fastInterval
+					} else {
+						continue
+					}
+				}
+			} else {
+				timer := time.NewTimer(nextDelay)
+				nudged := false
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-nudge:
+					timer.Stop()
+					nudged = true
+				case <-timer.C:
+				}
+				if nudged {
+					if !visible.Load() {
+						continue
+					}
+					idleStep = 0
+					if nudgeDelay > 0 {
+						settle := time.NewTimer(nudgeDelay)
+						select {
+						case <-ctx.Done():
+							settle.Stop()
+							return
+						case <-settle.C:
+						}
+					}
+				}
+			}
+
+			if ctx.Err() != nil || !visible.Load() {
+				continue
+			}
+
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			res, err := client.PaneRead(rctx, herdrapi.PaneReadParams{
+				PaneID: paneID,
+				Source: herdrapi.ReadSourceVisible,
+				Format: &format,
+			})
+			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				var api *bridge.APIError
+				if errors.As(err, &api) && (api.Code == "pane_not_found" || api.Code == "agent_not_found") {
+					emit(TerminalEvent{
+						Token:    token,
+						StreamID: streamID,
+						Frame: &herdrapi.PaneStreamFrame{
+							Stream: herdrapi.PaneStreamTag,
+							Frame:  herdrapi.PaneStreamFrameExited,
+							Epoch:  1,
+							Seq:    seq + 1,
+						},
+					})
+					return
+				}
+				// Transient read error: step back calmly.
+				if idleStep < len(calmSteps)-1 {
+					idleStep++
+				}
+				nextDelay = calmSteps[idleStep]
+				continue
+			}
+
+			if res.Read.Revision != lastRev || res.Read.Text != lastText {
+				gctx, gcancel := context.WithTimeout(ctx, 5*time.Second)
+				newCols, newRows := fetchRemotePaneGrid(gctx, client, paneID, res.Read.Text)
+				gcancel()
+				if ctx.Err() != nil {
+					return
+				}
+				if newCols > 0 && newRows > 0 && (newCols != curCols || newRows != curRows) {
+					curCols, curRows = newCols, newRows
+					seq++
+					c, r := curCols, curRows
+					emit(TerminalEvent{
+						Token:    token,
+						StreamID: streamID,
+						Frame: &herdrapi.PaneStreamFrame{
+							Stream: herdrapi.PaneStreamTag,
+							Frame:  herdrapi.PaneStreamFrameResize,
+							Epoch:  1,
+							Seq:    seq,
+							Cols:   &c,
+							Rows:   &r,
+						},
+					})
+				}
+				lastRev = res.Read.Revision
+				lastText = res.Read.Text
+				seq++
+				data := base64.StdEncoding.EncodeToString([]byte(formatPaneReadRedraw(lastText)))
+				emit(TerminalEvent{
+					Token:    token,
+					StreamID: streamID,
+					Frame: &herdrapi.PaneStreamFrame{
+						Stream:  herdrapi.PaneStreamTag,
+						Frame:   herdrapi.PaneStreamFrameData,
+						Epoch:   1,
+						Seq:     seq,
+						DataB64: &data,
+					},
+				})
+				idleStep = 0
+				nextDelay = fastInterval
+			} else {
+				if idleStep < len(calmSteps) {
+					nextDelay = calmSteps[idleStep]
+					if idleStep < len(calmSteps)-1 {
+						idleStep++
+					}
+				}
+			}
+		}
+	}()
+}
 
 type paneStreamRead struct {
 	frame *herdrapi.PaneStreamFrame
@@ -719,8 +1129,8 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 			return viewCtx.Err()
 		}
 	}
-	if v.terminalID != "" || v.stream != nil {
-		same := v.stream != nil && v.terminalID == streamID
+	if v.terminalID != "" || v.stream != nil || v.pollVisible != nil {
+		same := (v.stream != nil || v.pollVisible != nil) && v.terminalID == streamID
 		v.mu.Unlock()
 		if same {
 			return nil
@@ -746,6 +1156,26 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 
 	history := uint64(1000)
 	stream, err := client.PaneStream(ctx, herdrapi.PaneStreamParams{PaneID: paneID, ScrollbackLines: &history, ViewerID: &streamID})
+	var pollInitial *herdrapi.ResponseResultPaneRead
+	var pollCols, pollRows uint16
+	if err != nil {
+		var unsupported *engine.ErrUnsupported
+		if errors.As(err, &unsupported) {
+			format := herdrapi.ReadFormatAnsi
+			readRes, readErr := client.PaneRead(ctx, herdrapi.PaneReadParams{
+				PaneID: paneID,
+				Source: herdrapi.ReadSourceVisible,
+				Format: &format,
+			})
+			if readErr == nil {
+				pollInitial = &readRes
+				pollCols, pollRows = fetchRemotePaneGrid(ctx, client, paneID, readRes.Read.Text)
+				err = nil
+			} else {
+				err = readErr
+			}
+		}
+	}
 	if err != nil {
 		v.mu.Lock()
 		if v.terminalOpen == open {
@@ -769,7 +1199,9 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		}
 		v.mu.Unlock()
 		cancel()
-		_ = stream.Close()
+		if stream != nil {
+			_ = stream.Close()
+		}
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -779,9 +1211,20 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	v.stream = stream
 	v.terminalCtx = ctx
 	v.unconfirmedInputErr = nil
-	// Start draining pane.stream immediately before opening pane.input.stream,
-	// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
-	startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
+	var pollVisible *atomic.Bool
+	var pollNudge chan struct{}
+	if pollInitial != nil {
+		pollVisible = &atomic.Bool{}
+		pollVisible.Store(true)
+		pollNudge = make(chan struct{}, 1)
+		v.pollVisible = pollVisible
+		v.pollNudge = pollNudge
+		v.pollVisSeq = 0
+	} else {
+		v.pollVisible = nil
+		v.pollNudge = nil
+		v.pollVisSeq = 0
+	}
 	v.input = client.OpenPaneInputAsync(ctx, paneID, func(err error) {
 		if ctx.Err() != nil {
 			return
@@ -793,7 +1236,46 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		})
 	})
 	v.mu.Unlock()
+	if pollInitial != nil {
+		startPaneReadPoller(ctx, client, paneID, *pollInitial, pollCols, pollRows, token, streamID, pollVisible, pollNudge, emitTerminalEvent)
+	} else {
+		// Start draining pane.stream immediately before opening pane.input.stream,
+		// and open pane.input.stream asynchronously so StartTerminal never blocks on it.
+		startPaneStreamPump(ctx, stream, token, streamID, emitTerminalEvent)
+	}
 	return nil
+}
+
+// SetTerminalVisible pauses or resumes pane.read polling when the terminal
+// surface is hidden or shown. Calls with a sequence number older than or equal
+// to the last applied call for this stream are ignored so out-of-order hides
+// cannot freeze a visible terminal. No-op for streaming terminals.
+func (d *Desk) SetTerminalVisible(token, streamID string, visible bool, seq uint64) {
+	v, err := d.terminalView(token)
+	if err != nil {
+		return
+	}
+	v.mu.Lock()
+	if v.terminalID != streamID || v.pollVisible == nil {
+		v.mu.Unlock()
+		return
+	}
+	if seq > 0 && seq <= v.pollVisSeq {
+		v.mu.Unlock()
+		return
+	}
+	if seq > 0 {
+		v.pollVisSeq = seq
+	}
+	prev := v.pollVisible.Swap(visible)
+	nudge := v.pollNudge
+	v.mu.Unlock()
+	if visible && !prev && nudge != nil {
+		select {
+		case nudge <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (d *Desk) StopTerminal(token, streamID string) {
@@ -823,6 +1305,8 @@ func (d *Desk) StopTerminal(token, streamID string) {
 		v.terminalOpen = nil
 	}
 	v.stream = nil
+	v.pollVisible = nil
+	v.pollNudge = nil
 	v.terminalID, v.terminalCtx = "", nil
 	v.mu.Unlock()
 	if unconfirmed != nil {
@@ -886,9 +1370,13 @@ func (d *Desk) fencedTerminalText(ctx context.Context, token, streamID, text str
 	}
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
-	return v.withFencedPaneWrite(ctx, func() error {
+	err = v.withFencedPaneWrite(ctx, func() error {
 		return v.client.PaneSendText(ctx, target, text)
 	})
+	if err == nil {
+		v.nudgePoll()
+	}
+	return err
 }
 
 // TerminalPressEnter sends an explicit fenced CR (\r) for ChatView's inline
@@ -924,7 +1412,11 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
-	return input.Send(ctx, text)
+	err = input.Send(ctx, text)
+	if err == nil {
+		v.nudgePoll()
+	}
+	return err
 }
 
 func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, rows int) error {
@@ -932,17 +1424,21 @@ func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, r
 	if err != nil {
 		return err
 	}
-	if cols < 2 || cols > 1000 || rows < 1 || rows > 500 {
+	if cols < 2 || cols > maxRemotePaneCols || rows < 1 || rows > maxRemotePaneRows {
 		return errors.New("invalid terminal size")
 	}
 	v.mu.Lock()
 	terminalCtx := v.terminalCtx
+	polled := v.pollVisible != nil
 	if streamID != v.terminalID {
 		terminalCtx = nil
 	}
 	v.mu.Unlock()
 	if terminalCtx == nil {
 		return errors.New("terminal surface changed")
+	}
+	if polled {
+		return nil
 	}
 	target, err := v.viewTarget()
 	if err != nil {

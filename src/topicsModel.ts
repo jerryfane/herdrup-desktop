@@ -60,7 +60,9 @@ export function chatAvailableFor(
  guest: boolean,
  viewCaps: TranscriptCapabilities | boolean | undefined,
  guestChat: ({ available: boolean } & TranscriptCapabilities) | null | undefined,
+ chatUnsupported = false,
 ): boolean {
+ if (!guest && chatUnsupported) return false;
  if (ompHarness(harness)) return !guest || !!guestChat?.available;
  const caps: TranscriptCapabilities | undefined = typeof viewCaps === "boolean" ? { transcriptAgy: viewCaps } : viewCaps;
  if (agyHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptAgy) : !!caps?.transcriptAgy;

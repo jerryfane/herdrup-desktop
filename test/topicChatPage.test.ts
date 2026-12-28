@@ -3099,7 +3099,7 @@ test("each attachment call names the conversation on screen, right after a direc
  await settle();
  for (const method of ["PaneAttachFiles", "PanePickFiles", "PanePasteClipboard", "PaneRemoveAttachment", "PaneRetryAttachment"]) answers["Desk." + method] = () => true;
  const attachments = async (scope: string) => {
-  const input = doc.body.all().find(n => n.className === "chat-composer")!.all().find(n => n.tagName === "textarea")!;
+  const input = withClass(doc.body, "chat-composer")[0]!.all().find(n => n.tagName === "textarea")!;
   calls = [];
   doc.pointed = input;
   emit("mygo:file-drop", { paths: ["/Users/me/notes.pdf"], x: 40, y: 600 });

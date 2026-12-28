@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { ServerUpdateSettings, updateSuggestion } from "../src/settingsUpdates";
+import { settingsHostOffers } from "../src/shellModel";
 import { Desk } from "../src/mygo";
 import { NotSentError } from "../src/webguest/errors";
 
@@ -119,5 +120,35 @@ test("Try again disables the card's buttons while it runs, and only an apply rea
     rechecking.resolve();
     await settle();
     expect(button(root, "server-update-apply")).toEqual(["Update herdr", false]);
+  });
+});
+
+test("ordinary herdr shows no sidebar suggestion and one quiet line in machine settings", async () => {
+  const ordinary = state({ ordinaryHerdr: true, capabilities: { live_handoff: true } });
+  expect(updateSuggestion(ordinary, "Workstation")).toBeNull();
+  await withCard({ settingsServerUpdate: async () => JSON.stringify(ordinary) }, async ({ root }) => {
+    expect(root.hidden).toBe(false);
+    expect(root.className).toContain("settings-ordinary-extra");
+    expect(button(root, "server-ordinary-herdr-link")).toEqual(["Learn more", false]);
+  });
+});
+
+test("settingsHostOffers gates fork-only sections consistently in one place", () => {
+  const servedAll = { accounts: true, sharedAccess: true, serverUpdate: true };
+  expect(settingsHostOffers({ ordinaryHerdr: true }, servedAll, true, false, true, false)).toEqual({
+    accounts: false,
+    sharedAccess: false,
+    serverUpdate: true,
+    federation: false,
+    chatPreferences: false,
+    guestPrompts: false,
+  });
+  expect(settingsHostOffers({ ordinaryHerdr: false }, servedAll, true, false, true, false)).toEqual({
+    accounts: true,
+    sharedAccess: true,
+    serverUpdate: true,
+    federation: true,
+    chatPreferences: true,
+    guestPrompts: true,
   });
 });

@@ -18,6 +18,7 @@ export type UpdateCapabilities = Readonly<Record<string, unknown>>;
 export interface UpdateState {
   known: boolean; version: string; flow: string; code: string; message: string;
   forbidden: boolean; restartLater: boolean; missing: string[];
+  ordinaryHerdr?: boolean;
   capabilities?: UpdateCapabilities; check?: UpdateCheck; pending?: UpdateAttempt; attempt?: UpdateAttempt;
 }
 

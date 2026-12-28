@@ -55,6 +55,14 @@ type Server struct {
 	NoMultiStderr string
 	// NoAPIBridge emulates a herdr with no api-bridge subcommand at all.
 	NoAPIBridge bool
+	// OrdinaryHerdr emulates upstream herdrdev/herdr (e.g. v0.9.5): no
+	// `api-bridge` subcommand ("unknown command: api-bridge", exit 2), while
+	// `remote-api-bridge` forwards JSON-RPC requests and streams.
+	OrdinaryHerdr bool
+	// AllowRemoteBridge answers `herdr remote-api-bridge` with the normal
+	// request/stream handlers even when OrdinaryHerdr is false (like our
+	// fork, which ships both `api-bridge` and `remote-api-bridge`).
+	AllowRemoteBridge bool
 	// Frames emulates herdr's bridge from #407: `api-bridge --multi` answers
 	// bridge.hello itself, then writes every reply as frames of at most
 	// FrameBytes (16384 when 0), and honours bridge.cancel. FrameDelay, when
@@ -367,6 +375,9 @@ func (s *Server) exec(ctx context.Context, cmd string, ch ssh.Channel) int {
 		fmt.Fprintln(ch.Stderr(), "unsupported command")
 		return 2
 	}
+	s.mu.Lock()
+	ordinary, allowRemote := s.OrdinaryHerdr, s.AllowRemoteBridge
+	s.mu.Unlock()
 	switch args[0] {
 	case "machine":
 		return s.machineCommand(ch, session, args[1:])
@@ -374,12 +385,17 @@ func (s *Server) exec(ctx context.Context, cmd string, ch ssh.Channel) int {
 		return s.sessionCommand(ch, session, args[1:])
 	case "api-bridge":
 	case "remote-api-bridge":
-		if s.Duplex != nil && len(args) == 1 {
+		if len(args) == 1 && (s.Duplex != nil || ordinary || allowRemote) {
 			return s.duplex(ctx, ch, session)
 		}
 		fallthrough
 	default:
 		fmt.Fprintf(ch.Stderr(), "error: unrecognized subcommand '%s'\n", args[0])
+		return 2
+	}
+	if ordinary {
+		fmt.Fprintln(ch.Stderr(), "unknown command: api-bridge")
+		fmt.Fprintln(ch.Stderr(), "run 'herdr --help' for usage")
 		return 2
 	}
 	if s.NoAPIBridge {
@@ -453,8 +469,25 @@ func (s *Server) duplex(ctx context.Context, ch ssh.Channel, session string) int
 		return 0
 	}
 	s.record(Request{Method: req.Method, Session: session, Bytes: len(first)})
-	var mu sync.Mutex
-	s.Duplex(ctx, req.ID, req.Method, req.Params, read, func(line []byte) error { return writeRaw(ch, &mu, line) })
+	if s.Duplex != nil {
+		var mu sync.Mutex
+		s.Duplex(ctx, req.ID, req.Method, req.Params, read, func(line []byte) error { return writeRaw(ch, &mu, line) })
+		return 0
+	}
+	if f, ok := s.Streams[req.Method]; ok {
+		var mu sync.Mutex
+		f(ctx, req.ID, req.Params, func(line []byte) error { return writeRaw(ch, &mu, line) })
+		return 0
+	}
+	if req.Method == "events.subscribe" {
+		writeLine(ch, nil, map[string]any{"id": req.ID, "result": map[string]any{"type": "subscription_started"}})
+		if s.Events != nil {
+			var mu sync.Mutex
+			s.Events(ctx, func(line []byte) error { return writeRaw(ch, &mu, line) })
+		}
+		return 0
+	}
+	writeLine(ch, nil, s.reply(session, req))
 	return 0
 }
 
@@ -474,6 +507,14 @@ func (s *Server) sessionCommand(ch ssh.Channel, session string, args []string) i
 	}
 	fmt.Fprintln(ch, list)
 	return 0
+}
+
+// UpgradeToFork turns an ordinary herdr into ours while the fake is serving,
+// as an update of the machine does.
+func (s *Server) UpgradeToFork() {
+	s.mu.Lock()
+	s.OrdinaryHerdr, s.AllowRemoteBridge = false, true
+	s.mu.Unlock()
 }
 
 // SetSessionList changes SessionList while the fake is serving, as sessions

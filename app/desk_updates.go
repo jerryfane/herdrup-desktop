@@ -16,18 +16,19 @@ import (
 const updateMinCommitTime int64 = 1793108998
 
 type serverUpdateState struct {
-	Known        bool                                `json:"known"`
-	Capabilities *herdrapi.ServerCapabilities        `json:"capabilities,omitempty"`
-	Version      string                              `json:"version"`
-	Check        *herdrapi.ResponseResultUpdateCheck `json:"check,omitempty"`
-	Pending      *herdrapi.UpdateAttempt             `json:"pending,omitempty"`
-	Attempt      *herdrapi.UpdateAttempt             `json:"attempt,omitempty"`
-	Flow         string                              `json:"flow"`
-	Code         string                              `json:"code"`
-	Message      string                              `json:"message"`
-	RestartLater bool                                `json:"restartLater"`
-	Missing      []string                            `json:"missing"`
-	Forbidden    bool                                `json:"forbidden"`
+	Known         bool                                `json:"known"`
+	Capabilities  *herdrapi.ServerCapabilities        `json:"capabilities,omitempty"`
+	Version       string                              `json:"version"`
+	Check         *herdrapi.ResponseResultUpdateCheck `json:"check,omitempty"`
+	Pending       *herdrapi.UpdateAttempt             `json:"pending,omitempty"`
+	Attempt       *herdrapi.UpdateAttempt             `json:"attempt,omitempty"`
+	Flow          string                              `json:"flow"`
+	Code          string                              `json:"code"`
+	Message       string                              `json:"message"`
+	RestartLater  bool                                `json:"restartLater"`
+	Missing       []string                            `json:"missing"`
+	Forbidden     bool                                `json:"forbidden"`
+	OrdinaryHerdr bool                                `json:"ordinaryHerdr,omitempty"`
 }
 
 // An update belongs to the machine/session, not to a Settings sheet or SSH
@@ -106,14 +107,16 @@ func updateOffer(s serverUpdateState) bool {
 
 // refresh must be called under op. It never erases a running attempt; a
 // finished one stays until a newer build than it installed is offered.
-func (d *Desk) refreshUpdate(ctx context.Context, u *serverUpdate, client *engine.Client) error {
+func (d *Desk) refreshUpdate(ctx context.Context, u *serverUpdate, client *engine.Client, bc *bridge.Client) error {
 	pong, err := client.Ping(ctx)
 	if err != nil {
 		return err
 	}
+	ordinary := bc != nil && bc.UsingRemoteBridge()
 	u.mu.Lock()
-	u.state.Known, u.state.Capabilities, u.state.Version = true, pong.Capabilities, pong.Version
+	u.state.Known, u.state.Capabilities, u.state.Version, u.state.OrdinaryHerdr = true, pong.Capabilities, pong.Version, ordinary
 	u.mu.Unlock()
+	d.followHerdrKind(u, bc, ordinary)
 	if pong.Capabilities == nil || !pong.Capabilities.ServerUpdate {
 		return nil
 	}
@@ -162,10 +165,10 @@ func (d *Desk) SettingsServerUpdate(ctx context.Context, token string, refresh b
 	}
 	if refresh {
 		u.op.Lock()
+		defer u.op.Unlock()
 		ctx, cancel := viewRequest(ctx, view.ctx)
-		err = d.refreshUpdate(ctx, u, view.client)
+		err = d.refreshUpdate(ctx, u, view.client, view.at.client)
 		cancel()
-		u.op.Unlock()
 		if err != nil {
 			return "", err
 		}
@@ -263,7 +266,7 @@ func (d *Desk) RecheckSettingsServerUpdate(ctx context.Context, token string, lo
 	u.mu.Unlock()
 	ctx, cancel := viewRequest(ctx, view.ctx)
 	defer cancel()
-	if err = d.refreshUpdate(ctx, u, view.client); err != nil {
+	if err = d.refreshUpdate(ctx, u, view.client, view.at.client); err != nil {
 		u.mu.Lock()
 		u.state.Flow, u.state.Attempt = old.Flow, old.Attempt
 		u.mu.Unlock()
@@ -281,18 +284,44 @@ func (d *Desk) RecheckSettingsServerUpdate(ctx context.Context, token string, lo
 	return nil
 }
 
-func (d *Desk) updateClient(u *serverUpdate) *engine.Client {
+// followHerdrKind starts a new board watch when a refresh finds that the
+// machine changed between ordinary herdr and ours. The running watch holds the
+// capabilities from before; the new one publishes state, board and
+// capabilities from one answer. It waits for op, which the refresh holds:
+// Settings live as long as the watch, and the answer that found the change
+// must still reach them.
+func (d *Desk) followHerdrKind(u *serverUpdate, bc *bridge.Client, ordinary bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l := d.link
+	if l == nil || l.guest != nil || l.id != u.machine || sessionKey(l.session) != u.session || l.client != bc ||
+		l.restart == nil || d.state.Phase != "connected" || d.state.OrdinaryHerdr == ordinary {
+		return
+	}
+	watch, restart := l.watch, l.restart
+	go func() {
+		u.op.Lock()
+		defer u.op.Unlock()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.link == l && l.watch == watch {
+			restart()
+		}
+	}()
+}
+
+func (d *Desk) updateClient(u *serverUpdate) (*engine.Client, *bridge.Client) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	l := d.link
 	if l == nil || l.guest != nil || l.id != u.machine || sessionKey(l.session) != u.session {
-		return nil
+		return nil, nil
 	}
 	client, err := l.engineLocked()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return client
+	return client, l.client
 }
 
 func (d *Desk) followUpdate(u *serverUpdate) {
@@ -300,7 +329,7 @@ func (d *Desk) followUpdate(u *serverUpdate) {
 	for {
 		answered, other := false, false
 		var attempt *herdrapi.UpdateAttempt
-		if client := d.updateClient(u); client != nil {
+		if client, _ := d.updateClient(u); client != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			status, err := client.UpdateStatus(ctx)
 			cancel()
@@ -317,10 +346,10 @@ func (d *Desk) followUpdate(u *serverUpdate) {
 				u.mu.Unlock()
 				// Refresh the running build/capabilities after the handoff. The
 				// old connection is never reused and a different host is ignored.
-				if client := d.updateClient(u); client != nil {
+				if client, bc := d.updateClient(u); client != nil {
 					u.op.Lock()
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					_ = d.refreshUpdate(ctx, u, client)
+					_ = d.refreshUpdate(ctx, u, client, bc)
 					cancel()
 					u.op.Unlock()
 				}

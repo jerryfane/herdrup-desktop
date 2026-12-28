@@ -137,6 +137,12 @@ type conn struct {
 	done        chan struct{}
 	pool        pool
 	lastInbound *atomic.Int64
+	// remoteBridge is true when this host's herdr has no `api-bridge`
+	// subcommand and requests must ride `remote-api-bridge` instead.
+	// bridgeSettled is true once oneShot or a ping has determined whether
+	// `api-bridge` is present on this connection.
+	remoteBridge  atomic.Bool
+	bridgeSettled atomic.Bool
 	// fileSlots bounds concurrent SSH file-read exec channels on this connection.
 	fileSlotsOnce sync.Once
 	fileSlots     chan struct{}
@@ -146,6 +152,10 @@ type conn struct {
 	hostKey  ssh.PublicKey
 	hostAddr string
 }
+
+// UsingRemoteBridge reports whether this host is using `remote-api-bridge`
+// because `api-bridge` is absent (ordinary herdr).
+func (c *Client) UsingRemoteBridge() bool { return c.remoteBridge.Load() }
 
 // acquireFileSlot acquires one of the bounded file-read channel slots on this
 // SSH connection. If ctx ends while waiting, it fails unsent (Unsent).
@@ -559,22 +569,59 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 }
 
 func (c *Client) oneShot(ctx context.Context, line []byte) ([]byte, error) {
-	s, err := c.openStream(ctx, line)
+	if c.remoteBridge.Load() {
+		return c.oneShotViaRemote(ctx, line)
+	}
+	s, err := c.openStreamAPIBridge(ctx, line)
 	if err != nil {
 		return nil, err
 	}
-	defer s.Close()
-	return s.Next()
+	reply, err := s.Next()
+	missing := s.missingAPIBridge
+	_ = s.Close()
+	if err != nil && missing && ctx.Err() == nil {
+		reply2, err2 := c.oneShotViaRemote(ctx, line)
+		if err2 == nil || !errors.Is(err2, ErrHerdrIncompatible) {
+			c.remoteBridge.Store(true)
+			c.bridgeSettled.Store(true)
+		}
+		return reply2, err2
+	}
+	if err == nil {
+		c.bridgeSettled.Store(true)
+	}
+	return reply, err
+}
+
+func (c *Client) oneShotViaRemote(ctx context.Context, line []byte) ([]byte, error) {
+	d, err := c.OpenDuplex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	writeErr := d.WriteLine(line)
+	if writeErr == nil {
+		writeErr = d.CloseWrite()
+	}
+	// A herdr that answers fast ends the channel before CloseWrite, which then
+	// fails with io.EOF: an answer that arrived counts, whatever the write said.
+	reply, err := d.Next()
+	if errors.Is(err, io.EOF) && writeErr != nil {
+		return nil, writeErr
+	}
+	return reply, err
 }
 
 // Stream is a long-lived request, such as events.subscribe, on its own exec
 // channel. Every line herdr writes is returned by Next.
 type Stream struct {
-	sess   *ssh.Session
-	r      *bufio.Reader
-	stderr *tailBuffer
-	stop   func() bool
-	once   sync.Once
+	sess             *ssh.Session
+	r                *bufio.Reader
+	stderr           *tailBuffer
+	stop             func() bool
+	once             sync.Once
+	missingAPIBridge bool
+	gotLine          bool
 }
 
 // OpenStream starts a streaming request. The stream closes when ctx ends.
@@ -586,11 +633,36 @@ func (c *Client) OpenStream(ctx context.Context, method string, params any) (*St
 	return c.openStream(ctx, line)
 }
 
+func (c *Client) settleBridge(ctx context.Context) error {
+	ping, err := EncodeRequest(c.nextID("ping"), "ping", nil)
+	if err != nil {
+		return err
+	}
+	reply, err := c.oneShot(ctx, ping)
+	if err != nil {
+		return err
+	}
+	c.learnCapability(reply)
+	return nil
+}
+
 // openStream sends line on a new exec channel (the per-request path). Every
 // failure before the exec request is made fails unsent (Unsent), with why:
 // a line too large for one exec argument (ErrRequestTooLarge), an invalid
 // session, or a channel that would not open (newSession, start).
 func (c *Client) openStream(ctx context.Context, line []byte) (*Stream, error) {
+	if !c.bridgeSettled.Load() {
+		if err := c.settleBridge(ctx); err != nil {
+			return nil, Unsent(ctx, err)
+		}
+	}
+	if c.remoteBridge.Load() {
+		return c.openStreamViaRemote(ctx, line)
+	}
+	return c.openStreamAPIBridge(ctx, line)
+}
+
+func (c *Client) openStreamAPIBridge(ctx context.Context, line []byte) (*Stream, error) {
 	if len(line) > maxArgRequestBytes {
 		return nil, Unsent(ctx, fmt.Errorf("request of %d bytes: %w", len(line), ErrRequestTooLarge))
 	}
@@ -600,6 +672,18 @@ func (c *Client) openStream(ctx context.Context, line []byte) (*Stream, error) {
 	}
 	s, _, err := c.start(ctx, cmd, false)
 	return s, err
+}
+
+func (c *Client) openStreamViaRemote(ctx context.Context, line []byte) (*Stream, error) {
+	d, err := c.OpenDuplex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.WriteLine(line); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d.Stream, nil
 }
 
 // newSession opens an exec channel, failing unsent (Unsent) when it cannot
@@ -734,16 +818,21 @@ func (d *Duplex) CloseWrite() error { return d.in.Close() }
 func (s *Stream) Next() ([]byte, error) {
 	line, err := readLine(s.r)
 	if err == nil {
+		s.gotLine = true
 		return line, nil
 	}
 	if !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	waitErr := s.sess.Wait()
-	if waitErr == nil && s.stderr.String() == "" {
+	stderr := s.stderr.String()
+	if !s.gotLine && isMissingAPIBridge(stderr, waitErr) {
+		s.missingAPIBridge = true
+	}
+	if waitErr == nil && stderr == "" {
 		return nil, io.EOF
 	}
-	return nil, classifyExit(s.stderr.String(), waitErr)
+	return nil, classifyExit(stderr, waitErr)
 }
 
 // Close ends the stream.

@@ -215,3 +215,34 @@ export function createGuestGramPush(deps: GuestGramPushDeps) {
     },
   };
 }
+
+/** Which host-dependent sections Settings offers for the current connection. Computed once so
+ *  scope setup, row visibility, federation loading, and selected-page fallback cannot drift. */
+export interface SettingsHostOffers {
+  accounts: boolean;
+  sharedAccess: boolean;
+  serverUpdate: boolean;
+  federation: boolean;
+  chatPreferences: boolean;
+  guestPrompts: boolean;
+}
+
+export function settingsHostOffers(
+  state: Pick<ConnState, "guest" | "demo" | "ordinaryHerdr"> | null,
+  served: { accounts: boolean; sharedAccess: boolean; serverUpdate: boolean },
+  federationPart: boolean,
+  hasShare: boolean,
+  promptLog: boolean,
+  browser = webGuest,
+): SettingsHostOffers {
+  const admin = state !== null && ownerWrites(state, browser);
+  const fork = !state?.ordinaryHerdr;
+  return {
+    accounts: served.accounts && admin && fork,
+    sharedAccess: served.sharedAccess && admin && fork,
+    serverUpdate: served.serverUpdate && admin,
+    federation: federationPart && fork,
+    chatPreferences: fork,
+    guestPrompts: !hasShare && fork && promptLog,
+  };
+}

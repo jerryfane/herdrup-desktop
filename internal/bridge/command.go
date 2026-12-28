@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // notInstalledMarker is what the remote script writes to stderr when it
@@ -63,6 +65,28 @@ var (
 	ErrHerdrIncompatible = errors.New("the herdr on this machine is too old for Herdrup")
 )
 
+// isMissingAPIBridge reports whether a remote `herdr api-bridge` command
+// exited with status 2 because that herdr has no `api-bridge` subcommand
+// (ordinary herdr v0.9.5 prints "unknown command: api-bridge", exit 2;
+// clap-based builds print "unrecognized subcommand 'api-bridge'").
+// Other errors (exit != 2, missing binary, other subcommands, or daemon
+// errors) return false.
+func isMissingAPIBridge(stderr string, err error) bool {
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) || exit.ExitStatus() != 2 {
+		return false
+	}
+	if strings.Contains(stderr, notInstalledMarker) {
+		return false
+	}
+	if strings.Contains(stderr, "unknown command: api-bridge") {
+		return true
+	}
+	return (strings.Contains(stderr, "unrecognized subcommand") ||
+		strings.Contains(stderr, "unknown subcommand")) &&
+		strings.Contains(stderr, "api-bridge")
+}
+
 // classifyExit turns the stderr of a finished remote command into a known
 // error where it can.
 func classifyExit(stderr string, err error) error {
@@ -70,6 +94,8 @@ func classifyExit(stderr string, err error) error {
 	case strings.Contains(stderr, notInstalledMarker):
 		return ErrHerdrNotInstalled
 	case strings.Contains(stderr, "unrecognized subcommand"),
+		strings.Contains(stderr, "unknown subcommand"),
+		strings.Contains(stderr, "unknown command:"),
 		strings.Contains(stderr, "unexpected argument"):
 		return ErrHerdrIncompatible
 	}
