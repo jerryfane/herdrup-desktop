@@ -65,6 +65,8 @@ export interface SiteBrowserBackend {
   listSites(paneId: string): Promise<SiteListResult>;
   openPort(paneId: string, port: number): Promise<SiteOpenPortResult>;
   openTab(paneId: string, siteId: string, appOrigin: string): Promise<SiteTabHandle>;
+  /** Renews a single-use start URL on the same TabProxy (never closes the tab). */
+  navigateTab?(tabId: string, path: string): Promise<string>;
   closeTab(tabId: string): Promise<void>;
   openPublicSite(url: string): Promise<void>;
   openExternalBrowser(url: string): void;
@@ -72,4 +74,6 @@ export interface SiteBrowserBackend {
   captureCrop?(rect: { x: number; y: number; width: number; height: number }): Promise<Blob | null>;
   /** Subscribe to debounced site.list_changed events for this pane. */
   onSiteListChanged?(paneId: string, cb: () => void): () => void;
+  /** Subscribe to proxy-observed document navigations for a tab (works without helper). */
+  onTabNavigated?(tabId: string, cb: (path: string) => void): () => void;
 }

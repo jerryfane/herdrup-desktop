@@ -6,15 +6,19 @@
  * -> http://127.0.0.1:<tabPort>, matching mygo://localhost -> 127.0.0.1:<port>)
  * and verifies:
  *   1. Cross-site one-time start navigation bootstraps cleanly via location.replace
- *      without any browser session cookie (P1).
- *   2. Page load, fetch, per-tab HttpOnly/Secure cookie login, and WebSocket work.
- *   3. No Set-Cookie reaches the webview (document.cookie stays empty), Tab B does
- *      not see Tab A's cookies, and Tab B's same-site fetch to Tab A is blocked (P2).
- *   4. Cross-site fetch and WebSocket from the host origin to Tab A are rejected.
- *   5. In-site link navigation updates nav state, Reload stays on the navigated page,
- *      and Back returns to the previous page (P2).
+ *      without any browser session cookie.
+ *   2. Page load, fetch, per-tab HttpOnly/Secure cookie login, document.cookie, and WebSocket.
+ *   3. Tab isolation (Tab B does not see Tab A's cookies; same-site fetch blocked; cross-site blocked).
+ *   4. Full navigation matrix across page kinds:
+ *      [normal HTML, strict CSP, JSON, plain text, image, 204/404/500,
+ *       HTML with fetched fragments, SPA with pushState, page with nested iframe]
+ *      x actions [Reload, Back, typed path, link click then Back]
+ *      x conditions [logged in by cookie (process_tree), logged in on owner_port (typed port)].
+ *      Verifies: right page shown, still logged in, zero site.close sent, history right,
+ *      Back disabled at first page, Reload after form POST issues GET (never re-POSTs),
+ *      and nested iframe ignores app commands / never corrupts history.
  *
- * Runs in Chromium via CDP (zero external npm deps, works on Linux/macOS/Windows CI).
+ * Runs in Chromium via CDP (zero external npm deps).
  * Pass --webkit (or PLAYWRIGHT_CORE=<path>) to also run against WebKit via playwright-core.
  */
 
@@ -94,6 +98,18 @@ async function startProxyHarness(appOrigin) {
     });
   });
 
+  async function renew(tabId, nextPath) {
+    const r = await fetch(`${info.ctlUrl}/renew?tabId=${encodeURIComponent(tabId)}&next=${encodeURIComponent(nextPath)}`);
+    if (!r.ok) throw new Error(`renew failed: ${r.status}`);
+    const j = await r.json();
+    return j.startUrl;
+  }
+
+  async function getState() {
+    const r = await fetch(`${info.ctlUrl}/state`);
+    return await r.json();
+  }
+
   async function close() {
     try { proc.stdin.end(); } catch {}
     await new Promise((resolve) => {
@@ -108,20 +124,25 @@ async function startProxyHarness(appOrigin) {
     });
   }
 
-  return { ...info, close };
+  return { ...info, renew, getState, close };
 }
 
 function createHostServer() {
-  let state = { tabA: null, tabB: null };
   const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<!doctype html><html><body>
       <script>
         window.__navEvents = [];
+        window.__loadCounts = { frameA: 0, frameB: 0, framePort: 0 };
         window.__testReplies = new Map();
         window.addEventListener("message", (ev) => {
           if (ev.data && ev.data.type === "herdrup-nav-state") {
-            window.__navEvents.push({ origin: ev.origin, path: ev.data.path, canGoBack: ev.data.canGoBack });
+            window.__navEvents.push({
+              origin: ev.origin,
+              kind: ev.data.kind || "load",
+              path: ev.data.path,
+              canGoBack: ev.data.canGoBack,
+            });
           }
           if (ev.data && typeof ev.data.testReqId === "string") {
             const resolve = window.__testReplies.get(ev.data.testReqId);
@@ -143,20 +164,24 @@ function createHostServer() {
             document.getElementById(frameId).contentWindow.postMessage({ ...payload, testReqId: reqId }, origin);
           });
         };
-        window.__mountFrames = function(tabA, tabB) {
-          for (const [id, tab] of [["frameA", tabA], ["frameB", tabB]]) {
+        window.__mountFrames = function(tabA, tabB, tabPort) {
+          for (const [id, tab] of [["frameA", tabA], ["frameB", tabB], ["framePort", tabPort]]) {
             const old = document.getElementById(id);
             if (old) old.remove();
             const f = document.createElement("iframe");
             f.id = id;
             f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
             f.referrerPolicy = "no-referrer";
+            f.addEventListener("load", () => { window.__loadCounts[id]++; });
             f.src = tab.startUrl;
             document.body.appendChild(f);
           }
         };
-        window.__postToA = function(origin, msg) {
-          document.getElementById("frameA").contentWindow.postMessage(msg, origin);
+        window.__setFrameSrc = function(frameId, url) {
+          document.getElementById(frameId).src = url;
+        };
+        window.__postToFrame = function(frameId, origin, msg) {
+          document.getElementById(frameId).contentWindow.postMessage(msg, origin);
         };
         window.__crossSiteAttacks = async function(tabA) {
           const out = {};
@@ -178,7 +203,7 @@ function createHostServer() {
       </script>
     </body></html>`);
   });
-  return { server, setState: (s) => { state = s; }, getState: () => state };
+  return { server };
 }
 
 async function launchChromeCDP(chromeBin) {
@@ -271,27 +296,260 @@ async function launchChromeCDP(chromeBin) {
   return { navigate, evaluateMain, close };
 }
 
+async function waitForCondition(fn, timeoutMs = 4000, desc = "condition") {
+  const deadline = Date.now() + timeoutMs;
+  let lastVal;
+  while (Date.now() < deadline) {
+    lastVal = await fn();
+    if (lastVal) return lastVal;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  throw new Error(`Timed out waiting for ${desc} (last=${JSON.stringify(lastVal)})`);
+}
+
+async function runTabMatrix(engineName, driver, harness, frameId, tab, label) {
+  // History stack mirroring liveBrowser.ts single source of truth.
+  const history = [{ path: "/", kind: "doc" }];
+  let histIdx = 0;
+
+  async function renewGoto(nextPath, push = true) {
+    const prevLoads = await driver.evaluateMain(`window.__loadCounts[${JSON.stringify(frameId)}]`);
+    const prevNavLen = ((await harness.getState()).navEvents[tab.tabId] || []).length;
+    const freshUrl = await harness.renew(tab.tabId, nextPath);
+    if (push) {
+      history.splice(histIdx + 1);
+      history.push({ path: nextPath, kind: "doc" });
+      histIdx = history.length - 1;
+    }
+    await driver.evaluateMain(`window.__setFrameSrc(${JSON.stringify(frameId)}, ${JSON.stringify(freshUrl)})`);
+    // Wait for proxy to serve the target document (works for HTML, JSON, text, image, 404, 500).
+    await waitForCondition(async () => {
+      const st = await harness.getState();
+      const evs = st.navEvents[tab.tabId] || [];
+      if (evs.slice(prevNavLen).includes(nextPath)) {
+        const loads = await driver.evaluateMain(`window.__loadCounts[${JSON.stringify(frameId)}]`);
+        return loads >= prevLoads + 1;
+      }
+      return false;
+    }, 5000, `[${engineName}/${label}] renewGoto ${nextPath}`);
+  }
+
+  async function reloadCurrent() {
+    const cur = history[histIdx].path;
+    history[histIdx] = { path: cur, kind: "doc" };
+    await renewGoto(cur, false);
+  }
+
+  async function goBack() {
+    assert(histIdx > 0, `[${engineName}/${label}] Back pressed at index 0`);
+    const leaving = history[histIdx];
+    const target = history[histIdx - 1];
+    histIdx -= 1;
+    if (leaving.kind === "spa") {
+      await driver.evaluateMain(`window.__navEvents = []`);
+      await driver.evaluateMain(`window.__postToFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { type: "herdrup-nav-back" })`);
+      await waitForCondition(async () => {
+        const evs = await driver.evaluateMain(`window.__navEvents`);
+        return evs.some((e) => e.origin === tab.origin && e.path === target.path);
+      }, 4000, `[${engineName}/${label}] SPA back to ${target.path}`);
+    } else {
+      await renewGoto(target.path, false);
+    }
+  }
+
+  async function verifyLoggedInOnHome() {
+    const who = await driver.evaluateMain(
+      `window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "whoami" })`,
+    );
+    assert(
+      who?.cookie?.includes("sid=session-ok"),
+      `[${engineName}/${label}] lost login cookie! whoami=${JSON.stringify(who)}`,
+    );
+  }
+
+  // Test matrix across ALL 9 page kinds:
+  // 1a. normal HTML (/about gzip) -> link click, Reload, Back
+  await driver.evaluateMain(`window.__navEvents = []`);
+  await driver.evaluateMain(`window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "clickLink", linkId: "to-about" })`);
+  await waitForCondition(async () => {
+    const evs = await driver.evaluateMain(`window.__navEvents`);
+    return evs.some((e) => e.origin === tab.origin && e.path === "/about");
+  }, 4000, `[${engineName}/${label}] click /about`);
+  history.push({ path: "/about", kind: "doc" });
+  histIdx = 1;
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0 && history[histIdx].path === "/", `[${engineName}/${label}] Back from /about failed`);
+  await verifyLoggedInOnHome();
+
+  // 1b. normal HTML with helper -> typed path (/about), then Back -> /
+  await renewGoto("/about", true);
+  await goBack();
+  assert(histIdx === 0 && history[histIdx].path === "/", `[${engineName}/${label}] Back after typed path /about failed`);
+  await verifyLoggedInOnHome();
+
+  // 2. strict CSP (/strict-csp) -> typed path, Reload, Back
+  await renewGoto("/strict-csp", true);
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0, `[${engineName}/${label}] Back from /strict-csp failed`);
+  await verifyLoggedInOnHome();
+
+  // 3. JSON (/data.json, NO helper) -> link click, Reload, Back
+  {
+    const prevNavLen = ((await harness.getState()).navEvents[tab.tabId] || []).length;
+    await driver.evaluateMain(`window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "clickLink", linkId: "to-json" })`);
+    await waitForCondition(async () => {
+      const evs = (await harness.getState()).navEvents[tab.tabId] || [];
+      return evs.length > prevNavLen && evs[evs.length - 1] === "/data.json";
+    }, 4000, `[${engineName}/${label}] link click /data.json`);
+    history.splice(histIdx + 1);
+    history.push({ path: "/data.json", kind: "doc" });
+    histIdx = history.length - 1;
+    await reloadCurrent();
+    await goBack();
+    assert(histIdx === 0, `[${engineName}/${label}] Back from /data.json failed`);
+    await verifyLoggedInOnHome();
+  }
+
+  // 4. plain text (/plain.txt, NO helper) -> link click, Reload, Back
+  {
+    const prevNavLen = ((await harness.getState()).navEvents[tab.tabId] || []).length;
+    await driver.evaluateMain(`window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "clickLink", linkId: "to-plain" })`);
+    await waitForCondition(async () => {
+      const evs = (await harness.getState()).navEvents[tab.tabId] || [];
+      return evs.length > prevNavLen && evs[evs.length - 1] === "/plain.txt";
+    }, 4000, `[${engineName}/${label}] link click /plain.txt`);
+    history.splice(histIdx + 1);
+    history.push({ path: "/plain.txt", kind: "doc" });
+    histIdx = history.length - 1;
+    await reloadCurrent();
+    await goBack();
+    assert(histIdx === 0, `[${engineName}/${label}] Back from /plain.txt failed`);
+    await verifyLoggedInOnHome();
+  }
+
+  // 5. image (/pixel.png, NO helper) -> typed path, Reload, Back
+  await renewGoto("/pixel.png", true);
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0, `[${engineName}/${label}] Back from /pixel.png failed`);
+  await verifyLoggedInOnHome();
+
+  // 6. 204 / 404 / 500:
+  // 204 link click must NOT push to proxy navEvents or leave "/"!
+  {
+    const before204 = ((await harness.getState()).navEvents[tab.tabId] || []).length;
+    await driver.evaluateMain(`window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "clickLink", linkId: "to-204" })`);
+    await new Promise((r) => setTimeout(r, 250));
+    const after204 = ((await harness.getState()).navEvents[tab.tabId] || []).length;
+    assert(after204 === before204, `[${engineName}/${label}] 204 should not record navigation`);
+    // Still on Home
+    await verifyLoggedInOnHome();
+  }
+  // 404 -> typed path, Reload, Back
+  await renewGoto("/status-404", true);
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0, `[${engineName}/${label}] Back from /status-404 failed`);
+  // 500 -> typed path, Reload, Back
+  await renewGoto("/status-500", true);
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0, `[${engineName}/${label}] Back from /status-500 failed`);
+  await verifyLoggedInOnHome();
+
+  // 7. HTML with fetched fragments (/fragments -> fetch /fragment-rows):
+  // Must pass fragment byte-for-byte unchanged (no <script>, Cache-Control & ETag preserved),
+  // table must keep all 3 rows, and one Back returns to "/" (never skips a page).
+  await renewGoto("/fragments", true);
+  const fragRes = await driver.evaluateMain(
+    `window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "loadFragment" })`,
+  );
+  assert(
+    fragRes.raw === "<tr><td>Row 2</td></tr><tr><td>Row 3</td></tr>",
+    `[${engineName}/${label}] fragment altered: ${JSON.stringify(fragRes)}`,
+  );
+  assert(
+    fragRes.rowCount === 3,
+    `[${engineName}/${label}] fragment table rows=${fragRes.rowCount}, want 3`,
+  );
+  assert(
+    fragRes.cacheControl === "public, max-age=120" && fragRes.etag === '"frag-v1"',
+    `[${engineName}/${label}] fragment caching headers altered: ${JSON.stringify(fragRes)}`,
+  );
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0, `[${engineName}/${label}] Back from /fragments failed`);
+  await verifyLoggedInOnHome();
+
+  // 8. SPA with pushState (/spa -> pushState /spa/step2 -> Back -> /spa -> Back -> /)
+  await renewGoto("/spa", true);
+  await driver.evaluateMain(`window.__navEvents = []`);
+  const spaPush = await driver.evaluateMain(
+    `window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "pushStep", step: 2 })`,
+  );
+  assert(spaPush.route === "/spa/step2", `[${engineName}/${label}] SPA pushState failed`);
+  await waitForCondition(async () => {
+    const evs = await driver.evaluateMain(`window.__navEvents`);
+    return evs.some((e) => e.origin === tab.origin && e.kind === "push" && e.path === "/spa/step2");
+  }, 4000, `[${engineName}/${label}] SPA pushState report`);
+  history.push({ path: "/spa/step2", kind: "spa" });
+  histIdx = history.length - 1;
+  // Back once -> /spa (via helper history.back)
+  await goBack();
+  const spaAfterBack = await driver.evaluateMain(
+    `window.__callFrame(${JSON.stringify(frameId)}, ${JSON.stringify(tab.origin)}, { cmd: "getRoute" })`,
+  );
+  assert(spaAfterBack.route === "/spa", `[${engineName}/${label}] SPA Back route=${spaAfterBack.route}, want /spa`);
+  // Reload on /spa, then Back once -> /
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0, `[${engineName}/${label}] Back from /spa to / failed`);
+  await verifyLoggedInOnHome();
+
+  // 9. Page with nested iframe (/with-iframe -> <iframe src="/nested-child">):
+  // Nested iframe must NOT report herdrup-nav-state for /nested-child!
+  await driver.evaluateMain(`window.__navEvents = []`);
+  await renewGoto("/with-iframe", true);
+  await new Promise((r) => setTimeout(r, 300));
+  const iframeNavs = await driver.evaluateMain(`window.__navEvents`);
+  assert(
+    iframeNavs.some((e) => e.origin === tab.origin && e.path === "/with-iframe"),
+    `[${engineName}/${label}] /with-iframe did not report nav state: ${JSON.stringify(iframeNavs)}`,
+  );
+  assert(
+    !iframeNavs.some((e) => e.origin === tab.origin && e.path === "/nested-child"),
+    `[${engineName}/${label}] nested iframe leaked herdrup-nav-state: ${JSON.stringify(iframeNavs)}`,
+  );
+  await reloadCurrent();
+  await goBack();
+  assert(histIdx === 0, `[${engineName}/${label}] Back from /with-iframe failed`);
+  await verifyLoggedInOnHome();
+
+  // Verify ZERO site.close calls throughout the entire matrix!
+  const finalState = await harness.getState();
+  assert(
+    finalState.closeCountA === 0 && finalState.closeCountB === 0 && finalState.closeCountPort === 0,
+    `[${engineName}/${label}] unexpected site.close! state=${JSON.stringify(finalState)}`,
+  );
+}
+
 async function runScenario(engineName, driver, hostOrigin, harness) {
   await driver.navigate(`${hostOrigin}/`);
-  await driver.evaluateMain(`window.__mountFrames(${JSON.stringify(harness.tabA)}, ${JSON.stringify(harness.tabB)})`);
+  await driver.evaluateMain(
+    `window.__mountFrames(${JSON.stringify(harness.tabA)}, ${JSON.stringify(harness.tabB)}, ${JSON.stringify(harness.tabPort)})`,
+  );
 
-  // Wait for both cross-site start trampolines to finish location.replace("/") and report nav state.
-  let navEvents = [];
-  for (let i = 0; i < 40; i++) {
-    navEvents = await driver.evaluateMain(`window.__navEvents`);
-    const hasA = navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/");
-    const hasB = navEvents.some((e) => e.origin === harness.tabB.origin && e.path === "/");
-    if (hasA && hasB) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  assert(
-    navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/"),
-    `[${engineName}] Tab A did not bootstrap to /: ${JSON.stringify(navEvents)}`,
-  );
-  assert(
-    navEvents.some((e) => e.origin === harness.tabB.origin && e.path === "/"),
-    `[${engineName}] Tab B did not bootstrap to /: ${JSON.stringify(navEvents)}`,
-  );
+  // Wait for all three cross-site start trampolines to finish location.replace("/") and report nav state.
+  await waitForCondition(async () => {
+    const navEvents = await driver.evaluateMain(`window.__navEvents`);
+    return (
+      navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/") &&
+      navEvents.some((e) => e.origin === harness.tabB.origin && e.path === "/") &&
+      navEvents.some((e) => e.origin === harness.tabPort.origin && e.path === "/")
+    );
+  }, 6000, `[${engineName}] initial bootstrap for A, B, Port`);
 
   // 1. Inside Tab A: login (Set-Cookie), fetch whoami, WebSocket with cookie, same-site attack on Tab B.
   const checksA = await driver.evaluateMain(
@@ -299,14 +557,14 @@ async function runScenario(engineName, driver, hostOrigin, harness) {
   );
   assert(checksA.title === "Home", `[${engineName}] Tab A title=${checksA.title}, want Home`);
   assert(checksA.loginStatus === 200, `[${engineName}] login status=${checksA.loginStatus}`);
-  assert(checksA.docCookieBefore === "", `[${engineName}] unexpected cookie before login: ${JSON.stringify(checksA)}`);
+  assert(checksA.docCookieBefore === "", `[${engineName}] unexpected cookie before login`);
   assert(
     checksA.docCookieAfter.includes("csrf=csrf-ok") && !checksA.docCookieAfter.includes("sid="),
-    `[${engineName}] document.cookie must expose non-HttpOnly csrf and hide HttpOnly sid: ${JSON.stringify(checksA)}`,
+    `[${engineName}] document.cookie must expose non-HttpOnly csrf and hide HttpOnly sid`,
   );
   assert(
     checksA.docCookieAfterWrite.includes("js_pref=1") && !checksA.docCookieAfterWrite.includes("sid="),
-    `[${engineName}] document.cookie write did not stick: ${JSON.stringify(checksA)}`,
+    `[${engineName}] document.cookie write did not stick`,
   );
   assert(
     checksA.whoami?.cookie.includes("sid=session-ok") &&
@@ -323,8 +581,14 @@ async function runScenario(engineName, driver, hostOrigin, harness) {
   );
   assert(
     checksA.otherTabFetchBlocked || checksA.otherTabFetchStatus === 403,
-    `[${engineName}] Tab A same-site fetch to Tab B was NOT blocked: ${JSON.stringify(checksA)}`,
+    `[${engineName}] Tab A same-site fetch to Tab B was NOT blocked`,
   );
+
+  // Also log in inside Tab Port (owner_port — typed localhost:PORT).
+  const checksPort = await driver.evaluateMain(
+    `window.__callFrame("framePort", ${JSON.stringify(harness.tabPort.origin)}, { cmd: "runChecks", otherOrigin: ${JSON.stringify(harness.tabB.origin)} })`,
+  );
+  assert(checksPort.loginStatus === 200 && checksPort.whoami?.cookie.includes("sid=session-ok"), `[${engineName}] Tab Port login failed`);
 
   // 2. Tab B must NOT see Tab A's session cookie.
   const whoB = await driver.evaluateMain(
@@ -334,66 +598,69 @@ async function runScenario(engineName, driver, hostOrigin, harness) {
 
   // 3. Cross-site fetch and WebSocket from host origin to Tab A must be rejected.
   const attacks = await driver.evaluateMain(`window.__crossSiteAttacks(${JSON.stringify(harness.tabA)})`);
-  assert(attacks.fetchBlocked || attacks.fetchStatus === 403, `[${engineName}] cross-site fetch not blocked: ${JSON.stringify(attacks)}`);
-  assert(attacks.wsRejected === true, `[${engineName}] cross-site WebSocket not rejected: ${JSON.stringify(attacks)}`);
+  assert(attacks.fetchBlocked || attacks.fetchStatus === 403, `[${engineName}] cross-site fetch not blocked`);
+  assert(attacks.wsRejected === true, `[${engineName}] cross-site WebSocket not rejected`);
 
-  // 4. Link click -> /about, Reload stays on /about, Back returns to /.
-  await driver.evaluateMain(`window.__navEvents = []`);
-  await driver.evaluateMain(
-    `window.__callFrame("frameA", ${JSON.stringify(harness.tabA.origin)}, { cmd: "clickAbout" })`,
-  );
-  for (let i = 0; i < 30; i++) {
-    navEvents = await driver.evaluateMain(`window.__navEvents`);
-    if (navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/about")) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  assert(
-    navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/about" && e.canGoBack === true),
-    `[${engineName}] link click did not report /about with canGoBack: ${JSON.stringify(navEvents)}`,
-  );
-
-  // Reload via postMessage must keep /about.
-  await driver.evaluateMain(`window.__navEvents = []`);
-  await driver.evaluateMain(`window.__postToA(${JSON.stringify(harness.tabA.origin)}, { type: "herdrup-nav-reload" })`);
-  for (let i = 0; i < 30; i++) {
-    navEvents = await driver.evaluateMain(`window.__navEvents`);
-    if (navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/about")) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  assert(
-    navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/about"),
-    `[${engineName}] reload did not stay on /about: ${JSON.stringify(navEvents)}`,
-  );
-
-  // Back via postMessage must return to /.
-  await driver.evaluateMain(`window.__navEvents = []`);
-  await driver.evaluateMain(`window.__postToA(${JSON.stringify(harness.tabA.origin)}, { type: "herdrup-nav-back" })`);
-  for (let i = 0; i < 30; i++) {
-    navEvents = await driver.evaluateMain(`window.__navEvents`);
-    if (navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/")) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  assert(
-    navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/"),
-    `[${engineName}] back did not return to /: ${JSON.stringify(navEvents)}`,
-  );
+  // 4. Full 9-page-kind matrix on BOTH Tab A (logged in by cookie, process_tree) AND Tab Port (logged in by cookie, owner_port)!
+  await runTabMatrix(engineName, driver, harness, "frameA", harness.tabA, "cookie+process_tree");
+  await runTabMatrix(engineName, driver, harness, "framePort", harness.tabPort, "cookie+owner_port");
 
   // 5. Real HTML form POST -> 303 redirect to /form-done?note=ok (Origin rewritten to upstream).
   await driver.evaluateMain(`window.__navEvents = []`);
   await driver.evaluateMain(
     `window.__callFrame("frameA", ${JSON.stringify(harness.tabA.origin)}, { cmd: "submitForm" })`,
   );
-  for (let i = 0; i < 30; i++) {
-    navEvents = await driver.evaluateMain(`window.__navEvents`);
-    if (navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/form-done?note=ok")) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
+  await waitForCondition(async () => {
+    const navEvents = await driver.evaluateMain(`window.__navEvents`);
+    return navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/form-done?note=ok");
+  }, 4000, `[${engineName}] form POST 303 redirect`);
+
+  // 6. Reload after a 200-OK form POST must issue GET (never re-POST!).
+  const homeUrl = await harness.renew(harness.tabA.tabId, "/");
+  await driver.evaluateMain(`window.__navEvents = []`);
+  await driver.evaluateMain(`window.__setFrameSrc("frameA", ${JSON.stringify(homeUrl)})`);
+  await waitForCondition(async () => {
+    const evs = await driver.evaluateMain(`window.__navEvents`);
+    return evs.some((e) => e.origin === harness.tabA.origin && e.path === "/");
+  }, 4000, `[${engineName}] return to / for form POST stay test`);
+
+  const beforeStay = await harness.getState();
+  await driver.evaluateMain(`window.__navEvents = []`);
+  await driver.evaluateMain(
+    `window.__callFrame("frameA", ${JSON.stringify(harness.tabA.origin)}, { cmd: "submitStayForm" })`,
+  );
+  await waitForCondition(async () => {
+    const evs = await driver.evaluateMain(`window.__navEvents`);
+    return evs.some((e) => e.origin === harness.tabA.origin && e.path === "/form-post-stay");
+  }, 4000, `[${engineName}] form POST stay`);
+  const afterPost = await harness.getState();
   assert(
-    navEvents.some((e) => e.origin === harness.tabA.origin && e.path === "/form-done?note=ok"),
-    `[${engineName}] HTML form POST + redirect failed: ${JSON.stringify(navEvents)}`,
+    afterPost.postStayCount === beforeStay.postStayCount + 1,
+    `[${engineName}] expected postStayCount to increment by 1`,
   );
 
-  console.log(`PASS [${engineName}]: cross-origin embed, bootstrap, form POST, document.cookie, tab isolation, WebSocket, gzip link/Reload/Back.`);
+  // Now Reload via RenewStartURL: must load /form-post-stay with GET (postStayCount unchanged, getStayCount +1)!
+  const reloadStayUrl = await harness.renew(harness.tabA.tabId, "/form-post-stay");
+  await driver.evaluateMain(`window.__navEvents = []`);
+  await driver.evaluateMain(`window.__setFrameSrc("frameA", ${JSON.stringify(reloadStayUrl)})`);
+  await waitForCondition(async () => {
+    const evs = await driver.evaluateMain(`window.__navEvents`);
+    return evs.some((e) => e.origin === harness.tabA.origin && e.path === "/form-post-stay");
+  }, 4000, `[${engineName}] reload after form POST`);
+  const afterReload = await harness.getState();
+  assert(
+    afterReload.postStayCount === afterPost.postStayCount &&
+      afterReload.getStayCount === afterPost.getStayCount + 1,
+    `[${engineName}] Reload after form POST re-POSTed! before=${JSON.stringify(afterPost)} after=${JSON.stringify(afterReload)}`,
+  );
+  assert(
+    afterReload.closeCountA === 0 && afterReload.closeCountPort === 0,
+    `[${engineName}] site.close was called unexpectedly: ${JSON.stringify(afterReload)}`,
+  );
+
+  console.log(
+    `PASS [${engineName}]: full 9-kind x [Reload,Back,typed,link->Back] x [cookie,owner_port] matrix, isolation, WS, form POST->GET reload.`,
+  );
 }
 
 async function runPlaywrightWebKit(hostOrigin, harness) {

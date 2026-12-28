@@ -2300,6 +2300,12 @@ export interface SiteListChange {
   revision: number;
 }
 
+/** SiteTabNavigation is one SiteTabNavigated event payload. */
+export interface SiteTabNavigation {
+  tabId: string;
+  path: string;
+}
+
 /**
  * SymbolImage is a symbol drawn for the page: a white glyph on a
  * transparent ground, a template the page tints with CSS mask-image and
@@ -3680,6 +3686,12 @@ export const Desk = {
   /** SiteList returns the live loopback sites owned by the target pane. */
   siteList: bind<[string], ListResult>("Desk.SiteList", (token: string) => [token]),
   /**
+   * SiteNavigateTab issues a fresh one-time start address for nextPath on an
+   * existing open tab without closing it, preserving cookies, site permissions,
+   * and owner_port grants.
+   */
+  siteNavigateTab: bind<[string, string], string>("Desk.SiteNavigateTab", (tabID: string, nextPath: string) => [tabID, nextPath]),
+  /**
    * SiteOpenPort authorizes one loopback port (e.g. localhost:PORT for Docker)
    * for this pane until the tab closes. Direct owner / TERMINAL scope only.
    */
@@ -4130,6 +4142,12 @@ export const events = {
    * changed (e.g., a dev server started or stopped).
    */
   siteListChanged: event<SiteListChange>("site-list:changed"),
+  /**
+   * SiteTabNavigated notifies the UI when a tab's loopback proxy serves a
+   * committing document navigation (including helper-less JSON, text, image,
+   * 404, and 500 responses).
+   */
+  siteTabNavigated: event<SiteTabNavigation>("site-tab:navigated"),
   topicsChanged: event<TopicsUpdate>("topics:changed"),
   /**
    * AppUpdateChanged is sent whenever the state of the app's own update

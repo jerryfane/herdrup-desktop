@@ -240,3 +240,12 @@ test("seeded fuzz: 320 boundary inputs obey safety, normalization, text-preserva
   }
  }
 });
+
+test("isSecretFilename matches every shared vector in internal/filepolicy/secret_filenames.json", async () => {
+ const { isSecretFilename } = await import("../src/chatFilePolicy");
+ const shared = await import("../internal/filepolicy/secret_filenames.json");
+ expect(shared.testCases.length).toBeGreaterThan(0);
+ for (const tc of shared.testCases) {
+  expect(isSecretFilename(tc.name)).toBe(tc.secret);
+ }
+});

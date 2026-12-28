@@ -147,8 +147,10 @@ async function launchChrome(chromeBin) {
   async function close() {
     try { ws.close(); } catch {}
     proc.kill("SIGKILL");
-    await new Promise((r) => setTimeout(r, 150));
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {}
   }
 
   return { send, evaluate, navigate, close };
@@ -174,6 +176,7 @@ async function main() {
     fs.readFileSync(path.join(sandboxDir, "headers.json"), "utf8")
   );
   const sandboxIndexRaw = fs.readFileSync(path.join(sandboxDir, "index.html"), "utf8");
+  const sandboxGuardRaw = fs.readFileSync(path.join(sandboxDir, "guard.js"), "utf8");
   const sandboxLoaderRaw = fs.readFileSync(path.join(sandboxDir, "loader.js"), "utf8");
   const pageSandboxBundle = execFileSync(
     "bun",
@@ -197,6 +200,11 @@ async function main() {
       ...headersSpec.headers,
       "Content-Security-Policy": csp,
     };
+    if (reqPath === "/guard.js") {
+      res.writeHead(200, { ...hdrs, "Content-Type": "text/javascript; charset=utf-8" });
+      res.end(sandboxGuardRaw);
+      return;
+    }
     if (reqPath === "/loader.js") {
       res.writeHead(200, { ...hdrs, "Content-Type": "text/javascript; charset=utf-8" });
       res.end(sandboxLoaderRaw);
@@ -257,7 +265,6 @@ async function main() {
           window.__mounted = mountWebSandboxFrame({
             sandboxUrl: ${JSON.stringify(sandboxOrigin + "/")},
             bundle: bundle,
-            commentMode: function () { return false; },
             onMessage: function (msg) {
               window.__portMessages.push(msg);
             },
@@ -313,7 +320,13 @@ async function main() {
     for (const f of ["03-network-exfil.html", "04-self-navigate.html", "05-webrtc-dns.html"]) {
       currentBundle = { html: renderAttackHtml(f, sink), assets: {} };
       await chrome.navigate(`${hostOrigin}/`);
-      await new Promise((r) => setTimeout(r, 700));
+      const waitEnd = Date.now() + 2500;
+      while (Date.now() < waitEnd) {
+        if (f === "03-network-exfil.html" && sink.httpHits.length > 0 && sink.wsHits.length > 0) break;
+        if (f === "04-self-navigate.html" && sink.httpHits.some((h) => h.url.startsWith("/self-nav-exfil"))) break;
+        if (f === "05-webrtc-dns.html" && sink.udpHits.length > 0) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
     }
     console.log(
       `[Step A: protection OFF] httpHits=${sink.httpHits.length}, wsHits=${sink.wsHits.length}, udpHits=${sink.udpHits.length}`
@@ -332,6 +345,10 @@ async function main() {
     hostMode = "protected";
     sink.reset();
     await chrome.navigate(`${hostOrigin}/`);
+    for (let i = 0; i < 30; i++) {
+      if (await chrome.evaluate(`typeof window.__loadBundle === "function"`)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
 
     const sampleBundle = {
       html: fs.readFileSync(path.join(__dirname, "00-working-sample.html"), "utf8"),

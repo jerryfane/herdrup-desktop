@@ -202,7 +202,7 @@ func TestSecurityAudit_HeaderValidationAndExternalRedirectSchemes(t *testing.T) 
 		"Referer":         {"http://127.0.0.1:54321/admin/login/?next=/admin/"},
 		"X-Test":          {"ok"},
 	}
-	fwd := forwardRequestHeaders(h, "http://127.0.0.1:54321", "http://localhost:8000", http.MethodPost)
+	fwd := forwardRequestHeaders(h, "http://127.0.0.1:54321", "http://localhost:8000", http.MethodPost, true)
 	gotMap := map[string]string{}
 	for _, fh := range fwd {
 		if strings.EqualFold(fh.Name, "content-length") || strings.EqualFold(fh.Name, "cookie") {

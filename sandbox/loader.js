@@ -6,79 +6,12 @@
     "https://guest.herdrup.app",
   ];
 
-  // Section 9.1: strip WebRTC constructors and sendBeacon on the main window and
-  // guard HTMLIFrameElement.prototype.contentWindow, contentDocument, and window.frames.
-  // Note: on web browsers without an engine-level WebRTC switch, an untrusted page can
-  // still reach an about:blank child Realm via window[0] indexed access; therefore pages
-  // only ever receive web-type files from their own directory (never dotfiles or secrets).
-  function hardenEnvironment() {
-    function hardenWindow(win) {
-      if (!win) return;
-      var rm = [
-        "RTCPeerConnection",
-        "webkitRTCPeerConnection",
-        "mozRTCPeerConnection",
-        "RTCDataChannel",
-        "RTCSessionDescription",
-        "RTCIceCandidate",
-      ];
-      for (var i = 0; i < rm.length; i++) {
-        try {
-          Object.defineProperty(win, rm[i], {
-            value: undefined,
-            writable: false,
-            configurable: false,
-          });
-        } catch (_) {}
-      }
-      try {
-        if (win.navigator) {
-          Object.defineProperty(win.navigator, "sendBeacon", {
-            value: undefined,
-            writable: false,
-            configurable: false,
-          });
-        }
-      } catch (_) {}
-    }
-    hardenWindow(window);
-    try {
-      var cw = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow");
-      if (cw && cw.get) {
-        Object.defineProperty(HTMLIFrameElement.prototype, "contentWindow", {
-          get: function () {
-            var w = cw.get.call(this);
-            hardenWindow(w);
-            return w;
-          },
-          configurable: false,
-        });
-      }
-    } catch (_) {}
-    try {
-      var cd = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentDocument");
-      if (cd && cd.get) {
-        Object.defineProperty(HTMLIFrameElement.prototype, "contentDocument", {
-          get: function () {
-            var d = cd.get.call(this);
-            if (d && d.defaultView) hardenWindow(d.defaultView);
-            return d;
-          },
-          configurable: false,
-        });
-      }
-    } catch (_) {}
-    try {
-      Object.defineProperty(window, "frames", {
-        get: function () {
-          return undefined;
-        },
-        configurable: false,
-      });
-    } catch (_) {}
-  }
-
-  hardenEnvironment();
+  // Section 9.1: shared environment guard loaded from ./guard.js (synced from
+  // internal/pageguard/guard.js by scripts/syncSandbox.ts).
+  var hardenFn =
+    typeof window.__herdrupHardenEnvironment === "function"
+      ? window.__herdrupHardenEnvironment
+      : function () {};
 
   function allowedParentOrigins() {
     var list = DEFAULT_ALLOWED_ORIGINS.slice();
@@ -142,7 +75,7 @@
     var keyLit = JSON.stringify(portSenderKey);
     return (
       "<script>(function(){" +
-      "(" + hardenEnvironment.toString() + ")();" +
+      "(" + hardenFn.toString() + ")();" +
       "var send=window[" + keyLit + "];try{delete window[" + keyLit + "];}catch(_){}" +
       "if(typeof send!=='function')send=function(){};" +
       "var lastH=0;" +

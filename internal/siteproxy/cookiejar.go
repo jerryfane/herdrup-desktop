@@ -56,56 +56,7 @@ func (j *tabCookieJar) storeFromHeaders(reqPath string, setCookies []string, now
 	defer j.mu.Unlock()
 
 	for _, c := range parsed {
-		if c.Name == "" {
-			continue
-		}
-		if !cookieDomainAllowedOnLoopback(c.Domain) {
-			continue
-		}
-		path := c.Path
-		if path == "" || !strings.HasPrefix(path, "/") {
-			path = defaultCookiePath(reqPath)
-		}
-		key := cookieKey{name: c.Name, path: path}
-
-		// Go's net/http parser sets MaxAge < 0 for Max-Age <= 0 (deletion).
-		if c.MaxAge < 0 {
-			delete(j.cookies, key)
-			continue
-		}
-
-		var hasExpiry bool
-		var expiresAt time.Time
-		if c.MaxAge > 0 {
-			hasExpiry = true
-			expiresAt = now.Add(time.Duration(c.MaxAge) * time.Second)
-		} else if !c.Expires.IsZero() {
-			if !c.Expires.After(now) {
-				delete(j.cookies, key)
-				continue
-			}
-			hasExpiry = true
-			expiresAt = c.Expires
-		}
-
-		// Evict expired cookies first if at capacity, then oldest entry.
-		if _, exists := j.cookies[key]; !exists && len(j.cookies) >= maxTabCookies {
-			j.pruneExpiredLocked(now)
-			if len(j.cookies) >= maxTabCookies {
-				j.evictOldestLocked()
-			}
-		}
-
-		j.seq++
-		j.cookies[key] = storedCookie{
-			name:      c.Name,
-			value:     c.Value,
-			path:      path,
-			httpOnly:  c.HttpOnly,
-			hasExpiry: hasExpiry,
-			expiresAt: expiresAt,
-			seq:       j.seq,
-		}
+		j.storeCookieLocked(reqPath, c, false, now)
 	}
 }
 
@@ -121,8 +72,14 @@ func (j *tabCookieJar) setFromJS(reqPath string, rawCookie string, now time.Time
 	if len(parsed) == 0 {
 		return
 	}
-	c := parsed[0]
-	if c.Name == "" {
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.storeCookieLocked(reqPath, parsed[0], true, now)
+}
+
+func (j *tabCookieJar) storeCookieLocked(reqPath string, c *http.Cookie, fromScript bool, now time.Time) {
+	if c == nil || c.Name == "" {
 		return
 	}
 	if !cookieDomainAllowedOnLoopback(c.Domain) {
@@ -134,14 +91,14 @@ func (j *tabCookieJar) setFromJS(reqPath string, rawCookie string, now time.Time
 	}
 	key := cookieKey{name: c.Name, path: path}
 
-	j.mu.Lock()
-	defer j.mu.Unlock()
-
-	if existing, ok := j.cookies[key]; ok && existing.httpOnly {
-		// Script must never read, overwrite, or delete an HttpOnly cookie.
-		return
+	if fromScript {
+		if existing, ok := j.cookies[key]; ok && existing.httpOnly {
+			// Script must never read, overwrite, or delete an HttpOnly cookie.
+			return
+		}
 	}
 
+	// Go's net/http parser sets MaxAge < 0 for Max-Age <= 0 (deletion).
 	if c.MaxAge < 0 {
 		delete(j.cookies, key)
 		return
@@ -161,6 +118,7 @@ func (j *tabCookieJar) setFromJS(reqPath string, rawCookie string, now time.Time
 		expiresAt = c.Expires
 	}
 
+	// Evict expired cookies first if at capacity, then oldest entry.
 	if _, exists := j.cookies[key]; !exists && len(j.cookies) >= maxTabCookies {
 		j.pruneExpiredLocked(now)
 		if len(j.cookies) >= maxTabCookies {
@@ -173,7 +131,7 @@ func (j *tabCookieJar) setFromJS(reqPath string, rawCookie string, now time.Time
 		name:      c.Name,
 		value:     c.Value,
 		path:      path,
-		httpOnly:  false,
+		httpOnly:  !fromScript && c.HttpOnly,
 		hasExpiry: hasExpiry,
 		expiresAt: expiresAt,
 		seq:       j.seq,

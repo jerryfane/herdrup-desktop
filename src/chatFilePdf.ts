@@ -297,9 +297,16 @@ function describePdfError(err: unknown): unknown {
   return err;
 }
 
+export type PdfFileActionsFactory = (
+  container: HTMLElement,
+  file: ChatFile,
+  getData: () => Uint8Array | Blob | undefined,
+) => { onSave: () => void; onShare: () => void };
+
 export function createPdfViewer(
   file: ChatFile,
   renderError: PdfErrorRenderer,
+  createFileActions: PdfFileActionsFactory,
 ): ChatFileViewer {
   const root = document.createElement("div");
   root.className = "cf-viewer cf-viewer--pdf";
@@ -378,23 +385,7 @@ export function createPdfViewer(
     onStateChange: notify,
   });
 
-  const reportActionError = (label: string, err: unknown) => {
-    if (disposed) return;
-    const note = root.querySelector<HTMLElement>(".cf-state-note");
-    const reason = err instanceof Error ? err.message : String(err);
-    const msg = `${label} failed: ${reason || "unknown error"}`;
-    if (note) {
-      note.textContent = msg;
-      note.hidden = false;
-    } else if (broken) {
-      const p = document.createElement("p");
-      p.className = "cf-state-note";
-      p.textContent = msg;
-      root.querySelector(".cf-state")?.append(p);
-    }
-  };
-  const onSave = () => { void saveChatFile(file, loadedBytes).catch(err => reportActionError("Save", err)); };
-  const onShare = () => { void shareChatFile(file, loadedBytes).catch(err => reportActionError("Share", err)); };
+  const { onSave, onShare } = createFileActions(root, file, () => loadedBytes);
 
   const scrollToPage = (pageNum: number) => {
     const clamped = Math.max(1, Math.min(totalPages, pageNum));
