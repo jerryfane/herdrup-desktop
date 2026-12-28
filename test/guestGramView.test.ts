@@ -212,6 +212,16 @@ test("All agents keeps an established recipient across a transient refresh timeo
  const opsTimeout: GuestGramState = { ...opsLoaded, gram: snap([], { phase: "unavailable", unavailable: "Timed out" }) };
  const afterTimeout = guestGramView({ active: true, recipient: "", saved: [], grants: [opsTimeout, docsLoaded] }, null, null, initial.recipient?.id ?? null);
  expect(afterTimeout.recipient?.id).toBe("ops");
+ expect(afterTimeout.snapshot.status).toBe("Timed out");
+ const ok = { ...docsLoaded, gram: snap([], { phase: "loaded", status: "Up to date", statusKind: "ack" }) };
+ const mixed = { active: true, recipient: "", saved: [], grants: [ok, opsTimeout], discoveryNotice: "Retrying" };
+ expect(guestGramView(mixed, null, "docs").snapshot.status).toBe("Timed out");
+ expect(guestGramView(mixed, "docs").snapshot.status).toBe("Up to date");
+ const one = guestGramView(mixed, "ops").snapshot;
+ expect(one.phase).toBe("unavailable");
+ expect(one.unavailable).toBe("Timed out");
+ expect(one.status).toBeUndefined();
+ expect(guestGramView({ ...mixed, grants: [ok, opsLoaded] }, null).snapshot.status).toBe("Retrying");
 
  const opsRefreshing: GuestGramState = { ...opsLoaded, gram: snap([], { phase: "loading" }) };
  const afterLoading = guestGramView({ active: true, recipient: "", saved: [], grants: [opsRefreshing, docsLoaded] }, null, null, initial.recipient?.id ?? null);

@@ -746,10 +746,10 @@ function snapshot(state: State = g): GramSnapshot {
  };
  if (state.unavailable) s.unavailable = state.unavailable;
  if (state.olderError) s.olderError = state.olderError;
- const status = banner(state);
- if (status) {
-  s.status = status;
-  s.statusKind = state.notes.size ? "action" : state.refreshNote ? "refresh" : "ack";
+ const notice = banner(state);
+ if (notice) {
+  s.status = notice.text;
+  s.statusKind = notice.kind;
  }
  const feed = visible(state);
  for (const m of feed) s.messages.push(gramRow(m, local, saved.ids.has(m.id), pendingIDs.has(m.id)));
@@ -961,15 +961,20 @@ export const guestGramDesk: Partial<DeskFns> = {
 
 /** The actions whose failure the banner says (State.notes). */
 type NoteKind = "send" | "delete" | "saved" | "markAll";
-/** The banner's text: the newest action failure (State.notes), else the refresh's word. */
-const banner = (state: State) => [...state.notes.values()].at(-1) ?? (state.refreshNote || state.refreshAck || undefined);
+/** The newest action failure, then a refresh failure, then a success. */
+function banner(state: State): { text: string; kind: NonNullable<GramSnapshot["statusKind"]> } | undefined {
+ if (state.notes.size) return { text: [...state.notes.values()].at(-1)!, kind: "action" };
+ if (state.refreshNote) return { text: state.refreshNote, kind: "refresh" };
+ if (state.refreshAck && state.phase !== "unavailable") return { text: state.refreshAck, kind: "ack" };
+}
 /** Sets kind's note, the newest now ("" clears it); true when that changed the banner (the caller
  *  publishes then): the same text moved to newest can change which note shows. */
 function setNote(state: State, kind: NoteKind, text: string): boolean {
  const before = banner(state);
  state.notes.delete(kind);
  if (text !== "") state.notes.set(kind, text);
- return banner(state) !== before;
+ const after = banner(state);
+ return before?.text !== after?.text || before?.kind !== after?.kind;
 }
 function note(text: string, state: State = g) { if (setNote(state, "send", text)) publish(); }
 
