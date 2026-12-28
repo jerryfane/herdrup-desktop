@@ -722,6 +722,12 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
     abort = new AbortController();
     cleanupMedia();
     broken = false;
+    if (isVideo && Boolean((globalThis as { herdrupInlineVideoUnsafe?: unknown }).herdrupInlineVideoUnsafe)) {
+      broken = true;
+      renderViewerError(root, "This video cannot be played in this window. You can still save it.", null, { onSave, onShare });
+      notify();
+      return;
+    }
     renderMessageState(root, "", isVideo ? "Loading video…" : "Loading audio…");
     notify();
 

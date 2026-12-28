@@ -832,6 +832,47 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
+  test("video viewer shows plain save fallback instead of mounting <video> when inline video is unsafe", async () => {
+    const g = globalThis as { herdrupInlineVideoUnsafe?: boolean };
+    const prev = g.herdrupInlineVideoUnsafe;
+    let readAllCalls = 0;
+    setChatFileSource({
+      async stat() { return { size: 72_000, mime: "video/mp4", version: "v1" }; },
+      async readRange() { return { bytes: new Uint8Array(0), size: 72_000, eof: true, version: "v1" }; },
+      async readAll() {
+        readAllCalls++;
+        return { bytes: new Uint8Array(0), mime: "video/mp4", size: 72_000, mediaUrl: "http://127.0.0.1:9999/secret/tok" };
+      },
+    });
+    g.herdrupInlineVideoUnsafe = true;
+    try {
+      const videoFile = chatFileFromPath("clip.mp4", { paneId: "p1", hostId: "h1", mime: "video/mp4", size: 72_000 });
+      const viewer = openViewer(videoFile);
+      await Bun.sleep(10);
+      const root = viewer.element as unknown as FakeElement;
+      expect(root.all().find((n: FakeElement) => n.tagName === "video")).toBeUndefined();
+      expect(readAllCalls).toBe(0);
+      const texts = root.all().map((n: FakeElement) => n.textContent).join(" ");
+      expect(texts).toContain("This video cannot be played in this window. You can still save it.");
+      const saveBtn = root.all().find((n: FakeElement) => n.tagName === "button" && n.textContent === "Save");
+      expect(saveBtn).toBeDefined();
+      expect(typeof (saveBtn as unknown as { onclick?: unknown }).onclick).toBe("function");
+      viewer.dispose();
+
+      // Audio files remain playable when only inline video is guarded.
+      const audioFile = chatFileFromPath("tone.mp3", { paneId: "p1", hostId: "h1", mime: "audio/mpeg", size: 80_000 });
+      const audioViewer = openViewer(audioFile);
+      await Bun.sleep(10);
+      const audio = (audioViewer.element as unknown as FakeElement).all().find((n: FakeElement) => n.tagName === "audio");
+      expect(audio).toBeDefined();
+      audioViewer.dispose();
+    } finally {
+      if (prev === undefined) delete g.herdrupInlineVideoUnsafe;
+      else g.herdrupInlineVideoUnsafe = prev;
+      setChatFileSource(null);
+    }
+  });
+
   test("large CSV renders first rows before full download completes and shows visible progress", async () => {
     const docAny = document as unknown as { createDocumentFragment?: () => FakeElement };
     const origFrag = docAny.createDocumentFragment;
