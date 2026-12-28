@@ -764,45 +764,47 @@ func equalLineSlice(a, b []string) bool {
 	return true
 }
 
-// A scrolled viewport must fit in the recent window with at least one
-// preceding row. At the live tail the host can trim unused screen rows.
+// Recent ends at the live cursor or last content row, not necessarily
+// the physical bottom. Even a one-row live tail must leave a history row.
 func outsideOrdinaryHistory(scroll herdrapi.PaneScrollInfo) bool {
-	limit := uint64(ordinaryHistoryMaxLines)
-	return scroll.OffsetFromBottom > 0 &&
-		(scroll.ViewportRows >= limit || scroll.OffsetFromBottom >= limit-scroll.ViewportRows)
+	return scroll.OffsetFromBottom >= uint64(ordinaryHistoryMaxLines)-1
 }
 
-// Locate the screen by geometry. Text validates the position; searching for
-// it would substitute a later copy of a repeated screen for the real one.
+// Stock herdr omits empty trailing rows from both ANSI reads. The start of
+// the live screen is therefore between (limit - height) and (returned - 1),
+// capped by the actual scrollback depth. Subtract the host offset to locate
+// the viewed screen. Only consider that narrow band, never a later copy.
 func extractOrdinaryScrollback(recentText, visibleText string, scroll herdrapi.PaneScrollInfo) (string, int) {
-	if outsideOrdinaryHistory(scroll) || scroll.ViewportRows == 0 || scroll.ViewportRows > maxRemotePaneRows {
+	const limit = int(ordinaryHistoryMaxLines)
+	if outsideOrdinaryHistory(scroll) || scroll.ViewportRows == 0 || scroll.ViewportRows > uint64(limit) {
 		return "", 0
 	}
 	visible := trimTrailingBlankLines(splitNormalizedLines(visibleText))
 	recent := trimTrailingBlankLines(splitNormalizedLines(recentText))
-	height := int(scroll.ViewportRows)
-	start := len(recent) - height - int(scroll.OffsetFromBottom)
-	switch {
-	case len(visible) == 0:
-		// With no content, herdr reserves the full grid in the requested
-		// window but omits its empty trailing lines from the ANSI result.
-		rows := min(scroll.MaxOffsetFromBottom, uint64(ordinaryHistoryMaxLines)-scroll.ViewportRows)
-		start = int(rows) - int(scroll.OffsetFromBottom)
-		if start > len(recent) {
-			return "", 0
+	height, offset := int(scroll.ViewportRows), int(scroll.OffsetFromBottom)
+	if len(recent) == 0 || len(visible) > height {
+		return "", 0
+	}
+	depth := int(min(scroll.MaxOffsetFromBottom, uint64(limit)))
+	first := min(depth, limit-height) - offset
+	last := min(depth, len(recent)-1) - offset
+	if offset == 0 && len(visible) > 0 {
+		// At the live tail the visible prefix gives an exact boundary.
+		first = len(recent) - len(visible)
+		last = min(first, depth)
+	} else if offset == 0 || last < first {
+		// A cleared screen reserves its entire grid in the window. Blank
+		// rows at the end of retained history can also be absent.
+		first = min(first, len(recent))
+		last = first
+	}
+	for start := max(first, 1); start <= last; start++ {
+		end := min(start+height, len(recent))
+		if equalLineSlice(trimTrailingBlankLines(recent[start:end]), visible) {
+			return strings.Join(recent[:start], "\r\n") + "\x1b[0m\r\n", start
 		}
-	case scroll.OffsetFromBottom == 0:
-		// A partly populated live screen instead ends at its last used row.
-		start = len(recent) - len(visible)
 	}
-	if start <= 0 || len(visible) > height || uint64(start)+scroll.OffsetFromBottom > scroll.MaxOffsetFromBottom {
-		return "", 0
-	}
-	end := min(start+height, len(recent))
-	if !equalLineSlice(trimTrailingBlankLines(recent[start:end]), visible) {
-		return "", 0
-	}
-	return strings.Join(recent[:start], "\r\n") + "\x1b[0m\r\n", start
+	return "", 0
 }
 
 // fetchRemotePaneGrid queries the remote pane's real grid size and scrollback
@@ -818,14 +820,18 @@ func fetchRemotePaneGrid(ctx context.Context, client *engine.Client, paneID, tex
 		layoutPtr = &layout
 	}
 	cols, rows := resolveRemotePaneGrid(paneID, listPtr, layoutPtr, text)
-	if listPtr != nil {
-		for _, p := range listPtr.Panes {
+	return cols, rows, paneScrollInfo(listPtr, paneID)
+}
+
+func paneScrollInfo(list *herdrapi.ResponseResultPaneList, paneID string) herdrapi.PaneScrollInfo {
+	if list != nil {
+		for _, p := range list.Panes {
 			if p.PaneID == paneID && p.Scroll != nil {
-				return cols, rows, *p.Scroll
+				return *p.Scroll
 			}
 		}
 	}
-	return cols, rows, herdrapi.PaneScrollInfo{}
+	return herdrapi.PaneScrollInfo{}
 }
 
 // startPaneReadPoller polls pane.read (visible ANSI) when pane.stream is not
@@ -1630,12 +1636,19 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 	visibleText := v.pollLastText
 	scroll := v.pollScroll
 	v.mu.Unlock()
-	if polled && (cursor == ordinaryHistoryTruncatedCursor || outsideOrdinaryHistory(scroll)) {
-		return TerminalHistoryPage{Unavailable: ordinaryHistoryLimitMessage}, nil
-	}
-	if polled && cursor == ordinaryHistoryRecentCursor {
+	if polled && (cursor == ordinaryHistoryRecentCursor || cursor == ordinaryHistoryTruncatedCursor) {
 		ctx, cancel := viewRequest(ctx, v.ctx)
 		defer cancel()
+		// Stock revision is always zero. Moving between identical screens
+		// does not trigger a redraw, so a poll's offset is not authoritative.
+		list, err := v.client.PaneList(ctx)
+		if err != nil {
+			return TerminalHistoryPage{}, err
+		}
+		current := paneScrollInfo(&list, target)
+		if outsideOrdinaryHistory(current) || (cursor == ordinaryHistoryTruncatedCursor && current == scroll) {
+			return TerminalHistoryPage{Unavailable: ordinaryHistoryLimitMessage}, nil
+		}
 		format := herdrapi.ReadFormatAnsi
 		lines := ordinaryHistoryMaxLines
 		recentRes, readErr := v.client.PaneRead(ctx, herdrapi.PaneReadParams{
@@ -1655,7 +1668,7 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 		if readErr != nil {
 			return TerminalHistoryPage{}, readErr
 		}
-		historyANSI, historyRows := extractOrdinaryScrollback(recentRes.Read.Text, visibleText, scroll)
+		historyANSI, historyRows := extractOrdinaryScrollback(recentRes.Read.Text, visibleText, current)
 		if historyRows == 0 {
 			return TerminalHistoryPage{Unavailable: "No earlier output matches the current screen."}, nil
 		}
