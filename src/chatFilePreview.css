@@ -127,6 +127,15 @@
   background: var(--color-on-accent);
 }
 
+.cfp-html-notice {
+  margin: auto;
+  padding: var(--space-screen-inset);
+  max-width: 38ch;
+  color: var(--color-text-dim);
+  font: 400 13px/1.5 var(--font-app);
+  text-align: center;
+}
+
 /* Mobile viewport: 375px page inside scaled iPhone 15 device frame (473x932 intrinsic). */
 .cfp-html-stage[data-viewport="phone"] {
   align-items: center;

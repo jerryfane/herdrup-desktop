@@ -202,6 +202,7 @@ export interface MountWebSandboxOptions {
   sandboxUrl?: string;
   bundle: SandboxBundle;
   onMessage?: (msg: PageHostMessage) => void;
+  onBlocked?: () => void;
 }
 
 /**
@@ -224,6 +225,32 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
   let disposed = false;
   let handshakeSent = false;
   let activePort: MessagePort | null = null;
+  let sandboxOrigin = "";
+  try {
+    sandboxOrigin = new URL(sandboxUrl).origin;
+  } catch {
+    sandboxOrigin = "";
+  }
+
+  const notifyBlocked = () => {
+    if (!disposed) options.onBlocked?.();
+  };
+
+  iframe.addEventListener("error", notifyBlocked);
+
+  const onCspViolation = (event: Event) => {
+    if (disposed) return;
+    const ev = event as SecurityPolicyViolationEvent;
+    const directive = (ev.effectiveDirective || ev.violatedDirective || "").toLowerCase();
+    if (!directive.startsWith("frame-src")) return;
+    const blocked = ev.blockedURI || "";
+    if (!blocked || blocked === sandboxUrl || (sandboxOrigin && blocked.startsWith(sandboxOrigin))) {
+      notifyBlocked();
+    }
+  };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("securitypolicyviolation", onCspViolation);
+  }
 
   // Handshake once per mount: loader.js replaces the document with
   // document.open/write/close, which fires the iframe's load event a second time.
@@ -264,6 +291,9 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("securitypolicyviolation", onCspViolation);
+      }
       if (activePort) {
         activePort.close();
         activePort = null;

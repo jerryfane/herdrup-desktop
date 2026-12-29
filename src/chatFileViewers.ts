@@ -4,7 +4,6 @@
 
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
-import { webGuest } from "./platform";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
@@ -1300,9 +1299,6 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
     case "page": {
-      // GuestRelay permits only same-origin frames. Keep the script-free
-      // preview and Source, without fetching siblings for an unusable frame.
-      if (webGuest) return createTextOrPageViewer(file);
       const webFetcher: PageAssetFetcher | undefined = isMyGo()
         ? undefined
         : {

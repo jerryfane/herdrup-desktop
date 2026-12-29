@@ -394,4 +394,111 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       G.HTMLElement = saved.HTMLElement;
     }
   });
+
+  test("silent or blocked web sandbox frame shows notice with Reload, Save, and static fallback", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const DOMPurify = (await import("dompurify")).default;
+    const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+    const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+    const savedSanitize = (DOMPurify as unknown as { sanitize: unknown }).sanitize;
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+
+    (DOMPurify as unknown as { sanitize: (html: string) => unknown }).sanitize = (html: string) => {
+      const root = doc.createElement("html");
+      const head = doc.createElement("head");
+      const body = doc.createElement("body");
+      const stripped = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+      const heading = /<h1>([^<]+)<\/h1>/i.exec(stripped);
+      if (heading) {
+        const h1 = doc.createElement("h1");
+        h1.textContent = heading[1]!;
+        body.append(h1);
+      }
+      root.append(head, body);
+      return root;
+    };
+
+    const fetcher: PageAssetFetcher = {
+      async readFile() {
+        return {
+          bytes: new TextEncoder().encode(
+            "<!doctype html><html><body><h1>Order summary</h1><script>window.x=1;</script></body></html>",
+          ),
+        };
+      },
+    };
+    const file = {
+      id: "f3",
+      paneId: "w1:p1",
+      path: "/work/summary.html",
+      name: "summary.html",
+      title: "summary.html",
+      kind: "page" as const,
+      source: "ssh" as const,
+    };
+
+    try {
+      // 1. Silent frame (never sends alive within runawayTimeoutMs).
+      const silent = openInteractivePageViewer(file, {
+        webFetcher: fetcher,
+        runawayTimeoutMs: 25,
+      });
+      await Bun.sleep(60);
+      const silentRoot = silent.element as unknown as FakeElement;
+      const silentBanner = silentRoot.querySelector(".ipv-banner");
+      expect(silentBanner?.hidden).toBe(false);
+      expect(silentRoot.querySelector(".ipv-banner-text")?.textContent).toBe("This page could not load here.");
+      const silentSave = silentRoot.all().find((n) => n.tagName === "button" && n.textContent === "Save");
+      const silentReload = silentRoot.all().find((n) => n.tagName === "button" && n.textContent === "Reload");
+      expect(silentSave?.hidden).toBe(false);
+      expect(silentReload?.hidden).toBe(false);
+      const silentFallback = silentRoot.querySelector(".cfp-html-frame");
+      expect(silentFallback).not.toBeNull();
+      expect(silentFallback?.getAttribute("sandbox")).toBe("");
+      silent.dispose();
+
+      // 2. Blocked frame (iframe error event fires before timeout).
+      const errViewer = openInteractivePageViewer(file, {
+        webFetcher: fetcher,
+        runawayTimeoutMs: 60_000,
+      });
+      await Bun.sleep(10);
+      const errRoot = errViewer.element as unknown as FakeElement;
+      const errIframe = errRoot.querySelector("iframe.ipv-frame");
+      expect(errIframe).not.toBeNull();
+      errIframe!.dispatchEvent(new Event("error"));
+      expect(errRoot.querySelector(".ipv-banner")?.hidden).toBe(false);
+      expect(errRoot.all().find((n) => n.tagName === "button" && n.textContent === "Save")?.hidden).toBe(false);
+      expect(errRoot.all().find((n) => n.tagName === "button" && n.textContent === "Reload")?.hidden).toBe(false);
+      expect(errRoot.querySelector(".cfp-html-frame")).not.toBeNull();
+      errViewer.dispose();
+
+      // 3. Blocked frame (CSP securitypolicyviolation for frame-src fires before timeout).
+      const cspViewer = openInteractivePageViewer(file, {
+        webFetcher: fetcher,
+        runawayTimeoutMs: 60_000,
+      });
+      await Bun.sleep(10);
+      const cspRoot = cspViewer.element as unknown as FakeElement;
+      const cspEvent = Object.assign(new Event("securitypolicyviolation"), {
+        effectiveDirective: "frame-src",
+        blockedURI: "https://sandbox.herdrup.app/",
+      });
+      doc.dispatchEvent(cspEvent);
+      expect(cspRoot.querySelector(".ipv-banner")?.hidden).toBe(false);
+      expect(cspRoot.all().find((n) => n.tagName === "button" && n.textContent === "Save")?.hidden).toBe(false);
+      expect(cspRoot.all().find((n) => n.tagName === "button" && n.textContent === "Reload")?.hidden).toBe(false);
+      expect(cspRoot.querySelector(".cfp-html-frame")).not.toBeNull();
+      cspViewer.dispose();
+    } finally {
+      (DOMPurify as unknown as { sanitize: unknown }).sanitize = savedSanitize;
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
 });

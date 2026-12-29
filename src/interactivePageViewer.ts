@@ -4,6 +4,7 @@ import { webGuest } from "./platform";
 import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
 import { saveChatFile } from "./chatFileReader";
+import { buildStaticHtmlPreview } from "./chatFilePreview";
 import { fileAccessMessage } from "./chatFilePolicy";
 import { errorText } from "./errors";
 import { CommentOverlay } from "./commentOverlay";
@@ -116,6 +117,9 @@ export function openInteractivePageViewer(
   let loadSeq = 0;
   let activeToken = "";
   let activeFrame: HTMLIFrameElement | null = null;
+  let staticFallbackEl: HTMLElement | null = null;
+  let hasReportedAlive = false;
+  let lastBundleHtml: string | null = null;
   let webDispose: (() => void) | null = null;
   let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
   let runawayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -148,8 +152,30 @@ export function openInteractivePageViewer(
     if (disposed || stopped || runawayTimeoutMs <= 0) return;
     runawayTimer = setTimeout(() => {
       if (disposed || stopped) return;
-      showBanner("This page stopped responding.");
+      if (useWebSandbox && !hasReportedAlive) {
+        showUnavailableFallback("This page could not load here.");
+      } else {
+        showBanner(
+          hasReportedAlive ? "This page stopped responding." : "This page could not load here.",
+          { showSave: true },
+        );
+      }
     }, runawayTimeoutMs);
+  }
+
+  function showUnavailableFallback(message: string) {
+    if (disposed || stopped || hasReportedAlive) return;
+    teardownFrame();
+    showBanner(message, { showSave: true });
+    if (lastBundleHtml !== null) {
+      try {
+        const fallback = buildStaticHtmlPreview(lastBundleHtml);
+        staticFallbackEl = fallback.element;
+        viewport.append(fallback.element);
+      } catch {
+        // Static preview is best-effort; Reload and Save remain visible in the banner.
+      }
+    }
   }
 
   function showBanner(message: string, opts?: { showSave?: boolean }) {
@@ -179,6 +205,10 @@ export function openInteractivePageViewer(
       activeFrame.remove();
       activeFrame = null;
     }
+    if (staticFallbackEl) {
+      staticFallbackEl.remove();
+      staticFallbackEl = null;
+    }
     if (activeToken) {
       const tok = activeToken;
       activeToken = "";
@@ -189,9 +219,11 @@ export function openInteractivePageViewer(
   function handlePageMessage(msg: PageHostMessage) {
     if (disposed || stopped) return;
     if (msg.type === "alive") {
+      hasReportedAlive = true;
       armRunawayTimer();
       hideBanner();
     } else if (msg.type === "height") {
+      hasReportedAlive = true;
       armRunawayTimer();
       if (options.inline && activeFrame) {
         const clamped = Math.max(120, Math.min(960, msg.height));
@@ -199,7 +231,7 @@ export function openInteractivePageViewer(
       }
     } else if (msg.type === "crashed") {
       clearRunawayTimer();
-      showBanner("This page ran into a problem and stopped.");
+      showBanner("This page ran into a problem and stopped.", { showSave: true });
     }
     options.onPageMessage?.(msg);
   }
@@ -208,6 +240,8 @@ export function openInteractivePageViewer(
     if (disposed || accessDenied) return;
     const seq = ++loadSeq;
     teardownFrame();
+    hasReportedAlive = false;
+    lastBundleHtml = null;
     stopped = false;
     loading = true;
     hideBanner();
@@ -223,10 +257,12 @@ export function openInteractivePageViewer(
         }
         const bundle = await loadWebSandboxBundle(file.path, options.webFetcher);
         if (disposed || stopped || seq !== loadSeq) return;
+        lastBundleHtml = bundle.html;
         const mounted = mountWebSandboxFrame({
           sandboxUrl: options.sandboxUrl ?? DEFAULT_WEB_SANDBOX_URL,
           bundle,
           onMessage: handlePageMessage,
+          onBlocked: () => showUnavailableFallback("This page could not load here."),
         });
         activeFrame = mounted.iframe;
         webDispose = mounted.dispose;

@@ -23,9 +23,40 @@ export function mediaErrorMessage(code: number | undefined): string {
 const previewMarkdown = new Marked({ gfm: true });
 const policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 
+export const STATIC_HTML_SCRIPTS_NOTICE =
+ "This page needs scripts, which are off here. Save it to open it in your browser.";
+
+const VISIBLE_SVG_SHAPES = new Set([
+ "path", "circle", "rect", "line", "polyline", "polygon", "ellipse", "text", "image", "use",
+]);
+const VISIBLE_HTML_CONTROLS = new Set(["input", "textarea", "select", "button", "hr"]);
+
+function hasVisibleHtmlContent(node: Element | null): boolean {
+ if (!node) return false;
+ const walk = (el: Node): boolean => {
+  const tag = typeof (el as Element).tagName === "string" ? (el as Element).tagName.toLowerCase() : "";
+  if (el.nodeType === 3 || tag === "#text" || (el.nodeType === undefined && !tag)) {
+   return Boolean(el.textContent && el.textContent.trim().length > 0);
+  }
+  if (el.nodeType !== undefined && el.nodeType !== 1) return false;
+  const element = el as Element;
+  if (tag === "style" || tag === "title" || tag === "script" || tag === "noscript") return false;
+  if (tag === "img") return Boolean(element.getAttribute("src")?.trim());
+  if (VISIBLE_HTML_CONTROLS.has(tag) || VISIBLE_SVG_SHAPES.has(tag)) return true;
+  const children = Array.from(element.childNodes);
+  if (children.length === 0) return Boolean(element.textContent && element.textContent.trim().length > 0);
+  for (const child of children) {
+   if (walk(child)) return true;
+  }
+  return false;
+ };
+ return walk(node);
+}
+
 /** Never put file HTML in the application document. The inner policy also applies
  *  to stylesheets, inline CSS URLs, and embedded content. No sandbox permissions. */
-function htmlPage(source: string) {
+export function buildStaticHtmlPreview(source: string): { element: HTMLElement; needsScripts: boolean } {
+ const hasScriptTag = /<script\b/i.test(source);
  const doc = DOMPurify.sanitize(source, {
   WHOLE_DOCUMENT: true, RETURN_DOM: true, USE_PROFILES: { html: true, svg: true },
   FORBID_TAGS: ["base", "link", "meta", "form", "iframe", "object", "embed", "template", "audio", "video", "source", "track", "animate", "set"],
@@ -37,6 +68,13 @@ function htmlPage(source: string) {
  for (const image of doc.querySelectorAll("[src]")) {
   if (!/^data:image\//i.test(image.getAttribute("src")!)) image.removeAttribute("src");
  }
+ if (hasScriptTag && !hasVisibleHtmlContent(doc.querySelector("body"))) {
+  const notice = document.createElement("p");
+  notice.className = "cfp-html-notice";
+  notice.setAttribute("role", "status");
+  notice.textContent = STATIC_HTML_SCRIPTS_NOTICE;
+  return { element: notice, needsScripts: true };
+ }
  const meta = document.createElement("meta");
  meta.httpEquiv = "Content-Security-Policy"; meta.content = policy;
  doc.querySelector("head")!.prepend(meta);
@@ -44,7 +82,7 @@ function htmlPage(source: string) {
  frame.className = "cfp-html-frame"; frame.title = "HTML preview";
  frame.setAttribute("sandbox", ""); frame.referrerPolicy = "no-referrer";
  frame.srcdoc = `<!doctype html>${doc.outerHTML}`;
- return frame;
+ return { element: frame, needsScripts: false };
 }
 
 function formatted(text: string, onLinkProblem?: (problem: string) => void) {
@@ -301,7 +339,7 @@ export class ChatFilePreview {
    screen.className = "cfp-phone-screen";
    const pageWrap = document.createElement("div");
    pageWrap.className = "cfp-phone-page";
-   pageWrap.append(htmlPage(text));
+   pageWrap.append(buildStaticHtmlPreview(text).element);
    const homeInd = document.createElement("div");
    homeInd.className = "cfp-phone-home-ind";
    homeInd.setAttribute("aria-hidden", "true");

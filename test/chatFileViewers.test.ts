@@ -400,6 +400,59 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     viewer.dispose();
   });
 
+  test("hosted guest-web build picks the interactive viewer and loads entry plus sibling assets without range support", () => {
+    const script = `
+      import { FakeDocument } from "./test/fakeDom";
+      import { webGuest } from "./src/platform";
+      import { Desk } from "./src/mygo";
+      import { chatFileFromPath, openViewer } from "./src/chatFiles";
+
+      const doc = new FakeDocument();
+      globalThis.document = doc;
+      globalThis.window = doc.defaultView;
+
+      const files = {
+        "/shop/widget.html": '<!doctype html><html><body><div id="out"></div><script src="app.js"></script></body></html>',
+        "/shop/app.js": 'document.getElementById("out").textContent = "ready";',
+      };
+      const readPaths = [];
+      Desk.chatFileStat = async () => { throw new Error("fs_read_range_unsupported"); };
+      Desk.chatFileRange = async () => { throw new Error("fs_read_range_unsupported"); };
+      Desk.chatFile = async (_token, path) => {
+        readPaths.push(path);
+        const body = files[path];
+        if (!body) throw new Error("not found");
+        return { name: path.split("/").pop(), mime: path.endsWith(".js") ? "text/javascript" : "text/html", size: body.length, dataBase64: btoa(body) };
+      };
+
+      const page = chatFileFromPath("/shop/widget.html", { title: "Widget", paneId: "p1", hostId: "h1", viewToken: "vt1" });
+      const viewer = openViewer(page);
+      await Bun.sleep(20);
+      const result = {
+        webGuest,
+        className: viewer.element.className,
+        controls: viewer.controls().map(c => c.id),
+        iframeSrc: viewer.element.querySelector("iframe")?.src ?? "",
+        readPaths,
+      };
+      viewer.dispose();
+      console.log(JSON.stringify(result));
+    `;
+    const proc = Bun.spawnSync([process.execPath, "-e", script], {
+      cwd: new URL("..", import.meta.url).pathname,
+      env: { ...process.env, MODE: "guest-web", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(proc.exitCode).toBe(0);
+    const out = JSON.parse(new TextDecoder().decode(proc.stdout).trim());
+    expect(out.webGuest).toBe(true);
+    expect(out.className).toContain("ipv-root");
+    expect(out.controls).toEqual(["width", "reload", "stop", "comment"]);
+    expect(out.iframeSrc).toBe("https://sandbox.herdrup.app/");
+    expect(out.readPaths).toEqual(["/shop/widget.html", "/shop/app.js"]);
+  });
+
   test("an interrupted Office preview can recover at the same file version", async () => {
     const file = chatFileFromPath("/shop/interrupted.docx");
     const bytes = makeStoredZip({ "word/document.xml": '<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>Recovered</w:t></w:r></w:p></w:body></w:document>' });
