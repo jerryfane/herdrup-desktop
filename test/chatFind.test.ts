@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import katex from "katex";
-import { findText } from "../src/chatFind";
+import { findText, openToMatch } from "../src/chatFind";
 
 // Bun has no DOM: a row is parsed from HTML into the few node fields findText reads (nodeType,
 // data, childNodes, matches with class selectors). KaTeX's markup has no void elements but
@@ -24,6 +24,15 @@ function parse(html: string): Parsed {
  }
  return root;
 }
+
+test("going to a match the short text shows leaves the message folded; a hidden one opens it (#1643)", () => {
+ let opened = 0;
+ const whole = { dispatchEvent: () => { opened++; } };
+ const mark = (hiddenIn: unknown) => ({ parentElement: null, closest: () => hiddenIn }) as unknown as HTMLElement;
+ const hidden = mark(whole), visible = mark(null), chat = {} as HTMLElement;
+ expect([openToMatch([hidden, visible], chat) === visible, opened]).toEqual([true, 0]);
+ expect([openToMatch([hidden], chat) === hidden, opened]).toEqual([true, 1]);
+});
 
 test("Find reads a folded message's whole text once, not its short one too (#1684, #1639)", () => {
  const row = parse(`<div><div class="chat-agent-text"><span class="chat-agent-preview">the build…</span><div class="chat-markdown"><p>the build is green now</p></div></div></div>`);

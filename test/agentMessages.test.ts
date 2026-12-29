@@ -113,7 +113,7 @@ test("going to a match in a folded message opens the very text Find marked; a st
  const hidden = find(node, "chat-agent-text")[0]!.children[1]!;
  expect([hidden.hidden, hidden.text(), shown(node).endsWith("…")]).toEqual([true, whole, true]);
  hidden.dispatchEvent(new Event("beforematch", { bubbles: true }));
- expect([find(node, "chat-agent-text")[0]!.children[0] === hidden, shown(node), find(node, "chat-agent-more")[0]!.textContent, unfolded.has("message:1")]).toEqual([true, whole, "Show less", true]);
+ expect([find(node, "chat-agent-text")[0]!.children[1] === hidden, shown(node), find(node, "chat-agent-more")[0]!.textContent, unfolded.has("message:1")]).toEqual([true, whole, "Show less", true]);
 
  const cut = renderAgentMessages(rowsOf(note("n2", part("2", "isim", `${whole} and more…`)))[0] as AgentRow, view());
  find(cut, "chat-agent-text")[0]!.children[1]!.dispatchEvent(new Event("beforematch", { bubbles: true }));

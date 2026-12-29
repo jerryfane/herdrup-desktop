@@ -223,6 +223,7 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
  // (chatFind.ts) counts the same matches either way, and their marks outlive the opening.
  let opened: HTMLElement | undefined, openedText = "";
  const preview = el("span", "chat-agent-preview");
+ const showWhole = (on: boolean) => { if (opened) opened.hidden = !on; preview.hidden = on; };
  const draw = () => {
   stopResize?.(); stopResize = undefined;
   const full = whole(), open = view.unfolded.has(key);
@@ -233,10 +234,11 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   if (full === undefined && !short.folded) body.replaceChildren(short.text);
   else {
    if (!opened || openedText !== said.text) { opened = view.markdown(said.text); openedText = said.text; }
-   if (opened.parentElement !== body) body.replaceChildren(opened);
-   opened.hidden = cut && !(open && full !== undefined);
-   preview.textContent = short.text; preview.hidden = false;
-   if (opened.hidden) body.prepend(preview); else preview.remove();
+   if (opened.parentElement !== body) body.replaceChildren(preview, opened);
+   // Set only when it changes, so that Find's marks in it stay.
+   const start = cut ? short.text : "";
+   if (preview.textContent !== start) preview.textContent = start;
+   showWhole(!cut || (open && full !== undefined));
   }
   body.hidden = !short.text;
   toggle.hidden = !cut || (full === undefined && !view.load);
@@ -260,10 +262,10 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   const to = box.getBoundingClientRect();
   if (to.height >= from.height) { stopResize = resizeBubble(box, from, to, () => hold?.over(body)); fadeIn(toggle); return; }
   // Folding, the whole text stays until the bubble has its small size.
-  const folded = box.dataset.folded, showOpened = (shown: boolean) => { if (opened) opened.hidden = !shown; preview.hidden = shown; };
-  showOpened(true); box.dataset.folded = wasFolded;
+  const folded = box.dataset.folded;
+  showWhole(true); box.dataset.folded = wasFolded;
   hold?.measured();
-  stopResize = resizeBubble(box, from, to, () => { showOpened(false); box.dataset.folded = folded; fadeIn(toggle); hold?.over(body); });
+  stopResize = resizeBubble(box, from, to, () => { showWhole(false); box.dataset.folded = folded; fadeIn(toggle); hold?.over(body); });
  };
  const read = (asked = false) => {
   if (busy || !view.load || !message.id) return;
@@ -277,8 +279,7 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
  // Find goes to a match in the hidden text: the bubble opens, or shows all it has of a message it has not read whole.
  box.addEventListener("beforematch", () => {
   if (whole() !== undefined) { view.unfolded.add(key); draw(); return; }
-  if (opened) opened.hidden = false;
-  preview.remove(); box.dataset.folded = "false";
+  showWhole(true); box.dataset.folded = "false";
  });
  box.append(mark, body, toggle, note);
  draw();
