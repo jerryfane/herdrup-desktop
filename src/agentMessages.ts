@@ -228,7 +228,9 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   showWhole(!cut || (open && full !== undefined));
   toggle.hidden = !cut || (full === undefined && !view.load);
   toggle.disabled = busy;
-  const shown = open && full !== undefined, says = cut && !shown ? short.text : said.text;
+  const shown = open && full !== undefined;
+  // A whole message may show a picture or a diagram only.
+  const says = short.text !== "" || (!cut && opened.childElementCount > 0);
   body.hidden = !says;
   // Folded, "Show more" ends the text instead of taking a line.
   box.dataset.folded = String(cut && !shown);

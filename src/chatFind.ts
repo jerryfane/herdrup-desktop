@@ -122,10 +122,13 @@ export function findText(row: Node): { text: string; nodes: FindTextNode[] } {
     const element = node as Element, tag = element.tagName, line = !INLINE.test(tag);
     if (/^li$/i.test(tag)) before = /^ol$/i.test((parent as Element).tagName) ? `${(parent as HTMLOListElement).start + item++}. ` : "- ";
     else if (line) before ||= " ";
-    const from = nodes.length;
+    const from = nodes.length, lead = before;
     walk(element, label || element.matches(LABELS));
-    // A formula says its source: its glyphs are placed by CSS and read in another order.
-    if (element.matches(".chat-math")) nodes.slice(from).forEach((part, i) => { part.short = i ? "" : element.getAttribute("data-tex")!; });
+    // A formula says its source, in one piece: its glyphs are placed by CSS and read in another order.
+    if (element.matches(".chat-math")) {
+     nodes.slice(from).forEach((part, i) => { part.before = i ? "" : lead; part.short = i ? "" : element.getAttribute("data-tex")!; });
+     before = "";
+    }
     if (line) before ||= " ";
    }
   }
