@@ -1,4 +1,5 @@
-// Find in a chat (interaction.ts updateFind): the text of a transcript row that Find searches.
+// Find in a chat (interaction.ts updateFind): the text of a transcript row that Find searches, and
+// the short text a folded message shows of it.
 
 /** Not searched: a running reply's step list, and the MathML copy KaTeX writes beside each typeset
  *  formula. That copy is clipped out of view (the glyphs beside it are what shows; copy-tex and
@@ -6,8 +7,40 @@
  *  message's short text: the whole one follows it, hidden (agentMessages.ts). */
 const UNSEARCHED = ".chat-running-steps, .katex-mathml, .chat-agent-preview";
 
-/** A text node of the row and where its text sits in the row's searched text. */
-type FindTextNode = { node: Text; start: number; end: number };
+/** Elements that go on in the same line of text. Any other starts a line of its own. */
+const INLINE = /^(a|abbr|b|cite|code|del|em|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|u|var)$/i;
+
+/** A text node of the row and where its text sits in the row's searched text. `before` is what a
+ *  reader sees before it that is no text: a new line (a space) or a list item's mark. `control` is
+ *  a button's label. */
+type FindTextNode = { node: Text; start: number; end: number; before: string; control: boolean };
+
+/** A folded text ends near FOLD_AT, about two lines; a text only a little longer shows whole. */
+const FOLD_AT = 120, FOLD_SLACK = 40;
+
+/** The text a folded message shows of its drawn text: the start of it as one paragraph, cut
+ *  between words. `at` says where each character sits in the drawn message's searched text, -1 for
+ *  one that only stands here. */
+export function foldedStart(whole: Node): { text: string; folded: boolean; at: number[] } {
+ let text = "", between = "";
+ const at: number[] = [];
+ const add = (part: string, from: number) => { text += part; for (let i = 0; i < part.length; i++) at.push(from < 0 ? -1 : from + i); };
+ for (const part of findText(whole).nodes) {
+  if (part.control) continue;
+  if (part.before.trim()) between = ` ${part.before}`; else between ||= part.before;
+  for (let i = 0; i < part.node.data.length; i++) {
+   const char = part.node.data[i]!;
+   if (/\s/.test(char)) { between ||= " "; continue; }
+   add(text ? between : between.trimStart(), -1); between = "";
+   add(char, part.start + i);
+   if (text.length <= FOLD_AT + FOLD_SLACK) continue;
+   const space = text.lastIndexOf(" ", FOLD_AT);
+   const start = text.slice(0, space > FOLD_AT / 2 ? space : FOLD_AT).replace(/[\s,;:.–-]+$/, "");
+   return { text: `${start}…`, folded: true, at: at.slice(0, start.length) };
+  }
+ }
+ return { text, folded: false, at };
+}
 
 /** Opens what hides a match (its marks) and gives the mark to go to: every fold around it, and
  *  text its owner keeps hidden, which the owner shows when told as a browser's own search tells it
@@ -32,37 +65,27 @@ export function markMatches(row: Element, pattern: RegExp): HTMLElement[][] {
  const hits = [...text.matchAll(pattern)].map((hit): FindHit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] }));
  if (!hits.length) return [];
  const previews = [...row.querySelectorAll(".chat-agent-preview")].map(preview => {
-  const whole = nodes.filter(part => preview.parentElement!.contains(part.node)), short = findText(preview);
-  const shown = whole.length ? shownInShort(text, short.text, whole[0]!.start, whole.at(-1)!.end, hits) : [];
-  return { nodes: short.nodes, shown };
+  const whole = preview.nextElementSibling!, from = nodes.find(part => whole.contains(part.node))?.start ?? 0, short = findText(preview);
+  return { nodes: short.nodes, shown: shownInShort(text, short.text, foldedStart(whole), from, hits) };
  });
  markText(nodes, hits);
  for (const preview of previews) markText(preview.nodes, preview.shown);
  return hits.map(hit => hit.marks);
 }
 
-/** Where a folded message's `short` text shows the matches of its whole one (`text` from `from` to
- *  `to`). The short text is the start of the message as written: it has marks the whole one is
- *  drawn without (a link's address, a list's dashes) and other spaces. So the two are read side by
- *  side, passing over what only the short one has. */
-export function shownInShort(text: string, short: string, from: number, to: number, hits: readonly FindHit[]): FindHit[] {
- const inside = hits.filter(hit => hit.start < to && hit.end > from);
- if (!inside.length) return [];
- const space = /\s/, at = new Map<number, number>();
- for (let i = from, s = 0; s < short.length; s++) {
-  if (space.test(short[s]!)) continue;
-  while (i < to && space.test(text[i]!)) i++;
-  if (i < to && text[i] === short[s]) at.set(i++, s);
- }
- const words = (part: string) => part.replace(/\s+/g, "");
- return inside.flatMap(hit => {
+/** Where a folded message's `short` text shows the row's matches. `start` is the text it was made
+ *  of, `from` where that message starts in the row's `text`. None when the message was drawn anew
+ *  since (typeset math): its short text says something else then. */
+export function shownInShort(text: string, short: string, start: ReturnType<typeof foldedStart>, from: number, hits: readonly FindHit[]): FindHit[] {
+ if (short !== start.text) return [];
+ const places = new Map(start.at.map((at, place) => [from + at, place]));
+ return hits.flatMap(hit => {
   let first = hit.start, last = hit.end - 1;
-  while (first < last && space.test(text[first]!)) first++;
-  while (last > first && space.test(text[last]!)) last--;
-  const start = at.get(first), end = at.get(last);
+  while (first < last && /\s/.test(text[first]!)) first++;
+  while (last > first && /\s/.test(text[last]!)) last--;
+  const start = places.get(first), end = places.get(last);
   // The marks go to the match itself: the two texts show one match.
-  return start !== undefined && end !== undefined && words(short.slice(start, end + 1)) === words(text.slice(first, last + 1))
-   ? [{ start, end: end + 1, marks: hit.marks }] : [];
+  return start !== undefined && end !== undefined ? [{ start, end: end + 1, marks: hit.marks }] : [];
  });
 }
 
@@ -84,13 +107,22 @@ function markText(nodes: readonly FindTextNode[], hits: readonly FindHit[]) {
 /** The row's searched text, in document order, and the text nodes holding it. */
 export function findText(row: Node): { text: string; nodes: FindTextNode[] } {
  const nodes: FindTextNode[] = [];
- let text = "";
- const walk = (parent: Node) => {
+ let text = "", before = "";
+ const walk = (parent: Node, control: boolean) => {
+  let item = 0;
   for (const node of parent.childNodes) {
-   if (node.nodeType === 3) { const start = text.length; text += (node as Text).data; nodes.push({ node: node as Text, start, end: text.length }); }
-   else if (node.nodeType === 1 && !(node as Element).matches(UNSEARCHED)) walk(node);
+   if (node.nodeType === 3) {
+    const start = text.length; text += (node as Text).data;
+    nodes.push({ node: node as Text, start, end: text.length, before, control }); before = "";
+   } else if (node.nodeType === 1 && !(node as Element).matches(UNSEARCHED)) {
+    const tag = (node as Element).tagName, line = !INLINE.test(tag);
+    if (/^li$/i.test(tag)) before = /^ol$/i.test((parent as Element).tagName) ? `${((parent as HTMLOListElement).start || 1) + item++}. ` : "- ";
+    else if (line) before ||= " ";
+    walk(node, control || /^button$/i.test(tag));
+    if (line) before ||= " ";
+   }
   }
  };
- walk(row);
+ walk(row, false);
  return { text, nodes };
 }

@@ -164,7 +164,6 @@ beforeAll(() => {
   const origCreate = doc.createElement.bind(doc);
   doc.createElement = ((tag: string) => {
     const el = origCreate(tag) as any;
-    el.nodeType = 1;
     el.removeChild = (n: any) => { n.remove(); return n; };
     Object.defineProperty(el, "parentNode", { get: () => el.parent, configurable: true });
     return el;
@@ -172,7 +171,6 @@ beforeAll(() => {
   const origText = doc.createTextNode.bind(doc);
   doc.createTextNode = ((text: string) => {
     const n = origText(text) as any;
-    n.nodeType = 3;
     Object.defineProperty(n, "parentNode", { get: () => n.parent, configurable: true });
     return n;
   }) as any;

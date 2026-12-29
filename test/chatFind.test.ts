@@ -1,23 +1,23 @@
 import { expect, test } from "bun:test";
 import katex from "katex";
-import { findPattern, findText, openToMatch, shownInShort } from "../src/chatFind";
+import { findPattern, findText, foldedStart, openToMatch, shownInShort } from "../src/chatFind";
 
 // Bun has no DOM: a row is parsed from HTML into the few node fields findText reads (nodeType,
-// data, childNodes, matches with class selectors). KaTeX's markup has no void elements but
+// tagName, data, childNodes, matches with class selectors). KaTeX's markup has no void elements but
 // self-closed SVG ones, and its text needs no entity decoding here.
-type Parsed = { nodeType: 1 | 3; data: string; className: string; childNodes: Parsed[]; matches(selector: string): boolean };
+type Parsed = { nodeType: 1 | 3; tagName: string; data: string; className: string; childNodes: Parsed[]; matches(selector: string): boolean };
 function parse(html: string): Parsed {
- const node = (nodeType: 1 | 3, className = "", data = ""): Parsed => ({
-  nodeType, data, className, childNodes: [],
+ const node = (nodeType: 1 | 3, className = "", data = "", tagName = "div"): Parsed => ({
+  nodeType, tagName, data, className, childNodes: [],
   matches: selector => selector.split(",").some(s => className.split(" ").includes(s.trim().slice(1))),
  });
  const root = node(1), open = [root];
- for (const [, close, attributes, text] of html.matchAll(/<(\/?)[a-z]+([^>]*)>|([^<]+)/g)) {
+ for (const [, close, tag, attributes, text] of html.matchAll(/<(\/?)([a-z]+\d?)([^>]*)>|([^<]+)/g)) {
   const parent = open.at(-1)!;
   if (text !== undefined) parent.childNodes.push(node(3, "", text));
   else if (close) open.pop();
   else {
-   const element = node(1, /class="([^"]*)"/.exec(attributes!)?.[1] ?? "");
+   const element = node(1, /class="([^"]*)"/.exec(attributes!)?.[1] ?? "", "", tag);
    parent.childNodes.push(element);
    if (!attributes!.endsWith("/")) open.push(element);
   }
@@ -34,20 +34,34 @@ test("going to a match the short text shows leaves the message folded; a hidden 
  expect([openToMatch([hidden], chat) === hidden, opened]).toEqual([true, 1]);
 });
 
-test("the short text shows a match only where it is the same one, whatever its markdown adds (#1645)", () => {
- /** What the short text marks for each match of `query` in the whole one, null where it shows none. */
- const shown = (query: string, short: string, text: string) => {
+const words = "word ".repeat(40);
+
+test("a folded message reads as one paragraph of what is drawn, cut between words", () => {
+ const start = (html: string) => foldedStart(parse(html) as unknown as Node);
+ expect(start(`<p>One <strong>bold</strong>\nword.</p><ul>\n<li>two</li>\n<li><p>three</p></li></ul><ol><li>four</li><li>five<br/>six</li></ol><pre><button>Copy</button><code>x  = 1</code></pre>`).text)
+  .toBe("One bold word. - two - three 1. four 2. five six x = 1");
+ const long = start(`<p>${words}</p>`);
+ expect([long.folded, long.text.endsWith("word…"), long.text.length < 125]).toEqual([true, true, true]);
+ expect(start(`<p>${"x".repeat(150)}</p>`).folded).toBe(false);
+});
+
+test("the short text shows a match only where it is the same one (#1645)", () => {
+ /** What the short text marks for each match of `query` in the message, with the word before it; null where it marks none. */
+ const shown = (query: string, html: string) => {
+  const whole = parse(html) as unknown as Node, { text } = findText(whole), start = foldedStart(whole);
   const hits = [...text.matchAll(findPattern(query))].map(hit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] as HTMLElement[] }));
-  const found = shownInShort(text, short, 0, text.length, hits);
-  return hits.map(hit => { const same = found.find(one => one.marks === hit.marks); return same ? short.slice(0, same.start).length + ":" + short.slice(same.start, same.end) : null; });
+  const found = shownInShort(text, start.text, start, 0, hits);
+  return hits.map(hit => { const same = found.find(one => one.marks === hit.marks); return same ? `${start.text.slice(0, same.start)}[${start.text.slice(same.start, same.end)}]`.split(" ").slice(-2).join(" ") : null; });
  };
- // The number stands in the link's address too, which the whole text does not show.
- expect(shown("1644", "See [#1644](https://x.io/pull/1644) and more…", "See #1644 and more words. When done, approve 1644 here.")).toEqual(["6:1644", null]);
- // A line break in the message is a space in the short text, and is found as one.
- expect(shown("release build", "the release build is green…", "the release\nbuild is green. The release build of yesterday failed.")).toEqual(["4:release build", null]);
- expect(shown("two", "- one - two - three…", "one\ntwo\nthree\ntwo")).toEqual(["8:two", null]);
+ const link = `<p>Merged <a>#1646</a> into main. ${words}When done, approve 1646 here.</p>`;
+ expect([shown("1646", link), shown("into main", link)]).toEqual([["Merged #[1646]", null], ["[into main]"]]);
+ // A line break in the message shows as a space, and is found as one.
+ expect(shown("release build", `<p>the release\nbuild is green ${words}</p><p>The release build of yesterday failed.</p>`)).toEqual(["[release build]", null]);
+ expect(shown("two", `<ul><li>one</li><li>two</li></ul><p>${words}two</p>`)).toEqual(["- [two]", null]);
  // Cut in the middle of the match.
- expect(shown("is green now", "the build is green…", "the build is green now")).toEqual([null]);
+ expect(shown("word now", `<p>${"word ".repeat(24)}now ${words}</p>`)).toEqual([null]);
+ // Drawn anew since the short text was made.
+ expect(shownInShort("a b", "old text", foldedStart(parse("<p>a b</p>") as unknown as Node), 0, [{ start: 0, end: 1, marks: [] }])).toEqual([]);
 });
 
 test("Find reads a folded message's whole text once, not its short one too (#1684, #1639)", () => {
