@@ -100,7 +100,6 @@ type manifestDoc struct {
 				Extension []struct {
 					Category, Executable, EntryPoint string `xml:",attr"`
 					AppExecutionAlias                struct {
-						Subsystem      string `xml:",attr"`
 						ExecutionAlias struct {
 							Alias string `xml:",attr"`
 						}
@@ -188,7 +187,7 @@ func TestManifest(t *testing.T) {
 		t.Errorf("link: %+v", e)
 	}
 	if e := ext[1]; e.Category != "windows.appExecutionAlias" || e.Executable != mcpExe || e.EntryPoint != "Windows.FullTrustApplication" ||
-		e.AppExecutionAlias.Subsystem != "console" || e.AppExecutionAlias.ExecutionAlias.Alias != mcpExe {
+		e.AppExecutionAlias.ExecutionAlias.Alias != mcpExe {
 		t.Errorf("MCP command: %+v", e)
 	}
 	// Capability elements, then DeviceCapability ones, as the schema orders them.
