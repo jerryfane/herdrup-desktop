@@ -494,6 +494,24 @@ func TestFirstStepFailureReasonMapping(t *testing.T) {
 	}
 }
 
+// The handler returning doesn't mean the client has persisted the response.
+func waitForFirstStepFlush(t *testing.T, f *firstSteps) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f.mu.Lock()
+		active := f.cancel != nil
+		f.mu.Unlock()
+		if !active {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first-step flush did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestFirstStepsConcurrentRecordDuringFlush(t *testing.T) {
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
@@ -544,6 +562,10 @@ func TestFirstStepsConcurrentRecordDuringFlush(t *testing.T) {
 		got := append([]string(nil), steps...)
 		mu.Unlock()
 		t.Fatalf("second step recorded during active flush was not sent; received %v", got)
+	}
+	waitForFirstStepFlush(t, f)
+	if state := readFirstStepsState(t, f); len(state.Pending) != 0 {
+		t.Fatalf("acknowledged steps still pending: %+v", state.Pending)
 	}
 
 	mu.Lock()
@@ -604,17 +626,7 @@ func TestFirstStepsFailedStepNotRetriedInSameRun(t *testing.T) {
 		t.Fatal("second step was not sent after first step failed with 500")
 	}
 
-	// Wait briefly to ensure flush finishes and does not retry the failed step.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		f.mu.Lock()
-		active := f.cancel != nil
-		f.mu.Unlock()
-		if !active {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForFirstStepFlush(t, f)
 
 	mu.Lock()
 	connectedCount := counts[stepConnected]
@@ -674,16 +686,7 @@ func TestFirstStepsSwitchOffStopsPendingSecondPass(t *testing.T) {
 	}
 	f.setEnabled(false)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		f.mu.Lock()
-		active := f.cancel != nil
-		f.mu.Unlock()
-		if !active {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForFirstStepFlush(t, f)
 
 	mu.Lock()
 	got := append([]string(nil), steps...)
