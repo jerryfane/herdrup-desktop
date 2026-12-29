@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { jobSince, reportLine, rowHolding, shownReports, transcriptRows } from "../src/jobTimeline";
+import { jobWords } from "../src/chatJob";
 import type { Entry, JobRow } from "../src/interactionModel";
 
 const MIN = 60_000;
@@ -82,7 +83,9 @@ test("a job runs only while the agent works, the chat has not moved on and no en
  const running = (entries: Entry[], working = true) => jobs(entries, working).map(job => job.running);
  const reports = [start("s", 1), report("a", 2, "built")];
  expect(running(reports)).toEqual([true]);
- expect(jobSince(jobs(reports, true)[0]!)).toBe("running for 1 min");
+ expect(jobSince(jobs(reports, true)[0]!, 40 * MIN)).toBe("running for 39 min");
+ // A clock behind the machine's does not take back what the reports show.
+ expect(jobSince(jobs(reports, true)[0]!, 0)).toBe("running for 1 min");
  expect(running(reports, false)).toEqual([false]);
  expect(running([...reports, reply("r", 3)])).toEqual([false]);
  // Several endings in one note keep their own line, and still end this job.
@@ -97,6 +100,37 @@ test("without the step that started it a job goes by its label, until an older p
  expect(jobs([start("s", 1), ...reports]).map(job => job.name)).toEqual(["Running all tests"]);
 });
 
+test("a service's own closing line ends its timeline, and says how", () => {
+ const note = (id: string, at: number, title: string): Entry => ({ kind: "note", id, ts_ms: at * MIN, source: "other", title, body: "" });
+ const running = note("a", 1, "Supervised process web is still running. Its output matched /MARK/:");
+ const ends = (title: string) => { const all = [running, wait("w1", 2), note("z", 3, title), wait("w2", 4)], [job] = jobs(all, true); return [rows(all, true).map(row => row.id), job!.running, job!.end?.id, jobWords(job!.end!).ending, jobWords(job!.end!).outcome]; };
+ expect(ends("Supervised process web exited with exit code 0.")).toEqual([["a", "w1"], false, "z", "finished", "done"]);
+ expect(ends("Supervised process web failed with exit code 1.")).toEqual([["a", "w1"], false, "z", "failed", "failed"]);
+ expect(ends("Supervised process web exited without an exit code.")).toEqual([["a", "w1"], false, "z", "ended", "unknown"]);
+ // Another service's end is not this one's.
+ expect(jobs([running, note("z", 3, "Supervised process api exited with exit code 0.")], true).map(job => [job.running, job.end])).toEqual([[true, undefined]]);
+});
+test("a job never takes another command's name", () => {
+ const names = (entries: Entry[]) => jobs(entries).map(job => job.name);
+ const step = (id: string, at: number, intent: string, detail: string): Entry => ({ kind: "step", id, ts_ms: at * MIN, tool: "bash", intent, status: "ok", detail });
+ // The same first line in another command: the whole command decides.
+ const test = step("s1", 1, "Testing the app", "cd /work/herdrup-desktop\nbun test --all"), status = step("s2", 2, "Checking the status", "cd /work/herdrup-desktop\ngit status");
+ expect(names([test, status, report("a", 3, "built", "job-1", "cd /work/herdrup-desktop\\nbun test --all")])).toEqual(["Testing the app"]);
+ // bash prints a command again with its own line breaks and spaces.
+ const loop = step("s1", 1, "Counting to three", "for i in 1 2 3; do sleep 2; echo \"MARK $i\"; done");
+ expect(names([loop, report("a", 2, "MARK 1", "job-1", "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone")])).toEqual(["Counting to three"]);
+ // Two commands that begin alike, and the title is cut before they differ: no guess.
+ const long = "/usr/local/bin/fleet-job auto --spare 300s -- env PATH=/opt/swift/usr/bin swift test";
+ const relay = step("s1", 1, "Testing the relay", `${long} --filter Relay`), chat = step("s2", 2, "Testing the chat", `${long} --filter Chat`);
+ expect(names([relay, chat, report("a", 3, "built", "job-1", long)])).toEqual(["job-1"]);
+ // Started again long after: the newest start, and each job keeps the step that started it.
+ const later = step("s3", 20, "Testing the relay again", `${long} --filter Relay2`);
+ expect(names([relay, report("a", 2, "built", "job-1", long), later, report("b", 21, "built", "job-2", long)])).toEqual(["Testing the relay", "Testing the relay again"]);
+ // One step starts one job: the second of two begun together takes the step that is left.
+ expect(names([relay, report("a", 1, "built", "job-1", long), chat, report("b", 3, "built", "job-2", long)])).toEqual(["Testing the relay", "Testing the chat"]);
+ // The same words for both starts: no doubt.
+ expect(names([step("s1", 1, "Testing the relay", long), step("s2", 2, "Testing the relay", long), report("a", 3, "built", "job-1", long)])).toEqual(["Testing the relay"]);
+});
 test("other notes and a job that ended without a report stay as they were", () => {
  const note: Entry = { kind: "note", id: "n", ts_ms: MIN, source: "other", title: "Incoming IRC message from agent `Scout`:", body: "hi" };
  expect(rows([note, end("z", 2)]).map(row => `${row.kind}:${row.id}`)).toEqual(["entry:n", "entry:z"]);

@@ -1,7 +1,7 @@
 // What a background job reports while it runs, as one timeline in the chat (owner 2026-12-29, his
 // pick 3): omp writes a note for every new matching line, which used to be a card each.
 import { isStepFailed } from "./activityWords";
-import { jobWords } from "./chatJob";
+import { jobWords, serviceEnd } from "./chatJob";
 import { agentMessageRows } from "./agentMessages";
 import { chatShowDetails, foldAgentMessages } from "./chatPreference";
 import { chatDuration, groupTranscript, runPart, workGroupHolding, type ChatRow, type Entry, type JobRow, type TranscriptWorking } from "./interactionModel";
@@ -48,26 +48,53 @@ function reported(entry: Entry): readonly Report[] {
 }
 /** The labels of the jobs an ending is about. */
 function endedLabels(entry: Entry): string[] {
- if (entry.kind !== "note" || entry.source !== "async_result") return [];
+ if (entry.kind !== "note") return [];
+ const service = serviceEnd(entry)?.name;
+ if (service) return [service];
+ if (entry.source !== "async_result") return [];
  const one = /^Background job (\S+) (?:\(|has )/.exec(entry.title ?? "")?.[1];
  return one ? [one] : [...(entry.body ?? "").matchAll(/^── Job (\S+) \(/gm)].map(match => match[1]!);
 }
 
-/** The step that started a job, by its first report. A step not found is looked for again only
- *  once an older page has arrived. */
+/** The step that started a job, by its first report. Looked for again only once an older page has
+ *  arrived. */
 const starts = new WeakMap<Entry, { oldest: string; step: Entry | null }>();
+/** A command without what differs between what the agent wrote and a title: the title holds it as
+ *  bash prints it again, with other line breaks (spelled "\n"), spaces and semicolons. */
+const bare = (command: string) => command.replace(/\\n|[\s;\\"']/g, "");
+const details = new WeakMap<Entry, string>();
+function bareDetail(step: Entry): string {
+ let known = details.get(step);
+ if (known === undefined) details.set(step, known = bare(step.detail ?? ""));
+ return known;
+}
+const MIN_COMMAND = 8, MIN_LINE = 12, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
- *  says little. The title holds the command's first line, its line breaks spelled out and its end
- *  cut. */
-function startedBy(entries: readonly Entry[], at: number, first: Entry, command: string): Entry | null {
+ *  says little. The newest step with all of the command the title holds that started no other job
+ *  (`claimed`: the job by a step's id), unless one that fits as well began within RIVAL_MS before it;
+ *  without any, the only step with the command's first line. The start time comes from it too, so
+ *  the label is better than a guess: of 394 real jobs 283 get their name, 12 another's, 99 the
+ *  label (the first matching line alone: 285, 23 and 86). */
+function startedBy(entries: readonly Entry[], at: number, first: Entry, label: string, command: string, claimed: ReadonlyMap<string, string>): Entry | null {
  const oldest = entries[0]!.id, known = starts.get(first);
- if (known && (known.step || known.oldest === oldest)) return known.step;
- const line = command.split(/\\n|\n|…/)[0]!.replace(/^[\s(]+/, "").replace(/[\s)]+$/, "");
- let step: Entry | null = null;
- if (line.length >= 12) for (let i = at - 1; i >= 0 && !step; i--) {
+ if (known?.oldest === oldest) return known.step;
+ const trimmed = (text: string) => bare(text).replace(/^\(+/, "").replace(/[)&]+$/, "");
+ const whole = trimmed(command.split("…")[0]!), line = trimmed(command.split(/\\n|\n|…/)[0]!);
+ let wholes: Entry[] = [];
+ const lines: Entry[] = [];
+ if (whole.length >= MIN_COMMAND) for (let i = at - 1; i >= 0; i--) {
   const entry = entries[i]!;
-  if (entry.kind === "step" && entry.intent?.trim() && entry.detail?.includes(line)) step = entry;
+  if (entry.kind !== "step" || !entry.intent?.trim() || !entry.detail) continue;
+  const detail = bareDetail(entry);
+  if (detail.includes(whole)) wholes.push(entry);
+  else if (line.length >= MIN_LINE && detail.includes(line)) lines.push(entry);
  }
+ const free = wholes.filter(entry => (claimed.get(entry.id) ?? label) === label);
+ if (free.length) wholes = free;
+ const newest = wholes[0];
+ const rival = newest && wholes.some(entry => entry.intent!.trim() !== newest.intent!.trim() && newest.ts_ms - entry.ts_ms < RIVAL_MS);
+ const step = !newest ? (lines.length === 1 ? lines[0]! : null)
+  : rival ? wholes.find(entry => trimmed(bareDetail(entry)) === whole) ?? null : newest;
  starts.set(first, { oldest, step });
  return step;
 }
@@ -84,17 +111,18 @@ export interface JobTimelines {
  *  begins a new one below it. Work, a plan and other agents' messages in between do not end it. */
 export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
  const rows = new Map<string, JobRow[]>(), holders = new Map<string, string>(), held = new Set<Entry>();
- const open = new Map<string, { row: JobRow; last: Report }>();
+ const open = new Map<string, { row: JobRow; last: Report }>(), claimed = new Map<string, string>();
  entries.forEach((entry, at) => {
   const reports = reported(entry);
   if (reports.length) {
    const begun: JobRow[] = [];
    for (const report of reports) {
     const job = open.get(report.label);
-    // A supervised process has no ending note of its own: its last report says it.
+    // A report can be the last word: a supervised process that ended just after it.
     const endMs = report.ended ? entry.ts_ms : undefined;
     if (job?.last.command === report.command) { job.row.reports.push(report.entry); job.row.endMs = endMs; job.last = report; holders.set(report.entry.id, job.row.id); continue; }
-    const step = startedBy(entries, at, report.entry, report.command);
+    const step = startedBy(entries, at, report.entry, report.label, report.command, claimed);
+    if (step) claimed.set(step.id, report.label);
     const row: JobRow = { kind: "job", id: report.entry.id, name: step?.intent?.trim() || report.label, reports: [report.entry], startMs: step?.ts_ms ?? 0, endMs, running: false };
     begun.push(row); holders.set(row.id, row.id); open.set(report.label, { row, last: report });
    }
@@ -158,8 +186,9 @@ export function shownReports(row: JobRow): { before: Entry[]; folded: Entry[]; a
  return { before: reports.slice(0, 1), folded: reports.slice(1, -latest), after: reports.slice(-latest) };
 }
 /** What stands after the job's name. */
-export function jobSince(row: JobRow): string {
- const until = (row.end ?? row.reports.at(-1)!).ts_ms, took = row.startMs > 0 && until > row.startMs ? chatDuration(until - row.startMs) : "";
+export function jobSince(row: JobRow, now = Date.now()): string {
+ const last = (row.end ?? row.reports.at(-1)!).ts_ms, until = row.running ? Math.max(last, now) : last;
+ const took = row.startMs > 0 && until > row.startMs ? chatDuration(until - row.startMs) : "";
  return row.end ? took && `took ${took}` : !row.running ? "" : took ? `running for ${took}` : "running";
 }
 
@@ -177,12 +206,26 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?
  if (text !== undefined) node.textContent = text;
  return node;
 }
+let counting: number | undefined;
+/** A running job's time goes on between two reports, which is when nothing else redraws its row. */
+function keepCounting() {
+ counting ??= window.setInterval(() => {
+  for (const since of document.querySelectorAll<HTMLElement>(".chat-timeline-since")) {
+   const row = runningRows.get(since);
+   if (row) since.textContent = jobSince(row);
+  }
+ }, 15_000);
+}
+const runningRows = new WeakMap<HTMLElement, JobRow>();
 /** `open` shows a report whole. */
 export function renderJobTimeline(row: JobRow, open: (entry: Entry, title: string) => void): HTMLElement {
  const root = el("section", "chat-timeline"), head = el("p", "chat-timeline-head"), rail = el("ol", "chat-timeline-rail");
  head.append(el("b", "", row.name));
  const since = jobSince(row);
- if (since) head.append(el("span", "", since));
+ if (since) {
+  const words = el("span", "chat-timeline-since", since); head.append(words);
+  if (row.running) { runningRows.set(words, row); keepCounting(); }
+ }
  const latest = row.reports.at(-1)!;
  const clock = (entry: Entry) => entry.ts_ms > 0 ? new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
  const longest = Math.max(...[...row.reports, ...(row.end ? [row.end] : [])].map(entry => clock(entry).length));

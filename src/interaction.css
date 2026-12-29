@@ -200,7 +200,7 @@
 .agent-detail .chat-jump-previous-mine.busy[data-shown="true"] { opacity:0.5; cursor:progress; }
 .chat-jump-latest[hidden], .terminal-jump-latest[hidden], .chat-jump-previous-mine[hidden] { display:none; }
 .jump-latest-glyph { width:18px; height:18px; background:currentColor; mask:var(--jump-glyph) center/contain no-repeat; }
-.chat-message, .chat-work, .chat-step { width: min(100%, calc(var(--gram-column, 720px) - 32px)); min-width: 0; max-width: 100%; margin: 0 auto 10px; }
+.chat-message, .chat-work, .chat-step, .chat-timeline { width: min(100%, calc(var(--gram-column, 720px) - 32px)); min-width: 0; max-width: 100%; margin: 0 auto 10px; }
 /* ChatView.dayLabel: "Today" 13 pt semibold + " 4:12 PM" regular, textFaint, full width centred,
    4 pt above and below, then the transcript's 10 pt row gap. */
 .chat-day { width: min(100%, calc(var(--gram-column, 720px) - 32px)); margin: 0 auto 10px; padding: 4px 0; text-align: center; color: var(--color-text-faint); font: 400 calc(13px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
