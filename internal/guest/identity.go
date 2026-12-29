@@ -33,6 +33,21 @@ func identityFromBytes(raw []byte) (Identity, error) {
 	return Identity{private: raw, public: key.PublicKey().Bytes()}, nil
 }
 
+// IdentityPath is shared by the app and its standalone helper.
+func IdentityPath(dir string) string { return filepath.Join(dir, "guest-identity") }
+
+// DeviceIdentity may create a key only if there are no grants to lose.
+func (s *Store) DeviceIdentity(dir string) (Identity, error) {
+	shares, err := s.List()
+	if err != nil {
+		return Identity{}, err
+	}
+	if len(shares) > 0 {
+		return ExistingIdentity(IdentityPath(dir))
+	}
+	return LoadIdentity(IdentityPath(dir))
+}
+
 // ExistingIdentity never replaces a lost device key with an unrelated one.
 func ExistingIdentity(path string) (Identity, error) {
 	raw, err := os.ReadFile(path)

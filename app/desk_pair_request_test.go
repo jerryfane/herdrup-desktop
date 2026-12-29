@@ -694,17 +694,17 @@ func TestHostKeyAlgorithmsFollowThePinnedType(t *testing.T) {
 		want []string
 	}{
 		{Machine{}, nil},
-		{Machine{Paired: true}, pairingHostKeyAlgorithms},
+		{Machine{Paired: true}, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}},
 		{Machine{Paired: true, HostKeyType: ssh.KeyAlgoED25519}, []string{ssh.KeyAlgoED25519, ssh.CertAlgoED25519v01}},
 		{Machine{Paired: true, HostKeyType: ssh.KeyAlgoECDSA384}, []string{ssh.KeyAlgoECDSA384, ssh.CertAlgoECDSA384v01}},
 	} {
-		if got := hostKeyAlgorithms(c.m); fmt.Sprint(got) != fmt.Sprint(c.want) {
+		if got := bridge.HostKeyAlgorithms(c.m.Paired, c.m.HostKeyType); fmt.Sprint(got) != fmt.Sprint(c.want) {
 			t.Errorf("%+v: %v, want %v", c.m, got, c.want)
 		}
 	}
 	// A profile another device's approval paired (pair-v1) never offers RSA.
-	for keyType := range pairHostKeyTypes {
-		for _, algo := range hostKeyAlgorithms(Machine{Paired: true, HostKeyType: keyType}) {
+	for _, keyType := range pairHostKeyOrder {
+		for _, algo := range bridge.HostKeyAlgorithms(true, keyType) {
 			if strings.HasPrefix(algo, "rsa-") || algo == ssh.KeyAlgoRSA {
 				t.Errorf("%s offers %s", keyType, algo)
 			}

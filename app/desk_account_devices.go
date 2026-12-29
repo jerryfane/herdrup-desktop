@@ -91,7 +91,7 @@ func (d *Desk) enrolThisDevice(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.account.Enrol(ctx, cur.AccountID, identity, accountDeviceName(), accountPlatform(runtime.GOOS))
+	_, err = d.account.Enrol(ctx, cur.AccountID, identity, accountDeviceName(), account.Platform(runtime.GOOS))
 	var api *account.APIError
 	switch {
 	case err == nil:

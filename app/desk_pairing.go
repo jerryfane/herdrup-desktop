@@ -114,37 +114,6 @@ func (d *Desk) DiscardPairingLink(id string) {
 	}
 }
 
-var pairingHostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
-
-// pairHostKeyTypes are the host key types another device's approval may pin
-// (desk_pair_request.go), as pair-v1 allows: plain ed25519 and ECDSA keys,
-// never RSA, DSA or a certificate. Each maps to its certificate algorithm:
-// a server presenting only a certificate of the pinned key is that machine
-// (bridge's pinning checks the key it certifies).
-var pairHostKeyTypes = map[string]string{
-	ssh.KeyAlgoED25519:  ssh.CertAlgoED25519v01,
-	ssh.KeyAlgoECDSA256: ssh.CertAlgoECDSA256v01,
-	ssh.KeyAlgoECDSA384: ssh.CertAlgoECDSA384v01,
-	ssh.KeyAlgoECDSA521: ssh.CertAlgoECDSA521v01,
-}
-
-// hostKeyAlgorithms is what a connection to m offers for the host key: SSH's
-// defaults (nil) for a machine not paired; for one another device approved,
-// only the key type it pinned (one of pairHostKeyTypes), then that type's
-// certificate; else herdr pair's.
-func hostKeyAlgorithms(m Machine) []string {
-	switch {
-	case !m.Paired:
-		return nil
-	case m.HostKeyType != "":
-		if cert, ok := pairHostKeyTypes[m.HostKeyType]; ok {
-			return []string{m.HostKeyType, cert}
-		}
-		return []string{m.HostKeyType}
-	}
-	return pairingHostKeyAlgorithms
-}
-
 // sessionHostKeyFallback returns the bounded per-type algorithms tried one by
 // one when a non-Paired machine with a stored pin hits HostKeyChangedError
 // under Go's default preference order (which prefers ECDSA over ed25519 and
@@ -213,22 +182,11 @@ func dialWithPinFallback(ctx context.Context, cfg bridge.Config) (*bridge.Client
 	return nil, err
 }
 
-// profilePin is the pin a machine another device's approval paired keeps
-// in its profile (Machine.HostKeyPin): its connections check that key, and
-// never pin another on first use.
-type profilePin string
-
-func (p profilePin) Pin(string) (string, bool, error) { return string(p), true, nil }
-
-func (p profilePin) SetPin(string, string) error {
-	return errors.New("this machine keeps the host key its pairing pinned")
-}
-
 // pinsFor is the pin store a connection to m checks its host key with: the
 // profile's own pin when it has one, else the pins this computer keeps.
 func (d *Desk) pinsFor(m Machine) bridge.PinStore {
 	if m.HostKeyPin != "" {
-		return profilePin(m.HostKeyPin)
+		return bridge.ProfilePin(m.HostKeyPin)
 	}
 	return d.pins
 }

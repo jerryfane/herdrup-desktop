@@ -1,5 +1,6 @@
 import { defineConfig } from "mygo-cli";
 import pkg from "./package.json" with { type: "json" };
+import desktop from "./internal/mygosecrets/desktop.json" with { type: "json" };
 import speechResources from "./speech/resources.json" with { type: "json" };
 import { androidVersionCode } from "./scripts/androidVersionCode";
 import { join } from "node:path";
@@ -34,11 +35,11 @@ const signingIdentity = process.env.HERDRUP_SIGNING_IDENTITY;
 export default defineConfig(({ command }) => ({
   // The name users see, lower case as herdrup's (project.yml CFBundleDisplayName); slug keeps
   // the files, identifier the preferences and keychain.
-  name: "herdrup",
-  slug: "herdrup",
+  name: desktop.name,
+  slug: desktop.name,
   // Fixed after the first release: the OS ties preferences and keychain
   // items to it.
-  identifier: "com.jerryfane.herdrup-desktop",
+  identifier: desktop.identifier,
   version: pkg.version,
   urlSchemes: ["herdrup"],
   copyright: "© 2026 Jerry Fane",

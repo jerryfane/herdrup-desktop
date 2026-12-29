@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -29,22 +30,6 @@ const (
 	DefaultReadMaxChars = 16000
 	MaxReadMaxChars     = 100000
 )
-
-// promptWait matches app/desk_interaction_compose.go:193-198 so send_message
-// sends the identical agent.prompt request as Herdrup Desktop's composer.
-var promptWait = func() herdrapi.AgentPromptWaitOptions {
-	timeout := uint64(6000)
-	return herdrapi.AgentPromptWaitOptions{
-		TimeoutMs: &timeout,
-		Until: []herdrapi.AgentStatus{
-			herdrapi.AgentStatusWorking,
-			herdrapi.AgentStatusIdle,
-			herdrapi.AgentStatusBlocked,
-			herdrapi.AgentStatusDone,
-			herdrapi.AgentStatusUnknown,
-		},
-	}
-}()
 
 // RouterOptions configures a Router.
 type RouterOptions struct {
@@ -106,7 +91,7 @@ func NewRouter(opts RouterOptions) *Router {
 	}
 	return &Router{
 		dataDir:      opts.DataDir,
-		guestStore:   GuestStore(opts.DataDir),
+		guestStore:   guest.StoreForDir(opts.DataDir),
 		guestClock:   clock,
 		statements:   statements,
 		pollInterval: poll,
@@ -223,7 +208,7 @@ func (r *Router) handleListAgents(ctx context.Context, _ json.RawMessage) (CallT
 	if err != nil {
 		out.Errors = append(out.Errors, ListError{Kind: "guest", Target: "shared-connections.json", Message: err.Error()})
 	} else if len(shares) > 0 {
-		identity, idErr := guest.ExistingIdentity(GuestIdentityPath(r.dataDir))
+		identity, idErr := guest.ExistingIdentity(guest.IdentityPath(r.dataDir))
 		if idErr != nil {
 			out.Errors = append(out.Errors, ListError{Kind: "guest", Target: "guest-identity", Message: idErr.Error()})
 		} else {
@@ -354,7 +339,7 @@ func (r *Router) resolveAgent(ctx context.Context, agentID string) (*resolvedAge
 		if access == nil {
 			return nil, fmt.Errorf("unknown guest share %q", shareID)
 		}
-		identity, err := guest.ExistingIdentity(GuestIdentityPath(r.dataDir))
+		identity, err := guest.ExistingIdentity(guest.IdentityPath(r.dataDir))
 		if err != nil {
 			return nil, err
 		}
@@ -412,7 +397,7 @@ func (r *Router) ownClient(ctx context.Context, m SavedMachine) (*engine.Client,
 		KeyPEM:            pem,
 		Session:           m.Session,
 		Pins:              PinsFor(r.dataDir, m),
-		HostKeyAlgorithms: HostKeyAlgorithms(m),
+		HostKeyAlgorithms: bridge.HostKeyAlgorithms(m.Paired, m.HostKeyType),
 	})
 	if err != nil {
 		return nil, err
@@ -515,6 +500,13 @@ func (r *Router) repeatRead(ctx context.Context, ra *resolvedAgent, read func() 
 	return asOutage(read())
 }
 
+// Metadata is best effort. Report failures on stderr, never on the MCP stream.
+func reportGuestWrite(operation string, err error) {
+	if err != nil {
+		log.Printf("herdrup-mcp: guest %s: %v", operation, err)
+	}
+}
+
 func (r *Router) guestClient(access guest.Access, identity guest.Identity) (*guestConn, error) {
 	id := access.ID()
 	r.mu.Lock()
@@ -531,15 +523,15 @@ func (r *Router) guestClient(access guest.Access, identity guest.Identity) (*gue
 		r.guestClock,
 		r.statements,
 		func(label string) {
-			_ = r.guestStore.Relabel(id, label, r.guestClock.Now())
+			reportGuestWrite("relabel", r.guestStore.Relabel(id, label, r.guestClock.Now()))
 		},
 		func(target, name string) {
-			_ = r.guestStore.Rebind(id, target, name)
+			reportGuestWrite("rebind", r.guestStore.Rebind(id, target, name))
 		},
 		order,
 	)
 	transport.SetFolderHandler(func(info guest.FolderInfo) {
-		_ = r.guestStore.UpdateFolder(id, info)
+		reportGuestWrite("folder update", r.guestStore.UpdateFolder(id, info))
 	})
 	ec := engine.New(transport)
 	gc := &guestConn{access: access, transport: transport, client: ec, order: order}
@@ -565,7 +557,8 @@ func (r *Router) listGuestShareAgents(ctx context.Context, access guest.Access, 
 		return nil, formatGuestError(err)
 	}
 	if folder != nil {
-		_ = r.guestStore.UpdateFolder(access.ID(), guest.FolderInfo{ID: folder.ID, Name: folder.Name, Deleted: folder.Deleted})
+		info := guest.FolderInfo{ID: folder.ID, Name: folder.Name, Deleted: folder.Deleted}
+		reportGuestWrite("folder update", r.guestStore.UpdateFolder(access.ID(), info))
 		if folder.Deleted {
 			return nil, nil
 		}
@@ -786,13 +779,10 @@ func (r *Router) handleSendMessage(ctx context.Context, raw json.RawMessage) (Ca
 	if err != nil {
 		return CallToolResult{}, err
 	}
-	// Identical call to Herdrup Desktop's submitPanePrompt (app/desk_interaction_compose.go:288):
-	// uses the exact same engine.Client.AgentPrompt over the SSH bridge (own) or
-	// guest.Transport with the user's guest.Identity (guest).
 	res, err := ra.client.AgentPrompt(ctx, herdrapi.AgentPromptParams{
 		Target: ra.target,
 		Text:   args.Message,
-		Wait:   &promptWait,
+		Wait:   &engine.PromptWait,
 	})
 	if err != nil {
 		return CallToolResult{}, formatGuestError(err)

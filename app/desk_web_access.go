@@ -682,7 +682,7 @@ func (d *Desk) liveBridge(m Machine) *bridge.Client {
 // dialMachine is a short SSH session to m with its key file: this
 // computer's own, never a guest's. It checks the host key with pins,
 // negotiating it with algos, or as m was pinned when nil
-// (pairingHostKeyAlgorithms for a Paired machine, SSH's defaults
+// (bridge.HostKeyAlgorithms for a Paired machine, SSH's defaults
 // otherwise). When pinFallback is true and no explicit algorithms are set,
 // a HostKeyChangedError retries across supported host-key types without
 // repinning (#603).
@@ -692,7 +692,7 @@ func (d *Desk) dialMachine(ctx context.Context, m Machine, pins bridge.PinStore,
 	}
 	cfg := bridge.Config{Host: m.Host, Port: m.Port, User: m.User, Session: m.Session, Pins: pins, HostKeyAlgorithms: algos}
 	if algos == nil {
-		cfg.HostKeyAlgorithms = hostKeyAlgorithms(m)
+		cfg.HostKeyAlgorithms = bridge.HostKeyAlgorithms(m.Paired, m.HostKeyType)
 	}
 	var err error
 	if cfg.KeyPEM, err = os.ReadFile(m.KeyPath); err != nil {

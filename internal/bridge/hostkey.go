@@ -29,6 +29,48 @@ type PinStore interface {
 	SetPin(hostPort, fingerprint string) error
 }
 
+// ProfilePin checks the key another device pinned when it approved a machine.
+// It cannot be replaced on first use.
+type ProfilePin string
+
+func (p ProfilePin) Pin(string) (string, bool, error) { return string(p), true, nil }
+func (p ProfilePin) SetPin(string, string) error {
+	return errors.New("this machine keeps the host key its pairing pinned")
+}
+
+// PairCertificate maps exactly the plain key types allowed by pair-v1 to
+// their certificate algorithms. Pinning checks the certified key.
+func PairCertificate(keyType string) (string, bool) {
+	switch keyType {
+	case ssh.KeyAlgoED25519:
+		return ssh.CertAlgoED25519v01, true
+	case ssh.KeyAlgoECDSA256:
+		return ssh.CertAlgoECDSA256v01, true
+	case ssh.KeyAlgoECDSA384:
+		return ssh.CertAlgoECDSA384v01, true
+	case ssh.KeyAlgoECDSA521:
+		return ssh.CertAlgoECDSA521v01, true
+	}
+	return "", false
+}
+
+var pairingHostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+
+// HostKeyAlgorithms uses SSH defaults for unpaired machines, the approved
+// key and its certificate for a pinned type, and herdr pair's list otherwise.
+func HostKeyAlgorithms(paired bool, keyType string) []string {
+	if !paired {
+		return nil
+	}
+	if keyType == "" {
+		return pairingHostKeyAlgorithms
+	}
+	if cert, ok := PairCertificate(keyType); ok {
+		return []string{keyType, cert}
+	}
+	return []string{keyType}
+}
+
 // HostKeyChangedError reports a machine whose host key differs from the one
 // pinned on first contact. The connection is refused.
 type HostKeyChangedError struct {

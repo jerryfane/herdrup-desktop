@@ -285,6 +285,15 @@ func (c *Client) AgentGet(ctx context.Context, p herdrapi.AgentTarget) (herdrapi
 	return call[herdrapi.ResponseResultAgentInfo](ctx, c, "agent.get", p)
 }
 
+// PromptWait asks for confirmation rather than just a write to the terminal.
+// The desktop composer and MCP send_message use the same wait as iPhone.
+var PromptWait = func() herdrapi.AgentPromptWaitOptions {
+	timeout := uint64(6000)
+	return herdrapi.AgentPromptWaitOptions{TimeoutMs: &timeout, Until: []herdrapi.AgentStatus{
+		herdrapi.AgentStatusWorking, herdrapi.AgentStatusIdle, herdrapi.AgentStatusBlocked,
+		herdrapi.AgentStatusDone, herdrapi.AgentStatusUnknown}}
+}()
+
 // AgentPrompt is agent.prompt, carrying this client's input_source.
 func (c *Client) AgentPrompt(ctx context.Context, p herdrapi.AgentPromptParams) (herdrapi.ResponseResultAgentPrompted, error) {
 	if p.InputSource == nil {

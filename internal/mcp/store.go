@@ -16,22 +16,16 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/jerryfane/herdrup-desktop/internal/account"
-	"github.com/jerryfane/herdrup-desktop/internal/mygosecrets"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/guest"
-	"golang.org/x/crypto/ssh"
+	"github.com/jerryfane/herdrup-desktop/internal/mygosecrets"
 )
 
 const (
 	// EnvDataDir overrides the default Herdrup Desktop user-data directory.
 	EnvDataDir = "HERDRUP_DATA_DIR"
-	// EnvAccountURL overrides account.DefaultService, matching app/desk_account.go:58.
-	EnvAccountURL = "HERDRUP_ACCOUNT_URL"
-	// EnvSecretsService overrides DefaultSecretsService (e.g. for `mygo dev` builds).
+	// EnvSecretsService overrides the desktop identifier (e.g. for `mygo dev` builds).
 	EnvSecretsService = "HERDRUP_SECRETS_SERVICE"
-	// DefaultSecretsService is Herdrup Desktop's credential-store service name
-	// (mygo.config.ts:40 identifier), used by mygo.Secrets in app/desk_account.go:68.
-	DefaultSecretsService = "com.jerryfane.herdrup-desktop"
 )
 
 // ErrAccountSignInRequired is returned when an account-bound guest share or
@@ -39,61 +33,11 @@ const (
 // on this computer.
 var ErrAccountSignInRequired = errors.New("This share is tied to a HerdrUp account; sign in to HerdrUp Desktop on this computer once.")
 
-func accountPlatform(goos string) string {
-	switch goos {
-	case "darwin":
-		return "macos"
-	case "windows":
-		return "windows"
-	}
-	return "linux"
-}
-
-func accountServiceURL() string {
-	if url := os.Getenv(EnvAccountURL); url != "" {
-		return url
-	}
-	return account.DefaultService
-}
-
 func secretsServiceName() string {
 	if svc := os.Getenv(EnvSecretsService); svc != "" {
 		return svc
 	}
-	return DefaultSecretsService
-}
-
-// AccountRefreshLockPath returns dataDir/account-refresh.lock, the same
-// cross-process lock file Herdrup Desktop uses in app/desk_account.go.
-// When dataDir is empty it falls back to DefaultDataDir.
-func AccountRefreshLockPath(dataDir string) string {
-	if dataDir == "" {
-		var err error
-		dataDir, err = DefaultDataDir()
-		if err != nil || dataDir == "" {
-			return ""
-		}
-	}
-	return filepath.Join(dataDir, account.RefreshLockFile)
-}
-
-// AccountClient builds an account.Client backed by the exact same OS
-// credential store entry Herdrup Desktop writes (mygo.Secrets under
-// DefaultSecretsService, key account.SecretKey = "account-refresh"),
-// serialized with Desktop via dataDir/account-refresh.lock.
-func AccountClient(dataDir string) *account.Client {
-	store := account.NewSecretsStore(mygosecrets.Adapter{Mod: mygo.Secrets.Service(secretsServiceName())}, mygo.ErrSecretNotFound)
-	var opts []account.Option
-	if lockPath := AccountRefreshLockPath(dataDir); lockPath != "" {
-		opts = append(opts, account.WithRefreshLock(lockPath))
-	}
-	return account.New(accountServiceURL(), accountPlatform(runtime.GOOS), store, nil, opts...)
-}
-
-// DefaultAccountClient builds an account.Client backed by Herdrup Desktop's
-// OS credential store and default data directory refresh lock.
-func DefaultAccountClient() *account.Client {
-	return AccountClient("")
+	return mygosecrets.Desktop.Identifier
 }
 
 // AccountStatementSource adapts account.Client + account.StatementCache to
@@ -115,13 +59,8 @@ func NewAccountStatementSource(client *account.Client) *AccountStatementSource {
 // Desktop's saved account session from the OS credential store and using
 // dataDir/account-refresh.lock for cross-process refresh locking.
 func StatementSourceForDir(dataDir string) *AccountStatementSource {
-	return NewAccountStatementSource(AccountClient(dataDir))
-}
-
-// DefaultStatementSource returns an AccountStatementSource reading Herdrup
-// Desktop's saved account session from the OS credential store.
-func DefaultStatementSource() *AccountStatementSource {
-	return StatementSourceForDir("")
+	client, _ := mygosecrets.Account(mygo.Secrets.Service(secretsServiceName()), runtime.GOOS, dataDir, false)
+	return NewAccountStatementSource(client)
 }
 
 // SignedIn reports whether a saved account session exists in the store without
@@ -178,17 +117,16 @@ func formatGuestError(err error) error {
 
 // DefaultDataDir returns the directory where Herdrup Desktop stores
 // machines.json, host-keys.json, shared-connections.json, and guest-identity.
-// This matches mygo.App.Path(mygo.PathUserData) (os.UserConfigDir() + "/herdrup")
-// without requiring the desktop app to be running.
+// Use mygo's app-data root and Desktop's name, not the helper's executable name.
 func DefaultDataDir() (string, error) {
 	if env := os.Getenv(EnvDataDir); env != "" {
 		return env, nil
 	}
-	cfg, err := os.UserConfigDir()
+	cfg, err := mygo.App.Path(mygo.PathAppData)
 	if err != nil {
 		return "", fmt.Errorf("resolve user config dir: %w", err)
 	}
-	return filepath.Join(cfg, "herdrup"), nil
+	return filepath.Join(cfg, mygosecrets.Desktop.Name), nil
 }
 
 // SavedMachine mirrors app.Machine in machines.json (read-only view).
@@ -267,69 +205,12 @@ func LoadMachines(dataDir string) ([]SavedMachine, error) {
 	return []SavedMachine{m}, nil
 }
 
-// profilePin matches app/desk_pairing.go:profilePin.
-type profilePin string
-
-func (p profilePin) Pin(string) (string, bool, error) { return string(p), true, nil }
-func (p profilePin) SetPin(string, string) error {
-	return errors.New("this machine keeps the host key its pairing pinned")
-}
-
 // PinsFor returns the host-key pin store for m, matching app/desk_pairing.go:pinsFor.
 func PinsFor(dataDir string, m SavedMachine) bridge.PinStore {
 	if m.HostKeyPin != "" {
-		return profilePin(m.HostKeyPin)
+		return bridge.ProfilePin(m.HostKeyPin)
 	}
 	return bridge.NewFilePinStore(filepath.Join(dataDir, "host-keys.json"))
-}
-
-var pairingHostKeyAlgorithms = []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
-
-var pairHostKeyTypes = map[string]string{
-	ssh.KeyAlgoED25519:  ssh.CertAlgoED25519v01,
-	ssh.KeyAlgoECDSA256: ssh.CertAlgoECDSA256v01,
-	ssh.KeyAlgoECDSA384: ssh.CertAlgoECDSA384v01,
-	ssh.KeyAlgoECDSA521: ssh.CertAlgoECDSA521v01,
-}
-
-// HostKeyAlgorithms returns the host key algorithms for m, matching app/desk_pairing.go:hostKeyAlgorithms.
-func HostKeyAlgorithms(m SavedMachine) []string {
-	switch {
-	case !m.Paired:
-		return nil
-	case m.HostKeyType != "":
-		if cert, ok := pairHostKeyTypes[m.HostKeyType]; ok {
-			return []string{m.HostKeyType, cert}
-		}
-		return []string{m.HostKeyType}
-	}
-	return pairingHostKeyAlgorithms
-}
-
-// GuestStore returns the guest.Store at dataDir/shared-connections.json,
-// matching app/desk.go:603.
-func GuestStore(dataDir string) *guest.Store {
-	return guest.NewStore(filepath.Join(dataDir, "shared-connections.json"))
-}
-
-// GuestIdentityPath returns dataDir/guest-identity, matching app/desk_guest.go:90.
-func GuestIdentityPath(dataDir string) string {
-	return filepath.Join(dataDir, "guest-identity")
-}
-
-// LoadOrCreateGuestIdentity loads the device's guest identity from dataDir,
-// matching app/desk_guest.go:85-95: if shares already exist, ExistingIdentity
-// is used so a lost key is never silently replaced.
-func LoadOrCreateGuestIdentity(dataDir string, store *guest.Store) (guest.Identity, error) {
-	shares, err := store.List()
-	if err != nil {
-		return guest.Identity{}, err
-	}
-	path := GuestIdentityPath(dataDir)
-	if len(shares) > 0 {
-		return guest.ExistingIdentity(path)
-	}
-	return guest.LoadIdentity(path)
 }
 
 // JoinOptions configures JoinGuest (optional overrides for tests).
@@ -342,7 +223,7 @@ type JoinOptions struct {
 	// ("device"), or bound when signed in and kept on this device otherwise
 	// ("auto" or "", the default).
 	Keep       string
-	Statements guest.StatementSource
+	Statements *AccountStatementSource
 }
 
 // JoinGuest redeems a guest invitation link or code and saves the resulting
@@ -374,22 +255,18 @@ func JoinGuest(ctx context.Context, dataDir, inviteText string, opts JoinOptions
 		if src == nil {
 			src = StatementSourceForDir(dataDir)
 		}
-		if checker, ok := src.(interface{ SignedIn() (bool, error) }); ok {
-			signedIn, err := checker.SignedIn()
-			if err != nil {
-				return guest.Access{}, "", err
-			}
-			if signedIn {
-				bind = src
-			} else if keep == "account" {
-				return guest.Access{}, "", ErrAccountSignInRequired
-			}
-		} else {
+		signedIn, err := src.SignedIn()
+		if err != nil {
+			return guest.Access{}, "", err
+		}
+		if signedIn {
 			bind = src
+		} else if keep == "account" {
+			return guest.Access{}, "", ErrAccountSignInRequired
 		}
 	}
-	store := GuestStore(dataDir)
-	identity, err := LoadOrCreateGuestIdentity(dataDir, store)
+	store := guest.StoreForDir(dataDir)
+	identity, err := store.DeviceIdentity(dataDir)
 	if err != nil {
 		return guest.Access{}, "", err
 	}
@@ -413,5 +290,5 @@ func JoinGuest(ctx context.Context, dataDir, inviteText string, opts JoinOptions
 
 // ListShares returns all saved guest shares from dataDir/shared-connections.json.
 func ListShares(dataDir string) ([]guest.Access, error) {
-	return GuestStore(dataDir).List()
+	return guest.StoreForDir(dataDir).List()
 }
