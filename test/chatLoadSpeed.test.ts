@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { Terminal } from "@xterm/xterm";
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { openStatus } from "./openStatus";
 import { importPage } from "./importPage";
 import type { AgentTarget, BoardUpdate } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
@@ -402,6 +403,7 @@ test("renderPlan rebuilds cleanly when plan items change and preserves expanded 
  await page.selectInteraction(target);
  await settle();
 
+ openStatus(doc.body);
  const card1 = doc.body.all().find(n => n.className.includes("chat-plan"))!;
  expect(card1.dataset.open).toBe("false");
  // Expand the plan card.

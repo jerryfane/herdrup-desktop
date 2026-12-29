@@ -1,0 +1,68 @@
+/* Agent messages (agentMessages.ts) and the status line (chatStatus.ts), owner 2026-12-29: designs
+   A1 and S1. Everything stays neutral; only the status dot and the plan's marks carry colour. */
+.chat-agents { display: flex; flex-direction: column; gap: 8px; }
+.chat-agent { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
+.chat-agent.under { margin-left: 38px; }
+.chat-agent-face { flex: none; display: block; width: 30px; height: 30px; }
+.chat-agent-face > * { display: block; width: 100%; height: 100%; border-radius: 50%; overflow: hidden; }
+.chat-agent.own > .chat-agent-face { width: 22px; height: 22px; }
+.chat-agent-stack { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.chat-agent-meta, .agent-detail button.chat-agent-meta, .subagent-sheet button.chat-agent-meta { max-width: 100%; padding: 0 2px; border: 0; border-radius: var(--radius-control); background: none; color: var(--color-text-dim); font: 400 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); text-align: left; overflow-wrap: anywhere; }
+button.chat-agent-meta { cursor: pointer; }
+.agent-detail button.chat-agent-meta:hover b { text-decoration: underline; }
+.chat-agent-meta b { margin-right: 2px; font-weight: 600; }
+.chat-agent-bubble { box-sizing: border-box; min-width: 0; max-width: min(100%, 560px); padding: 8.5px 14px 9.5px; border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-group); background: var(--color-surface); color: var(--color-text); font: 400 calc(16px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); overflow-wrap: anywhere; }
+.chat-agent-stack > .chat-agent-bubble:last-child { border-bottom-left-radius: 5px; }
+.chat-agent.own .chat-agent-bubble { background: none; font-size: calc(15px * var(--chat-text-scale, 1)); }
+.chat-agent-text[hidden], .chat-agent-more[hidden], .chat-agent-note[hidden] { display: none; }
+.chat-agent-text > .chat-markdown { font-size: inherit; }
+.chat-agent-text > .chat-markdown > :first-child { margin-top: 0; }
+.chat-agent-text > .chat-markdown > :last-child { margin-bottom: 0; }
+.agent-detail .chat-agent-more, .subagent-sheet .chat-agent-more { min-height: 28px; padding: 4px 8px 0 0; border: 0; border-radius: 0; background: none; color: var(--color-text-dim); font: 500 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); cursor: pointer; }
+.agent-detail .chat-agent-more:hover { color: var(--color-text); }
+.chat-agent-note { margin: 0; color: var(--color-text-dim); font-size: calc(14px * var(--chat-text-scale, 1)); }
+
+.chat-quiet { color: var(--color-text-dim); }
+.chat-quiet > summary { display: flex; align-items: center; gap: 7px; width: fit-content; min-height: 36px; margin: 0 auto; padding: 0 12px; border-radius: var(--radius-control); font: 400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); cursor: pointer; list-style: none; user-select: none; }
+.chat-quiet > summary::-webkit-details-marker { display: none; }
+.chat-quiet > summary:hover { color: var(--color-text); }
+.chat-quiet > .chat-agent { margin-top: 8px; }
+.chat-quiet .chat-agent-face { width: 20px; height: 20px; }
+.chat-quiet .chat-agent-bubble { background: none; color: var(--color-text-dim); font-size: calc(14px * var(--chat-text-scale, 1)); }
+.chat-quiet-faces { display: flex; }
+.chat-quiet-faces > .chat-agent-face + .chat-agent-face { margin-left: -6px; }
+.chat-quiet-faces > .chat-agent-face { border-radius: 50%; box-shadow: 0 0 0 2px var(--color-ground-machine); background: var(--color-ground-machine); }
+.chat-quiet-chevron, .chat-status-chevron { flex: none; box-sizing: border-box; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transition: transform var(--motion-quick-duration) var(--motion-quick-ease); }
+.chat-quiet-chevron { margin: -4px 3px 0; transform: rotate(45deg); }
+.chat-quiet[open] > summary > .chat-quiet-chevron { margin-top: 3px; transform: rotate(-135deg); }
+
+/* The line lies over the chat's foot, right above the text box; the chat ends above it. */
+.interaction-body { --status-line: 0px; }
+.interaction-body.has-status { --status-line: 40px; }
+.agent-detail .chat-status-line[hidden], .chat-status-board[hidden] { display: none; }
+.agent-detail .chat-status-line { box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px 0 10px; border: 0; border-radius: 0; background: var(--color-ground-machine); color: var(--color-text); font: 500 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); text-align: left; cursor: pointer; }
+.chat-surface > .chat-status-line, .chat-surface > .chat-status-board { position: absolute; z-index: 2; left: 0; right: 0; margin: 0 auto; width: min(calc(var(--gram-column, 720px) - 24px), calc(100% - 24px)); }
+.chat-surface > .chat-status-line { bottom: var(--writer-overlap); }
+.chat-surface > .chat-status-board { bottom: calc(var(--writer-overlap) + 40px); max-height: min(460px, calc(100% - var(--writer-overlap) - var(--pane-header-inset, 56px) - 56px)); }
+.chat-status-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
+.chat-status-dot[data-dot="working"] { background: var(--status-working); }
+.chat-status-dot[data-dot="waiting"] { background: var(--status-waiting); }
+.chat-status-dot[data-dot="done"] { background: var(--status-done); }
+.chat-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-status-count { flex: none; color: var(--color-text-dim); font-weight: 400; font-variant-numeric: tabular-nums; }
+.chat-status-chevron { margin: 4px 4px 0 auto; color: var(--color-text-faint); transform: rotate(-135deg); }
+.chat-status-line[aria-expanded="true"] > .chat-status-chevron { margin-top: -4px; transform: rotate(45deg); }
+.chat-status-board { box-sizing: border-box; overflow: auto; overscroll-behavior: contain; padding: 12px 14px; border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-surface); }
+/* The board is the card; what the chat drew as cards of their own are its sections. */
+.chat-status-board > .chat-message { width: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; }
+.chat-status-board > .chat-message + .chat-message { margin-top: 12px; padding-top: 12px; border-top: var(--size-hairline) solid var(--color-hairline); }
+
+/* The open board covers the arrows' place. */
+.interaction-body:has(.chat-status-board:not([hidden])) .chat-jump-latest, .interaction-body:has(.chat-status-board:not([hidden])) .chat-jump-previous-mine { visibility: hidden; }
+
+.topic-messages-wrap > .chat-status-line { flex: none; width: min(calc(var(--gram-column, 720px) - 24px), calc(100% - 24px)); margin: 0 auto; }
+.topic-messages-wrap > .chat-status-board { position: absolute; z-index: 2; left: 0; right: 0; bottom: 40px; width: min(calc(var(--gram-column, 720px) - 24px), calc(100% - 24px)); max-height: min(460px, calc(100% - 56px)); margin: 0 auto; }
+.topic-messages-wrap:has(> .chat-status-line:not([hidden])) > .chat-jump-latest { bottom: 56px; }
+
+@media (prefers-reduced-motion: reduce) { .chat-quiet-chevron, .chat-status-chevron { transition: none; } }
+.holds-still .chat-quiet-chevron, .holds-still .chat-status-chevron { transition: none; }

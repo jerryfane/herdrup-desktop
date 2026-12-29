@@ -8,6 +8,8 @@ import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./myg
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { ChatTail, placeRows } from "./chatTail";
+import { agentMessageRows } from "./agentMessages";
+import { ChatStatus } from "./chatStatus";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
 import { rowTime } from "./gramDates";
@@ -1074,6 +1076,7 @@ class TopicChat {
  private readonly title = el("strong", "topic-chat-title");
  private readonly status = el("span", "topic-chat-status");
  private readonly messagesWrap = el("div", "topic-messages-wrap");
+ private readonly statusLine = new ChatStatus();
  private readonly messages = el("div", "chat-transcript topic-transcript");
  private readonly jumpLatest: HTMLButtonElement;
  /** The topic's handovers its reader unfolded (chatRelay.ts), by entry id. */
@@ -1175,7 +1178,7 @@ class TopicChat {
    this.jumpLatest.replaceChildren(icon);
   }
   this.messages.addEventListener("scroll", () => this.updateJump());
-  this.messagesWrap.append(this.messages, this.jumpLatest);
+  this.messagesWrap.append(this.messages, this.jumpLatest, this.statusLine.board, this.statusLine.line);
   this.root.append(header, this.notice, this.messagesWrap, this.composerSlot, this.note, this.actionNote, ...this.column.handles, this.column.readout);
   this.drawNote("send", notes.read("send"));
   this.drawNote("lifecycle", notes.read("lifecycle"));
@@ -1230,7 +1233,7 @@ class TopicChat {
    if (this.stale) this.draw(false);
    else if (this.page) {
     const snap = this.coldCiSnapshot();
-    this.host.patchMountedCiChecks?.(this.page.ci_checks ?? [], this.messages, this.topic.topic_id, snap.checkingIds);
+    this.host.patchMountedCiChecks?.(this.page.ci_checks ?? [], this.statusLine.board, this.topic.topic_id, snap.checkingIds);
     this.syncColdCiDeadlineTimer(snap.nextDeadlineAtMs);
    }
    void this.load(false);
@@ -1331,7 +1334,7 @@ class TopicChat {
    if (this.disposed || !this.active) return;
    const checks = this.page?.ci_checks ?? [];
    const snap = this.coldCiSnapshot();
-   this.host.patchMountedCiChecks?.(checks, this.messages, this.topic.topic_id, snap.checkingIds);
+   this.host.patchMountedCiChecks?.(checks, this.statusLine.board, this.topic.topic_id, snap.checkingIds);
    this.syncColdCiDeadlineTimer(snap.nextDeadlineAtMs);
   }, delay);
  }
@@ -1469,7 +1472,7 @@ class TopicChat {
   const now = new Date();
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
   const showDetails = chatShowDetails();
-  const rows = groupTranscript(this.entries, page?.working);
+  const rows = agentMessageRows(groupTranscript(this.entries, page?.working));
   const freeWorking = unshownWorking(rows, working, page?.working);
   const nodes = rows.map(row => {
    const rowLive = row.kind === "work" && row.live && working;
@@ -1486,18 +1489,20 @@ class TopicChat {
   // The Inbox's bubble (its files folded under it, its receipt), kept attached while it waits.
   for (const message of this.outgoing) nodes.push(this.host.renderOutgoing(message));
   const plan = currentPlan(page, this.entries);
-  if (plan.length) nodes.push(this.host.renderPlan(plan, this.messages, page?.session_id));
+  const cards: HTMLElement[] = [];
+  if (plan.length) cards.push(this.host.renderPlan(plan, this.statusLine.board, page?.session_id));
   const agents = page?.subagents ?? [];
-  if (agents.length) nodes.push(this.host.renderSubagents(agents, this.messages));
   const reviews = page?.reviews ?? [];
-  if (reviews.length && this.host.renderReviews) nodes.push(this.host.renderReviews(reviews, this.messages, this.topic.topic_id));
+  if (reviews.length && this.host.renderReviews) cards.push(this.host.renderReviews(reviews, this.statusLine.board, this.topic.topic_id));
   const ciChecks = page?.ci_checks ?? [];
   const ciSnap = this.coldCiSnapshot();
-  const ciCard = this.host.renderCiChecks?.(ciChecks, this.messages, this.topic.topic_id, ciSnap.checkingIds) ?? null;
-  if (ciCard) nodes.push(ciCard);
+  const ciCard = this.host.renderCiChecks?.(ciChecks, this.statusLine.board, this.topic.topic_id, ciSnap.checkingIds) ?? null;
+  if (ciCard) cards.push(ciCard);
+  if (agents.length) cards.push(this.host.renderSubagents(agents, this.statusLine.board));
+  this.statusLine.draw({ working, asking: !!page?.pending_ask, plan, agents, reviews, checks: ciChecks }, cards);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
   const hideWorking = shouldHideWorkingFooter({
-   lastRow: rows.at(-1),
+   lastRow: rows.findLast(row => row.kind !== "sent"),
    live: working,
    showDetails,
    workingIntent: page?.working?.intent || "",

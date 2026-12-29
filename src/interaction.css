@@ -104,7 +104,7 @@
 .terminal-surface.covered { opacity: 0; pointer-events: none; }
 /* The fixed viewport already excludes the resting writer and footer. Only the
    extra height covers chat; the guest banner moves up by the same amount. */
-.chat-surface { --writer-overlap: max(0px, var(--composer-height, 68px) - 68px - var(--footer-height, 0px)); }
+.chat-surface { --writer-overlap: max(0px, var(--composer-height, 68px) - 68px - var(--footer-height, 0px)); --chat-foot: calc(var(--writer-overlap) + var(--status-line, 0px)); }
 .chat-surface[hidden] { display: none; }
 .interaction-body > .chat-composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; }
 /* Under the composer, muted lines with plain actions: a write that didn't go out (Restore), and in
@@ -162,17 +162,17 @@
    anew, paged or revealed, or resize later (interaction.ts keepChatPlace, #824 review). The
    browser's own anchoring would move it with no app write, which reads as the reader's scroll and
    ends a prompt history Open (interaction.ts readerScrolled, #823). */
-.chat-scroll { flex:1; min-height:0; overflow:auto; overflow-anchor:none; scroll-padding-top: calc(var(--pane-header-inset, 56px) + 8px); scroll-padding-bottom:var(--writer-overlap); }
+.chat-scroll { flex:1; min-height:0; overflow:auto; overflow-anchor:none; scroll-padding-top: calc(var(--pane-header-inset, 56px) + 8px); scroll-padding-bottom:var(--chat-foot); }
 .chat-scroll > .chat-transcript { min-height:100%; overflow:visible; }
 /* Grow the content box so the transcript's ResizeObserver follows the last
    row or keeps the reader's place. Keep the 40px up-arrow clearance stable:
    showing the arrow in response to a scroll must not move the scroll end. */
-.chat-scroll > .chat-transcript::after { content:""; display:block; height:calc(var(--writer-overlap) + 40px); }
+.chat-scroll > .chat-transcript::after { content:""; display:block; height:calc(var(--chat-foot) + 40px); }
 /* ChatView's bottom viewport fade; the floating header's ::before supplies the soft top scrim. */
-.chat-surface::after { content:""; position:absolute; left:0; right:0; bottom:var(--writer-overlap); z-index:1; height:48px; pointer-events:none; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+.chat-surface::after { content:""; position:absolute; left:0; right:0; bottom:var(--chat-foot); z-index:1; height:48px; pointer-events:none; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
 .chat-surface:not(.away-from-tail)::after { opacity:0; }
 .chat-transcript > :last-child { margin-bottom: 0; }
-.sleeping-banner { flex: none; display: flex; align-items: center; gap: 10px; margin: 8px 16px calc(var(--writer-overlap, 0px) + 8px); padding: 10px 14px; border: 1px solid var(--color-hairline); border-radius: var(--radius-tile); background: var(--color-surface); color: var(--color-text-dim); font: 500 13px/1.35 var(--font-app); z-index: 2; }
+.sleeping-banner { flex: none; display: flex; align-items: center; gap: 10px; margin: 8px 16px calc(var(--chat-foot, 0px) + 8px); padding: 10px 14px; border: 1px solid var(--color-hairline); border-radius: var(--radius-tile); background: var(--color-surface); color: var(--color-text-dim); font: 500 13px/1.35 var(--font-app); z-index: 2; }
 .sleeping-banner[hidden] { display: none; }
 .sleeping-banner-dot { flex: none; width: var(--size-status-dot); height: var(--size-status-dot); border-radius: 50%; background: var(--color-text-faint); }
 .sleeping-banner-text { flex: 1; min-width: 0; }
@@ -182,7 +182,7 @@
    terminal (ChatView.swift:636-640; HerdrApp.swift:5856-5862). The terminal surface ends above
    the quick-key row, the guest's menu keys and the note line, so the button clears them. */
 .agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { position:absolute; z-index:2; left:50%; bottom:16px; transform:translateX(-50%) translateY(8px) scale(0.92); opacity:0; pointer-events:none; display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--color-text); transition:opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
-.agent-detail .chat-jump-latest { bottom:calc(var(--writer-overlap) + 16px); }
+.agent-detail .chat-jump-latest { bottom:calc(var(--chat-foot) + 16px); }
 .agent-detail .chat-jump-latest[data-shown="true"], .agent-detail .terminal-jump-latest[data-shown="true"] { opacity:1; transform:translateX(-50%); pointer-events:auto; }
 .agent-detail .chat-jump-latest[data-shown="true"]:active:not(:disabled), .agent-detail .terminal-jump-latest[data-shown="true"]:active:not(:disabled) { transform:translateX(-50%) scale(0.92); }
 .agent-detail :is(.chat-jump-latest, .terminal-jump-latest).glass[data-glisse-interactive][data-shown="true"]:active:not(:disabled) { transform:translateX(-50%); }
@@ -192,7 +192,7 @@
    the column's trailing resize handle (z-index 1), so a click there jumps instead of resizing.
    Dimmed while it loads older pages. */
 .agent-detail .chat-jump-previous-mine { position:absolute; z-index:3; box-sizing:border-box; display:grid; place-items:center; width:44px; height:44px; padding:0;
-  right:calc(50% - min(var(--gram-column, 720px) - 24px, 100% - 24px) / 2 - 2px); bottom:calc(var(--composer-height, 68px) + 8px - 2px);
+  right:calc(50% - min(var(--gram-column, 720px) - 24px, 100% - 24px) / 2 - 2px); bottom:calc(var(--composer-height, 68px) + var(--status-line, 0px) + 8px - 2px);
   border-radius:50%; color:var(--color-text); opacity:0; transform:translateY(8px) scale(0.92); pointer-events:none; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
 .agent-detail .chat-jump-previous-mine[data-shown="true"] { opacity:1; transform:none; pointer-events:auto; }
 .agent-detail .chat-jump-previous-mine[data-shown="true"]:active:not(:disabled) { transform:scale(0.92); }
@@ -797,16 +797,7 @@ button.ask-form-other-remove { cursor:pointer; }
 .chat-note-content > h2 { margin:0; color:var(--color-text); font:600 calc(18px * var(--chat-text-scale, 1))/1.4 var(--font-app); }
 .chat-note-content > p { margin:0; letter-spacing:normal; }
 .chat-note-content .chat-question-context { margin:0; }
-/* 8B: Compact Gitmoot 2-row neutral card + stacked thread sheet. */
-.agent-detail .chat-note.chat-note-gm, .subagent-sheet .chat-note.chat-note-gm { gap: 11px; padding: 10px 13px; border-radius: var(--radius-card); transition: background var(--motion-quick-duration) var(--motion-quick-ease); }
-.agent-detail .chat-note.chat-note-gm:hover, .subagent-sheet .chat-note.chat-note-gm:hover { background: var(--color-surface-raised); }
-.agent-detail .chat-note.chat-note-gm:focus-visible, .subagent-sheet .chat-note.chat-note-gm:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
-.chat-gm-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.chat-gm-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.chat-gm-from { font: 600 calc(13.5px * var(--chat-text-scale, 1))/1.2 var(--font-app); color: var(--color-text); white-space: nowrap; flex: none; }
-.chat-gm-meta { font: 400 calc(11.5px * var(--chat-text-scale, 1))/1 var(--font-machine); color: var(--color-text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.chat-gm-line { font: 400 calc(13.5px * var(--chat-text-scale, 1))/1.35 var(--font-app); color: var(--color-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-gm-count { height: 22px; min-width: 22px; padding: 0 7px; border-radius: 999px; background: var(--color-surface-raised); border: 1px solid var(--color-hairline); font: 600 11px/20px var(--font-machine); color: var(--color-text); text-align: center; flex: none; }
+/* 8B: the stacked sheet with every message of a Gitmoot thread. */
 .chat-gm-sheet { width: min(680px, calc(100vw - 40px)); max-height: min(82vh, 760px); border-radius: 18px; border: 1px solid var(--color-hairline); background: var(--color-surface); color: var(--color-text); padding: 0; overflow: hidden; }
 .chat-gm-sheet[open] { display: flex; flex-direction: column; }
 .chat-gm-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--color-hairline-quiet); }
@@ -893,7 +884,7 @@ button.ask-form-other-remove { cursor:pointer; }
 .chat-suggestion-continued[href] { color:var(--status-working); text-decoration:underline; text-underline-offset:2px; }
 @media (prefers-reduced-motion: reduce) {
   .pane-state-dot, .pane-find, .chat-terminal-switch .mode-thumb, .agent-detail .chat-terminal-switch button,
-  .chat-surface::after, .chat-att-thumb, .chat-att-file, .chat-att-more, .chat-note.chat-note-gm, .chat-work-chevron,
+  .chat-surface::after, .chat-att-thumb, .chat-att-file, .chat-att-more, .chat-work-chevron,
   .chat-composer[data-snapping="true"] .chat-input, .ask-form-bars i, .ask-form-mark,
   .terminal-key-row button, .terminal-ctrl-cue, .chat-plan-progress-fill { transition: none; }
   .terminal-key-row button:active:not(:disabled) { transform: none; }
@@ -908,7 +899,7 @@ button.ask-form-other-remove { cursor:pointer; }
 .holds-still .pane-state-dot, .holds-still .pane-find, .holds-still .chat-terminal-switch .mode-thumb,
 .holds-still .agent-detail .chat-terminal-switch button, .holds-still .chat-surface::after,
 .holds-still .agent-detail .chat-jump-latest, .holds-still .agent-detail .terminal-jump-latest, .holds-still .agent-detail .chat-jump-previous-mine,
-.holds-still .chat-att-thumb, .holds-still .chat-att-file, .holds-still .chat-att-more, .holds-still .chat-note.chat-note-gm, .holds-still .chat-work-chevron,
+.holds-still .chat-att-thumb, .holds-still .chat-att-file, .holds-still .chat-att-more, .holds-still .chat-work-chevron,
 .holds-still .chat-composer[data-snapping="true"] .chat-input, .holds-still .ask-form-bars i, .holds-still .ask-form-mark,
 .holds-still .terminal-key-row button, .holds-still .terminal-ctrl-cue, .holds-still .chat-plan-progress-fill,
 .holds-still .interaction-status:not(:empty) { transition: none; animation: none; }

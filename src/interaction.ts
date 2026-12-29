@@ -10,9 +10,14 @@ import { openGuestShare } from "./guestShare";
 import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
+import "./chatBoard.css";
+import { agentMascot, agentMessageRows, renderAgentMessages, type AgentMessageView } from "./agentMessages";
+import { ChatStatus } from "./chatStatus";
+import { avatarFace } from "./avatars";
+import { initialTile } from "./faces";
 import "./promptLog.css";
 import { Desk, events } from "./mygo";
-import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, PromptSendOutcome, TerminalEvent, TopicsUpdate } from "./mygo";
+import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, PromptSendOutcome, Row, TerminalEvent, TopicsUpdate } from "./mygo";
 import { initialHibernationState, isPaneWakingError, isTranscriptUnsupportedError, reduceHibernation, sleepingBanner, sleepingStatusLabel, type HibernationState } from "./hibernation";
 import { voiceTellComposer } from "./voiceCommand";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
@@ -75,7 +80,7 @@ import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import { parseCommentPrompt, renderCommentBubble } from "./chatCommentDisplay";
 import { reconcileCommentAttachments } from "./commentModeModel";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
-import { forgetGitmootMessages, openGitmootNoteSheet, renderGitmootNoteCard } from "./gitmootNote";
+import { cachedGitmootMessage, forgetGitmootMessages, loadGitmootMessage, openGitmootNoteSheet } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools, hadKeyboardInput } from "./chatTools";
 import { defaultToolMemory as toolMemory } from "./chatToolsMemory";
@@ -345,6 +350,18 @@ export function closeInteraction(animated = false) {
 }
 /** The newest board, for what a page reads from it when it opens (the Inbox row's line). */
 let lastBoard: BoardUpdate | null = null;
+const boardFaces = new WeakMap<BoardUpdate, Map<string, Row>>();
+/** An agent's picture from the board by its name, else the mascot its name always gets. */
+function agentFace(name: string): HTMLElement {
+ let rows = lastBoard ? boardFaces.get(lastBoard) : undefined;
+ if (lastBoard && !rows) {
+  rows = new Map(lastBoard.board.sections.flatMap(section => section.rows).map(row => [row.name || row.title, row]));
+  boardFaces.set(lastBoard, rows);
+ }
+ const avatar = rows?.get(name)?.avatar;
+ const mascot = () => avatarFace({ kind: "mascot", mascot: agentMascot(name) }, () => initialTile({ tint: 0, initial: name.charAt(0).toUpperCase() }));
+ return avatar && avatar.kind !== "initial" ? avatarFace(avatar, mascot) : mascot();
+}
 /** What the agent's board row says it does: the Inbox row's line, for the board as it stands at
  *  mount and as it changes (one path for both). */
 function boardActivity(board: BoardUpdate | null, target: AgentTarget): string {
@@ -808,6 +825,8 @@ class Detail {
  openRows = new Set<string>();
  /** The Inbox's handovers its reader unfolded (chatRelay.ts), by entry id. */
  unfoldedRelays = new Set<string>();
+ /** The line above the text box and the to-do, reviews, checks and helpers it opens. */
+ chatStatus = new ChatStatus(visible => { this.body.classList.toggle("has-status", visible); });
  transcript = el("div", "chat-transcript");
  chatScroll = el("div", "chat-scroll");
  chatFollowing = true;
@@ -3985,7 +4004,7 @@ class Detail {
   setPillVisible(this.chatJump, false); setPillVisible(this.chatJumpMine, false);
   // The up arrow sits in the body, over the composer's column (placement C), not in the chat.
   this.renderSleepingBanner();
-  this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.sleepingNote, this.chatJump); this.body.append(this.chatJumpMine);
+  this.chatScroll.append(this.transcript); this.chatSurface.append(this.chatScroll, this.sleepingNote, this.chatJump, this.chatStatus.board, this.chatStatus.line); this.body.append(this.chatJumpMine);
   // The glide owns the offset until it lands; it counts as at the tail from the tap. A scroll the
   // app did not write is the reader's (readerScrolled), and ends a prompt history Open in
   // progress (PromptSeeker.readerMoved); the app's own (a page's anchoring, the reader's place
@@ -4471,7 +4490,7 @@ class Detail {
    if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch || this.mode !== "chat") return;
    const checks = this.chat?.ci_checks ?? [];
    const snap = this.coldCiSnapshot();
-   this.patchMountedCiChecks(checks, this.transcript, "", snap.checkingIds);
+   this.patchMountedCiChecks(checks, this.chatStatus.board, "", snap.checkingIds);
    this.syncColdCiDeadlineTimer(snap.nextDeadlineAtMs);
   }, delay);
  }
@@ -4789,7 +4808,7 @@ class Detail {
  }
  /** The Inbox's rows: the transcript's, with the agent's topic suggestions (herdrup #788). */
  chatRows(entries = this.entries): (ChatRow | SuggestionRow)[] {
-  return inboxRows(groupTranscript(entries, this.chat?.working), this.listedSuggestions, this.settledSuggestions);
+  return inboxRows(agentMessageRows(groupTranscript(entries, this.chat?.working)), this.listedSuggestions, this.settledSuggestions);
  }
  /** A suggestion's card or line, or the "<Title> starts here" mark (ChatTopicSuggestion.swift).
   *  Owner picks 2026-11-24: the card is Before's (1182f1e4) outlined card with the message count's
@@ -4924,6 +4943,7 @@ class Detail {
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
+    : row.kind === "messages" || row.kind === "sent" || row.kind === "quiet" ? [row, !!lastBoard, this.gitmootMessageShow]
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
    let capturedFocus: AskCardFocus | null = null;
@@ -4958,8 +4978,9 @@ class Detail {
    // Whether the row keeps the reader's place (noteChatPlace), told by its kind and never its key
    // (#835 review): a message, a suggestion, its mark keep their key whatever loads above them; a
    // work group is keyed by its first thought or step, which an older page extending the run
-   // replaces; a day's mark goes with the earliest prompt of its day, so it keeps none.
-   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" ? "loose" : "stable";
+   // replaces (so may a sent or a quiet row's first message be); a day's mark goes with the
+   // earliest prompt of its day, so it keeps none.
+   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || row.kind === "sent" || row.kind === "quiet" ? "loose" : "stable";
    disclosures(node).forEach((d, i) => { d.open = opened.has(disclosureKey(d, row.id, i)); });
    return node;
   });
@@ -4989,17 +5010,20 @@ class Detail {
   // A bubble the open topic still shows (its sends draw with renderOutgoing too) stays.
   for (const [id, node] of this.outgoingNodes) if (!this.outgoing.some(message => message.id === id) && !node.isConnected) this.outgoingNodes.delete(id);
   const plan = currentPlan(this.chat, this.entries);
-  if (plan.length) nodes.push(this.renderPlan(plan));
+  const cards: HTMLElement[] = [];
+  if (plan.length) cards.push(this.renderPlan(plan));
   const agents = this.chat?.subagents ?? [];
-  if (agents.length) nodes.push(this.renderSubagents(agents));
   const reviews = this.chat?.reviews ?? [];
-  if (reviews.length) nodes.push(this.renderReviews(reviews));
+  if (reviews.length) cards.push(this.renderReviews(reviews));
   const ciChecks = this.chat?.ci_checks ?? [];
   const ciSnap = this.coldCiSnapshot();
-  const ciCard = this.renderCiChecks(ciChecks, this.transcript, this.opensAgentDetails(), "", ciSnap.checkingIds);
-  if (ciCard) nodes.push(ciCard);
+  const ciCard = this.renderCiChecks(ciChecks, this.chatStatus.board, this.opensAgentDetails(), "", ciSnap.checkingIds);
+  if (ciCard) cards.push(ciCard);
+  if (agents.length) cards.push(this.renderSubagents(agents));
+  this.chatStatus.draw({ working: live, asking: !!pending, plan, agents, reviews, checks: ciChecks }, cards);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
-  const lastRow = rows.at(-1);
+  // What a live work group sent draws under it; the group is still the line that says what runs.
+  const lastRow = rows.findLast(row => row.kind !== "sent");
   const hideWorking = shouldHideWorkingFooter({
    lastRow: lastRow?.kind === "work" ? lastRow : undefined,
    live,
@@ -5165,7 +5189,7 @@ class Detail {
    content.style.width = `${Math.min(proposal, Math.max(0, fitted - padding))}px`; bubble.style.width = `${fitted}px`;
   }
  }
- renderPlan(items: PlanItem[], container: HTMLElement = this.transcript, session = this.chat?.session_id): HTMLElement {
+ renderPlan(items: PlanItem[], container: HTMLElement = this.chatStatus.board, session = this.chat?.session_id): HTMLElement {
   const sessionKey = session ?? "";
   const signature = JSON.stringify([sessionKey, items]);
   const previous = container.querySelector<HTMLElement>(".chat-plan");
@@ -5265,7 +5289,7 @@ class Detail {
   *  that conversation read-only; a guest's rows do not open (herdr refuses them), nor a topic's
   *  (opens false: herdr reads a subagent beside the Inbox's session only). The card stays attached
   *  in its container while its subagents are unchanged, so a poll keeps a focused row focused. */
- renderSubagents(agents: TranscriptSubagent[], container: HTMLElement = this.transcript, opens = this.opensAgentDetails()): HTMLElement {
+ renderSubagents(agents: TranscriptSubagent[], container: HTMLElement = this.chatStatus.board, opens = this.opensAgentDetails()): HTMLElement {
   if (agents.some(agent => agent.status === "running")) this.subagentTick ??= window.setInterval(() => this.tickSubagents(), 1000);
   const signature = JSON.stringify([agents, opens]);
   const previous = container.querySelector<HTMLElement>(".chat-subagents");
@@ -5327,13 +5351,13 @@ class Detail {
   };
   const draw = () => {
    const open = !this.subagentsClosed, showsFinished = this.subagentsFinishedShown;
-   card.replaceChildren(heading(`SUBAGENTS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Subagents, ${summary}`,
-    open ? "Hides the subagents" : "Shows the subagents", () => { this.subagentsClosed = !this.subagentsClosed; }));
+   card.replaceChildren(heading(`HELPERS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Helpers, ${summary}`,
+    open ? "Hides the helpers" : "Shows the helpers", () => { this.subagentsClosed = !this.subagentsClosed; }));
    if (!open) return;
    card.append(...running.map(row));
    if (!finished.length) return;
    card.append(heading(`${finished.length} finished`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} finished`,
-    showsFinished ? "Hides the finished subagents" : "Shows the finished subagents", () => { this.subagentsFinishedShown = !this.subagentsFinishedShown; }));
+    showsFinished ? "Hides the finished helpers" : "Shows the finished helpers", () => { this.subagentsFinishedShown = !this.subagentsFinishedShown; }));
    if (showsFinished) card.append(...finished.map(row));
   };
   draw(); return card;
@@ -5343,7 +5367,7 @@ class Detail {
   *  finished ones folded into one line. A row with a transcript opens that review's conversation
   *  read-only, in the Inbox or in the topic (`topic`) it was requested from, for the owner (on
   *  the desktop or an owner link, opensOwnerDetails); a share's rows do not open. */
- renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.transcript, opens = this.opensAgentDetails(), topic = ""): HTMLElement {
+ renderReviews(reviews: TranscriptReview[], container: HTMLElement = this.chatStatus.board, opens = this.opensAgentDetails(), topic = ""): HTMLElement {
   if (reviews.some(review => !reviewIsFinished(review))) this.reviewTick ??= window.setInterval(() => this.tickReviews(), 1000);
   const signature = JSON.stringify([reviews, opens, topic]);
   const previous = container.querySelector<HTMLElement>(".chat-reviews");
@@ -5395,7 +5419,7 @@ class Detail {
   };
   const draw = () => {
    const open = !this.reviewsClosed, showsFinished = this.reviewsFinishedShown;
-   card.replaceChildren(heading(`GITMOOT REVIEW · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Gitmoot review, ${summary}`,
+   card.replaceChildren(heading(`REVIEWS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Reviews, ${summary}`,
     open ? "Hides the reviews" : "Shows the reviews", () => { this.reviewsClosed = !this.reviewsClosed; }));
    if (!open) return;
    card.append(...pending.map(row));
@@ -5455,7 +5479,7 @@ class Detail {
  }
  /** Presentation-only patch for an already-mounted CI checks card and any open CI detail sheet.
   *  Never constructs or returns a new card; callers use `renderCiChecks` when mounting/drawing. */
- patchMountedCiChecks(checks: readonly TranscriptCiCheck[], container: HTMLElement = this.transcript, topic = "", checkingIds: readonly string[] = []): void {
+ patchMountedCiChecks(checks: readonly TranscriptCiCheck[], container: HTMLElement = this.chatStatus.board, topic = "", checkingIds: readonly string[] = []): void {
   const checking = new Set(checkingIds);
   this.syncCiSheet(topic, checks, checking);
   if (!checks.length) {
@@ -5484,7 +5508,7 @@ class Detail {
   *  into a disclosure row below; clicking an owner row opens the CI checks detail sheet. Patches
   *  the mounted card and row buttons in place across status and provisional-checking transitions so
   *  keyboard focus on a CI row is never dropped. */
- renderCiChecks(checks: TranscriptCiCheck[], container: HTMLElement = this.transcript, opens = this.opensAgentDetails(), topic = "", checkingIds: readonly string[] = []): HTMLElement | null {
+ renderCiChecks(checks: TranscriptCiCheck[], container: HTMLElement = this.chatStatus.board, opens = this.opensAgentDetails(), topic = "", checkingIds: readonly string[] = []): HTMLElement | null {
   const previous = container.querySelector<HTMLElement>(".chat-ci");
   const existing = previous ? this.ciCards.get(previous) : undefined;
   if (checks.length && existing && existing.opens === opens && existing.topic === topic) {
@@ -5592,7 +5616,7 @@ class Detail {
    rows: new Map<string, RowCtrl>(),
    draw: () => {
     const open = !this.ciChecksClosedTopics.has(topic), showsFinished = this.ciChecksFinishedShownTopics.has(topic);
-    patchHeading(ctrl.mainHeading, `CI CHECKS · ${ctrl.summary.toUpperCase()}`, open, `CI checks, ${ctrl.summary}`,
+    patchHeading(ctrl.mainHeading, `CHECKS · ${ctrl.summary.toUpperCase()}`, open, `Checks, ${ctrl.summary}`,
      open ? "Hides the CI checks" : "Shows the CI checks");
     const children: HTMLElement[] = [ctrl.mainHeading.btn];
     if (open) {
@@ -5946,7 +5970,7 @@ class Detail {
     if (!older && prior && !next.entries.length && !next.origin_updates?.length && !next.resent?.length && shown(page) === priorShown) return;
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
-    const nodes = groupTranscript(entries, page?.working).map(row => {
+    const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
      const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id });
      node.dataset.id = row.id;
      if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
@@ -6028,7 +6052,7 @@ class Detail {
     if (older) before = next.before; else page = next;
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
     const subagentLive = !!page?.working && !this.guestPaused;
-    const nodes = groupTranscript(entries, page?.working).map(row => {
+    const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
      const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" });
      node.dataset.id = row.id;
      if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
@@ -6414,11 +6438,6 @@ class Detail {
    const glyph = el("span", "chat-note-glyph");
    glyph.style.setProperty("--note-icon", `url("${style.icon}")`); icon.append(glyph);
   }
-  if (entry.source === "gitmoot") {
-   let card: HTMLButtonElement;
-   card = renderGitmootNoteCard(entry, () => this.openGitmootNote(entry, card), icon);
-   return card;
-  }
   const title = (entry.title ?? "") + (entry.from ? ` · from ${entry.from}` : "");
   const card = button("", () => this.openNote(entry, title, style.label));
   card.className = "chat-message chat-note";
@@ -6430,6 +6449,23 @@ class Detail {
   const chevron = el("span", "chat-note-chevron", "›"); chevron.setAttribute("aria-hidden", "true");
   card.append(icon, lines, chevron); return card;
  }
+ private fetchGitmootMessage = async (id: string) => {
+  const message = await Desk.gitmootMessageShow(this.token, id);
+  if (!message) throw new Error("The machine returned no message.");
+  return message;
+ };
+ private agentMessageView(unfolded: Set<string>): AgentMessageView {
+  const cacheScope = this.target.machineID || this.token;
+  return {
+   name: this.view?.name || this.target.paneID,
+   face: agentFace,
+   load: !this.isSharedGuest() && this.gitmootMessageShow ? id => loadGitmootMessage(cacheScope, id, this.fetchGitmootMessage) : null,
+   loaded: id => cachedGitmootMessage(cacheScope, id),
+   markdown: text => markdown(text),
+   unfolded,
+   open: (entry, trigger) => this.openGitmootNote(entry, trigger),
+  };
+ }
  openGitmootNote(entry: Entry, trigger?: HTMLElement | null) {
   this.noteSheet?.close();
   const guest = this.isSharedGuest();
@@ -6438,11 +6474,7 @@ class Detail {
    cacheScope: this.target.machineID || this.token,
    canFetch: !guest && this.gitmootMessageShow,
    isGuest: guest,
-   fetchMessage: async id => {
-    const message = await Desk.gitmootMessageShow(this.token, id);
-    if (!message) throw new Error("The machine returned no message.");
-    return message;
-   },
+   fetchMessage: this.fetchGitmootMessage,
    renderMarkdown: text => markdown(text),
    returnFocus: trigger,
    onClose: () => { if (this.noteSheet === dialog) this.noteSheet = null; },
@@ -6512,6 +6544,7 @@ class Detail {
  renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }, working?: TranscriptWorking | null): HTMLElement {
   if (row.kind === "day") return this.renderDay(row.ms);
   if (row.kind === "work") return this.renderWork(row, live, chatShowDetails(), working);
+  if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded));
   return this.renderEntry(row.entry, unfolded, imageScope);
  }
  /** Who reads this chat (ChatView.swift ChatViewer). */

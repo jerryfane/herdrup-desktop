@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import { Terminal } from "@xterm/xterm";
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { openStatus } from "./openStatus";
 import { importPage } from "./importPage";
 import type { AgentTarget, GramAttachment, GuestChat } from "../src/mygo";
 import type * as Interaction from "../src/interaction";
@@ -1247,7 +1248,8 @@ test("the subagent sheet whose older cursor herdr expired hides Earlier messages
   if (before) throw new Error(EXPIRED);
   return topicPage({ session_id: "s-sub", before: "b1", entries: [reply("s1", "Looking")] });
  });
- withClass(inboxTranscript(), "chat-subagent-row")[0]!.click();
+ openStatus(doc.body);
+ withClass(doc.body, "chat-subagent-row")[0]!.click();
  await settle();
  const sheet = withClass(doc.body, "subagent-sheet")[0]!;
  const earlier = withClass(sheet, "chat-earlier")[0]!;
@@ -1264,7 +1266,8 @@ test("the subagent sheet whose first read fails shows the error alone", async ()
   if (subagent) throw new Error("the host did not answer");
   return topicPage({ session_id: "s-sub", subagents: [{ id: "Scout", status: "running", started_ms: Date.now(), has_transcript: true }] });
  });
- withClass(inboxTranscript(), "chat-subagent-row")[0]!.click();
+ openStatus(doc.body);
+ withClass(doc.body, "chat-subagent-row")[0]!.click();
  const sheet = withClass(doc.body, "subagent-sheet")[0]!;
  expect(withClass(sheet, "sk-region")).toHaveLength(1);
  await settle();
@@ -4925,6 +4928,7 @@ test("an owner's review row in a topic opens the review within that topic", asyn
  const { chat, token } = await openTopic(topicPage({ reviews: [review] }));
  answers["Desk.ReviewTranscript"] = (_token: unknown, run: unknown) =>
   JSON.stringify({ after: "r1", session_id: run, entries: [{ kind: "reply", id: "v1", ts_ms: 1000, text: "Approved at the head.", final: true }] });
+ openStatus(chat);
  const card = withClass(chat, "chat-reviews")[0]!;
  withClass(card, "chat-subagents-finished")[0]!.click();
  const row = card.all().find(n => n.tagName === "button" && n.className === "chat-review-row");
@@ -4948,9 +4952,10 @@ test("an owner's CI check row in a topic renders and opens the CI detail sheet",
   ],
  };
  const { chat } = await openTopic(topicPage({ ci_checks: [check] }));
+ openStatus(chat);
  const card = withClass(chat, "chat-ci")[0]!;
  expect(card).toBeDefined();
- expect(card.text()).toContain("CI CHECKS · 1 RUNNING");
+ expect(card.text()).toContain("CHECKS · 1 RUNNING");
  const row = card.all().find(n => n.tagName === "button" && n.className === "chat-ci-row");
  expect(row).toBeDefined();
  expect(row!.text()).toContain("PR #748 · herdr");
