@@ -64,8 +64,7 @@ test("an answer stands once, in the last note before it that names its message",
 test("a long text folds between words; one barely longer shows whole", () => {
  const long = foldedText("word ".repeat(60));
  expect(long.folded).toBe(true);
- expect(long.text).toMatch(/word$/);
- expect(long.text + long.rest).toBe("word ".repeat(60).trim());
+ expect(long.text).toMatch(/word…$/);
  expect(foldedText("x".repeat(150)).folded).toBe(false);
 });
 
@@ -83,6 +82,8 @@ function view(over: Partial<AgentMessageView> = {}): AgentMessageView {
 }
 const find = (node: HTMLElement, cls: string) => (node as unknown as FakeElement).all().filter(n => n.classList.contains(cls));
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+/** What a bubble shows of its text. */
+const shown = (node: HTMLElement) => find(node, "chat-agent-text")[0]!.all().filter(n => n.shown()).map(n => n.textContent).join("");
 
 test("Show more reads a cut message whole, Show less folds it, and a failed read says why", async () => {
  const [row] = rowsOf(note("n1", part("7", "isim", "The start of it all…"))) as [Extract<ChatRow, { kind: "messages" }>];
@@ -102,22 +103,21 @@ test("Show more reads a cut message whole, Show less folds it, and a failed read
  expect(text.text().startsWith("whole text")).toBe(true);
  expect(more.textContent).toBe("Show less");
  more.click();
- expect([find(node, "chat-agent-dots")[0]!.hidden, find(node, "chat-agent-rest")[0]!.hidden]).toEqual([false, true]);
+ expect([shown(node), more.textContent]).toEqual([expect.stringMatching(/^whole text.*…$/), "Show more"]);
 });
 
-test("Find's match in the hidden end of a folded message opens it; a start not read whole shows its rest (#1684)", () => {
+test("going to a match in a folded message opens the very text Find marked; a start not read whole shows all it has (#1639)", () => {
  const [row] = rowsOf(note("n1", part("1", "isim", "x"))) as [AgentRow], unfolded = new Set<string>();
  const whole = `${"words ".repeat(40)}needle`;
  const node = renderAgentMessages(row, view({ unfolded, loaded: id => full(id, whole) }));
- const [rest] = find(node, "chat-agent-rest") as [FakeElement];
- expect([rest.hidden, rest.text().endsWith("needle")]).toEqual([true, true]);
- rest.dispatchEvent(new Event("beforematch", { bubbles: true }));
- expect([find(node, "chat-agent-more")[0]!.textContent, find(node, "chat-agent-text")[0]!.text(), unfolded.has("message:1")]).toEqual(["Show less", whole, true]);
+ const hidden = find(node, "chat-agent-text")[0]!.children[1]!;
+ expect([hidden.hidden, hidden.text(), shown(node).endsWith("…")]).toEqual([true, whole, true]);
+ hidden.dispatchEvent(new Event("beforematch", { bubbles: true }));
+ expect([find(node, "chat-agent-text")[0]!.children[0] === hidden, shown(node), find(node, "chat-agent-more")[0]!.textContent, unfolded.has("message:1")]).toEqual([true, whole, "Show less", true]);
 
- const cut = renderAgentMessages(rowsOf(note("n2", part("2", "isim", `${whole}…`)))[0] as AgentRow, view());
- const [end] = find(cut, "chat-agent-rest") as [FakeElement];
- end.dispatchEvent(new Event("beforematch", { bubbles: true }));
- expect([end.hidden, find(cut, "chat-agent-dots")[0]!.hidden]).toEqual([false, true]);
+ const cut = renderAgentMessages(rowsOf(note("n2", part("2", "isim", `${whole} and more…`)))[0] as AgentRow, view());
+ find(cut, "chat-agent-text")[0]!.children[1]!.dispatchEvent(new Event("beforematch", { bubbles: true }));
+ expect(shown(cut)).toContain("needle and");
 });
 
 test("a task's mark is told in words: alone it is a quiet update, with a text it heads the text", () => {

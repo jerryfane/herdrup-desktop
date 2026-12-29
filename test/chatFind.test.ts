@@ -25,8 +25,8 @@ function parse(html: string): Parsed {
  return root;
 }
 
-test("Find reads on past the dots of a folded message into its hidden end (#1684)", () => {
- const row = parse(`<div><div class="chat-agent-text">the build is<span class="chat-agent-dots">…</span><span class="chat-agent-rest"> green now</span></div></div>`);
+test("Find reads a folded message's whole text once, not its short one too (#1684, #1639)", () => {
+ const row = parse(`<div><div class="chat-agent-text"><span class="chat-agent-preview">the build…</span><div class="chat-markdown"><p>the build is green now</p></div></div></div>`);
  expect(findText(row as unknown as Node).text).toBe("the build is green now");
 });
 

@@ -2133,10 +2133,10 @@ class Detail {
   if (count) this.findIndex = (this.findIndex + step + count) % count;
   this.findMatches.forEach((marks, index) => marks.forEach(mark => mark.classList.toggle("current", index === this.findIndex)));
   this.findCount.textContent = query ? count ? `${this.findIndex + 1} of ${count}` : "No matches" : "";
-  const match = this.findMatches[this.findIndex];
+  const match = this.findMatches[this.findIndex]?.[0];
   if (match && this.findOpen && reveal) {
-   if (!openToMatch(match, this.transcript)) { this.updateFind(true, this.findIndex); return; }
-   this.scrollChat(() => match[0]!.scrollIntoView({ block: "center" }));
+   openToMatch(match, this.transcript);
+   this.scrollChat(() => match.scrollIntoView({ block: "center" }));
   }
  }
  private async syncPromptHistoryControl() {

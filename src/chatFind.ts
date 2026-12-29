@@ -2,21 +2,18 @@
 
 /** Not searched: a running reply's step list, and the MathML copy KaTeX writes beside each typeset
  *  formula. That copy is clipped out of view (the glyphs beside it are what shows; copy-tex and
- *  screen readers read it), so searching it counted matches nobody could see. The dots that end a
- *  folded message's text: its hidden rest follows them, and a phrase may run across. */
-const UNSEARCHED = ".chat-running-steps, .katex-mathml, .chat-agent-dots";
+ *  screen readers read it), so searching it counted matches nobody could see. A folded
+ *  message's short text: the whole one follows it, hidden (agentMessages.ts). */
+const UNSEARCHED = ".chat-running-steps, .katex-mathml, .chat-agent-preview";
 
 /** A text node of the row and where its text sits in the row's searched text. */
 type FindTextNode = { node: Text; start: number; end: number };
 
-/** Opens what hides a match (its marks): the folded message it ends in, and every fold around it.
- *  False when the message drew its text anew, so the matches must be marked again. */
-export function openToMatch(marks: HTMLElement[], transcript: HTMLElement): boolean {
- const rest = marks.at(-1)!.closest<HTMLElement>(".chat-agent-rest");
- if (rest?.hidden) rest.dispatchEvent(new Event("beforematch", { bubbles: true }));
- if (!marks[0]!.isConnected) return false;
- for (let around = marks[0]!.parentElement; around && around !== transcript; around = around.parentElement) if (around instanceof HTMLDetailsElement) around.open = true;
- return true;
+/** Opens what hides a match: every fold around it, and text its owner keeps hidden, which the
+ *  owner shows when told as a browser's own search tells it ("beforematch"). */
+export function openToMatch(match: HTMLElement, transcript: HTMLElement) {
+ match.closest<HTMLElement>("[hidden]")?.dispatchEvent(new Event("beforematch", { bubbles: true }));
+ for (let around = match.parentElement; around && around !== transcript; around = around.parentElement) if (around instanceof HTMLDetailsElement) around.open = true;
 }
 
 /** The row's searched text, in document order, and the text nodes holding it. */
