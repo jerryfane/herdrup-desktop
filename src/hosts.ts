@@ -118,7 +118,10 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
  // The first-run smoke (app/smoke.go) finds the host actions and the welcome by these hooks.
  add.dataset.smoke = "host-action";
  void symbol("plus", 15, "semibold").then(icon => { icon.setAttribute("aria-hidden", "true"); add.prepend(icon); });
- const startPairing = (offer?: PairingOffer) => showPairing(refresh, async machine => { await Desk.selectMachine(machine.id, ""); showAgents(); }, () => edit(), offer);
+ const startPairing = (offer?: PairingOffer) => {
+  if (deskOffers("noteConnectTried")) void Desk.noteConnectTried().catch(() => {});
+  return showPairing(refresh, async machine => { await Desk.selectMachine(machine.id, ""); showAgents(); }, () => edit(), offer);
+ };
  const pair = action("Scan pairing code", () => startPairing()); pair.className = "host-pair button-filled button-large";
  pair.dataset.smoke = "host-action";
  // 1B-dk "Welcome back": the account's machines this device hasn't saved, each to pair here.
@@ -462,6 +465,7 @@ export function initHosts(container: HTMLElement, form: HTMLFormElement, showAge
   *  list holds it now (a menu left open across a save opens what that save wrote). */
  function edit(machine?: SavedMachine, prefill?: Partial<Machine>, fromResult = false) {
   if (editor?.open) { editor.focus(); return; }
+  if (!machine && deskOffers("noteConnectTried")) void Desk.noteConnectTried().catch(() => {});
   const profile = machine && ((savedList && latestProfile(savedList, machine)) || machine);
   error.hidden = true;
   fill(profile ?? prefill);

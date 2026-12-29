@@ -44,7 +44,9 @@ func main() {
 	}
 	desk := newDesk(dir)
 	desk.usage.url = usagePingURL()
+	desk.firstSteps.url = firstStepURL()
 	desk.crash.url = crashReportURL()
+	desk.firstSteps.start()
 	if err := prepareReferenceHosts(desk); err != nil {
 		log.Fatal("reference host metadata: ", err)
 	}
@@ -214,6 +216,7 @@ func main() {
 		// The anonymous usage count: on start and when the window comes back,
 		// at most once a UTC day (usage_ping.go).
 		desk.usage.trigger()
+		desk.firstSteps.recordOpened()
 		win.OnFocus(desk.usage.trigger)
 		// Coming back to the window checks for a newer herdrup once 10
 		// minutes have passed since the last check (desk_updates_app.go).

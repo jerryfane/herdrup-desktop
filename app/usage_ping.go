@@ -51,7 +51,7 @@ func envDisabled(name string) bool {
 // reports to the relay: a release build, not a smoke or reference run, not a
 // Go test binary, not under CI, and not silenced by HERDRUP_NO_TELEMETRY.
 func releaseTelemetry() bool {
-	if release != "1" || smokeEnabled() || inTest() {
+	if release != "1" || smokeEnabled() || os.Getenv("HERDRUP_REF_STATE") != "" || inTest() {
 		return false
 	}
 	if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" {
@@ -186,6 +186,32 @@ func (p *usagePing) enabled() (bool, error) {
 	return !state.Off, err
 }
 
+// installID returns the shared install ID when sharing is on, creating and
+// saving one if none exists yet. When sharing is off it returns ("", false, nil)
+// without writing to disk.
+func (p *usagePing) installID() (string, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state, err := p.loadLocked()
+	if err != nil {
+		return "", false, err
+	}
+	if state.Off {
+		return "", false, nil
+	}
+	if state.Install == "" {
+		id, err := newInstallID()
+		if err != nil {
+			return "", false, err
+		}
+		state.Install = id
+		if err := p.saveLocked(state); err != nil {
+			return "", false, err
+		}
+	}
+	return state.Install, true, nil
+}
+
 // setEnabled off ends a ping in flight and forgets the install ID; on starts
 // with a new ID.
 func (p *usagePing) setEnabled(on bool) error {
@@ -282,17 +308,19 @@ func (p *usagePing) send(ctx context.Context, install string) error {
 	return nil
 }
 
-// GetShareUsageCount reports the "Share anonymous usage count" switch; it
+// GetShareUsageCount reports the "Share anonymous usage" switch; it
 // defaults on.
 func (d *Desk) GetShareUsageCount() (bool, error) { return d.usage.enabled() }
 
-// SetShareUsageCount turns the anonymous usage count and crash reports on or
-// off. Off deletes the install ID and every crash file and report, and stops
-// pings at once; on makes a new ID.
+// SetShareUsageCount turns the anonymous usage count, first steps, and crash
+// reports on or off. Off deletes the install ID, clears any pending first
+// steps and every crash file and report, and stops sends at once; on makes a
+// new ID.
 func (d *Desk) SetShareUsageCount(on bool) error {
 	if err := d.usage.setEnabled(on); err != nil {
 		return err
 	}
+	d.firstSteps.setEnabled(on)
 	// Off stays off even when a crash file could not be deleted; the page
 	// shows the error, so the promise to delete is never broken silently.
 	return d.crash.setEnabled(on)

@@ -498,6 +498,9 @@ func (d *Desk) submitPanePrompt(ctx context.Context, v *interaction, text string
 		} else if ownerAsyncVerify && err == nil {
 			delivery = string(herdrapi.AgentPromptDeliveryWrittenToPTY)
 		}
+		if err == nil && !v.PlainTerminal && v.at.link != nil && !v.at.link.demo {
+			d.firstSteps.recordMessageSent()
+		}
 		if err == nil && ownerAsyncVerify && delivery != string(herdrapi.AgentPromptDeliverySubmitted) {
 			if v0, _ := classifyComposerPrompt(promptedAgent, promptedAgent, false, false); v0 == promptVerifySubmitted {
 				delivery = string(herdrapi.AgentPromptDeliverySubmitted)

@@ -487,7 +487,7 @@ network loads; the app no longer has a preview window of its own. Programs and
 scripts remain save-only. Save to Files starts in the Downloads folder
 (`XDG_DOWNLOAD_DIR` on Linux), or the home folder when there is none; the
 browser guest's save picker asks for Downloads too.
-Settings › About ends with “Share anonymous usage count”, on by default: once a UTC
+Settings › About ends with “Share anonymous usage”, on by default: once a UTC
 day, when the app starts or its window regains focus, it POSTs
 `{"v":1,"install":…,"app":"desktop-macos|desktop-linux|desktop-windows|android","version":…,"build":…}`
 to the guest relay's `/v1/ping` (`usage_ping.go`). The install ID is 16 random bytes
@@ -499,8 +499,11 @@ Turning the switch off ends a ping in flight and deletes the ID; turning it on
 makes a new one. Only release builds outside CI, Go tests, smoke/reference runs
 and `HERDRUP_NO_TELEMETRY=1` send to the relay, unless `HERDRUP_USAGE_PING_URL`
 names a stub endpoint, which then replaces the relay.
-The browser guest counts itself the same way as `"app":"web"`, under the same switch
-(Web guest).
+For new installs only, the same switch also counts first steps such as connecting
+during the first 14 days. Each step is accepted once, with at most five attempts.
+Turning sharing off clears unsent steps. No agent names or message content are sent.
+The browser guest counts itself daily as `"app":"web"` but does not send first steps
+or crash reports (Web guest).
 A Linux native-window check against a local stub saw one ping on start with the
 contract body, none on a same-day X focus change, `{"off":true}` and no ping after
 switching off, and a new ID pinged on the next day's focus after switching on.
@@ -897,8 +900,7 @@ is not offered.
   localStorage `herdrup.usagePing`. A failed ping (refused, unreachable, or no answer within
   10 s) waits for the next focus; one tab's ping out keeps the others' from starting (Web Locks),
   and every change to the setting takes a cross-tab state lock, so Off saved in any tab wins. The
-  switch is Settings › About's “Share anonymous usage count”, the same row as the desktop's
-  (without its crash sentence: the browser sends no crash reports), and follows other tabs'
+  switch is Settings › About's “Share anonymous usage count” and follows other tabs'
   changes, also those that come while it is saving; off ends this page's ping in flight and
   deletes the ID, on (from off) makes a new one. Only the release build pings:
   `vite.web.config.ts` defines `__HERDRUP_USAGE_PING__` true for `vite build`
