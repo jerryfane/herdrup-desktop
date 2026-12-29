@@ -44,12 +44,10 @@
         <uap3:Extension Category="windows.protocol">
           <uap3:Protocol Name="herdrup" Parameters="&quot;%1&quot;" />
         </uap3:Extension>
-      </Extensions>
-    </Application>
-    <!-- Each stdio client needs its own console process with the app's package identity. -->
-    <Application Id="MCP" Executable="herdrup-mcp.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
-      <uap:VisualElements AppListEntry="none" DisplayName="Herdrup MCP" Description="Herdrup MCP" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
-      <Extensions>
+        <!-- The herdrup-mcp command, a console process with the app's
+             package identity. It is the app's own: the Store refuses a
+             package with a second application kept out of the app list
+             ("headless") without a waiver. -->
         <uap5:Extension Category="windows.appExecutionAlias" Executable="herdrup-mcp.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias desktop4:Subsystem="console">
             <uap5:ExecutionAlias Alias="herdrup-mcp.exe" />
