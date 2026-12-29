@@ -5,7 +5,6 @@ import {
  gitmootErrorReason,
  openGitmootNoteSheet,
  parseGitmootNote,
- renderGitmootNoteCard,
 } from "../src/gitmootNote";
 import { chatDayLabel, type Entry } from "../src/interactionModel";
 import type { GitmootMessage } from "../src/mygo";
@@ -203,26 +202,6 @@ describe("8B Gitmoot card and sheet", () => {
   div.textContent = text;
   return div;
  };
-
- test("card renders compact 2-row summary and count badge without network calls", () => {
-  const entry: Entry = {
-   kind: "note",
-   id: "n1",
-   ts_ms: Date.UTC(2026, 11, 20, 14, 35, 0),
-   source: "gitmoot",
-   body: MULTI_BODY,
-   message_ids: ["702409", "702411", "702424"],
-  };
-  let opened = 0;
-  const icon = document.createElement("span");
-  const card = renderGitmootNoteCard(entry, () => { opened++; }, icon);
-  expect(card.querySelector(".chat-gm-from")?.textContent).toBe("fleetup, herdrup-ci");
-  expect(card.querySelector(".chat-gm-meta")?.textContent).toContain("→ herdr-app");
-  expect(card.querySelector(".chat-gm-line")?.textContent).toBe("herdrup-ci: profiled iphone-app (~31 min)");
-  expect(card.querySelector(".chat-gm-count")?.textContent).toBe("3");
-  card.click();
-  expect(opened).toBe(1);
- });
 
  test("capability gating and guest mode never call gitmoot.message.show and show fallback", async () => {
   const entry: Entry = { kind: "note", id: "n2", ts_ms: 0, source: "gitmoot", body: SINGLE_BODY };

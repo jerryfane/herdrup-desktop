@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(20_000);
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { openStatus } from "./openStatus";
 import { importPage } from "./importPage";
 import {
  ciCheckDurationMs,
@@ -319,6 +320,7 @@ let pageMod: typeof Interaction;
 
 async function settle() {
  for (let i = 0; i < 40; i++) await new Promise<void>(resolve => setImmediate(resolve));
+ openStatus(doc.body);
 }
 
 beforeAll(async () => {
@@ -506,7 +508,7 @@ test("CI Checks card renders active runs, folds completed runs, opens detail she
   const card = root.all().find(n => n.classList.contains("chat-ci"));
   expect(card).toBeDefined();
   const heading = card!.all().find(n => n.classList.contains("chat-plan-heading"));
-  expect(heading?.text()).toContain("CI CHECKS · 1 RUNNING · 1 PASSED");
+  expect(heading?.text()).toContain("CHECKS · 1 RUNNING · 1 PASSED");
 
   // Only active run is visible before expanding completed runs.
   let rows = card!.all().filter(n => n.classList.contains("chat-ci-row"));
@@ -1131,7 +1133,7 @@ test("P1 regression: collapsing a topic CI card does not freeze a visibly expand
   );
 
   // Start in Inbox: Inbox CI card is expanded with a live timer.
-  const inboxTranscript = root.all().find(n => n.classList.contains("chat-transcript") && !n.classList.contains("topic-transcript"))!;
+  const inboxTranscript = root.all().find(n => n.classList.contains("chat-surface"))!;
   const inboxCard = inboxTranscript.all().find(n => n.classList.contains("chat-ci"))!;
   expect(inboxCard).toBeDefined();
   expect(inboxCard.firstElementChild?.getAttribute("aria-expanded")).toBe("true");

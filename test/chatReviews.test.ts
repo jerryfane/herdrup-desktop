@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(20_000);
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { openStatus } from "./openStatus";
 import { importPage } from "./importPage";
 import {
  reviewIsFinished,
@@ -241,6 +242,7 @@ async function mountChatWithReviews(reviews: TranscriptReview[], reviewTranscrip
  };
  await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "p1" } as unknown as AgentTarget);
  await settle();
+ openStatus(doc.body);
  return { root: doc.body };
 }
 
@@ -283,7 +285,7 @@ test("Gitmoot review card renders pending rows, folds finished rows, and opens r
   const card = root.all().find(n => n.classList.contains("chat-reviews"));
   expect(card).not.toBeUndefined();
   const heading = card!.all().find(n => n.classList.contains("chat-plan-heading"));
-  expect(heading?.text()).toContain("GITMOOT REVIEW · 1 RUNNING");
+  expect(heading?.text()).toContain("REVIEWS · 1 RUNNING");
   // Only the pending row shows before unfolding finished.
   let rows = card!.all().filter(n => n.classList.contains("chat-review-row"));
   expect(rows.length).toBe(1);

@@ -2,12 +2,15 @@ import type { AskForm, AskFormAnswer, AskFormStatus } from "./askFormModel";
 import { herdrErrorCode } from "./errors";
 export interface Question { question: string; options: string[]; multi: boolean; recommended?: number }
 export interface PlanItem { text: string; status?: string; done?: boolean; phase?: string; blocker?: string }
+import type { Exchange, IncomingMessage } from "./agentMessages";
 export interface Entry {
  kind: string; id: string; ts_ms: number; text?: string; body?: string; title?: string;
  intent?: string; detail?: string; tool?: string; status?: string; error?: string;
  source?: string; from?: string;
  /** Gitmoot message IDs referenced by a note (herdr #943; absent on older servers). */
  message_ids?: string[];
+ /** The Gitmoot messages a step sent, told by its receipt (owner only; absent on older servers). */
+ messages_sent?: SentMessage[];
  /** A relay's way (chatRelay.ts): "to_topic" into the topic whose page shows it, "to_inbox" from
   *  a topic into the Inbox. */
  direction?: string;
@@ -781,7 +784,16 @@ export interface WorkRow {
   *  running in the same group are not treated as active. */
  activeStepIds?: string[];
 }
-export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number };
+/** A Gitmoot message the agent sent. `text` is absent when the command did not hold it. */
+export interface SentMessage {
+ id: string; to: string; reply_to?: string | null; no_answer_needed?: boolean;
+ text?: string | null; text_truncated?: boolean;
+}
+export interface SentRow { kind: "sent"; id: string; items: (SentMessage & { ts_ms: number })[] }
+/** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own. */
+export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number }
+ | { kind: "messages"; id: string; entry: Entry; exchanges: Exchange[] } | SentRow
+ | { kind: "quiet"; id: string; items: { message: IncomingMessage; entry: Entry }[] };
 
 /** ChatDay.needsSeparator (herdrup 9845ecf ChatView.swift 1948-1955): before the first prompt,
  *  a prompt on a new local day, or one an hour or more after the previous prompt. */

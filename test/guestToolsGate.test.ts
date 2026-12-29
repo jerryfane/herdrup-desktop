@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(20_000);
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { openStatus } from "./openStatus";
 import { importPage } from "./importPage";
 import type * as Interaction from "../src/interaction";
 import * as chatMarkdown from "../src/chatMarkdown";
@@ -124,6 +125,7 @@ async function mountGuestChat(opts: { guestTools?: boolean; paneShowTool?: boole
  };
  await pageMod.selectInteraction({ machineID: "m1", session: "", paneID: "p1" } as unknown as AgentTarget);
  await settle();
+ openStatus(doc.body);
  return doc.body;
 }
 

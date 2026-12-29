@@ -200,6 +200,17 @@ export function gitmootErrorReason(error: unknown): string {
 
 const sessionCache = new Map<string, GitmootMessage>();
 
+/** A whole message read before from this machine. */
+export function cachedGitmootMessage(cacheScope: string, id: string): GitmootMessage | undefined {
+ return sessionCache.get(`${cacheScope}\0${id}`);
+}
+/** Reads a whole message and keeps it. */
+export async function loadGitmootMessage(cacheScope: string, id: string, fetch: (id: string) => Promise<GitmootMessage>): Promise<GitmootMessage> {
+ const message = await fetch(id);
+ sessionCache.set(`${cacheScope}\0${id}`, message);
+ return message;
+}
+
 /** Clears cached Gitmoot messages on disconnect/idle. */
 export function forgetGitmootMessages() {
  sessionCache.clear();
@@ -252,82 +263,11 @@ export function formatGitmootMessageTime(
  return null;
 }
 
-function formatCardTime(tsMs: number): string {
- if (!tsMs || tsMs <= 0) return "";
- return new Date(tsMs).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-}
-
 function metaPillText(id: string, thread?: string, replyTo?: string): string {
  const parts = [`#${id}`];
  if (thread) parts.push(`thread #${thread}`);
  if (replyTo) parts.push(`reply-to #${replyTo}`);
  return parts.join(" · ");
-}
-
-/** 8B compact 2-row neutral Gitmoot note card (no network call). */
-export function renderGitmootNoteCard(
- entry: Entry,
- onOpen: () => void,
- iconNode: HTMLElement,
-): HTMLButtonElement {
- const parsed = parseGitmootNote(entry);
- const card = document.createElement("button");
- card.type = "button";
- card.className = "chat-message chat-note chat-note-gm";
- card.onclick = onOpen;
- card.setAttribute(
-  "aria-label",
-  parsed.messages.length > 1
-   ? `Gitmoot, ${parsed.messages.length} messages from ${parsed.senders}: ${parsed.excerpt}`
-   : `Gitmoot message from ${parsed.senders}: ${parsed.excerpt}`,
- );
-
- const body = document.createElement("span");
- body.className = "chat-gm-body";
-
- const head = document.createElement("span");
- head.className = "chat-gm-head";
-
- const from = document.createElement("span");
- from.className = "chat-gm-from";
- from.textContent = parsed.senders;
- head.append(from);
-
- const time = formatCardTime(entry.ts_ms);
- const metaParts = [
-  parsed.to ? `→ ${parsed.to}` : "",
-  parsed.kind,
-  time,
- ].filter(Boolean);
- if (metaParts.length) {
-  const meta = document.createElement("span");
-  meta.className = "chat-gm-meta";
-  meta.textContent = metaParts.join(" · ");
-  head.append(meta);
- }
-
- const line = document.createElement("span");
- line.className = "chat-gm-line";
- line.textContent = parsed.excerpt;
-
- body.append(head, line);
- card.append(iconNode, body);
-
- if (parsed.messages.length > 1) {
-  const badge = document.createElement("span");
-  badge.className = "chat-gm-count";
-  badge.textContent = String(parsed.messages.length);
-  badge.setAttribute("aria-label", `${parsed.messages.length} messages`);
-  card.append(badge);
- }
-
- const chevron = document.createElement("span");
- chevron.className = "chat-note-chevron";
- chevron.textContent = "›";
- chevron.setAttribute("aria-hidden", "true");
- card.append(chevron);
-
- return card;
 }
 
 export interface GitmootSheetOptions {
@@ -513,8 +453,7 @@ export function openGitmootNoteSheet(opts: GitmootSheetOptions): HTMLDialogEleme
     continue;
    }
 
-   const cacheKey = `${opts.cacheScope}\0${msg.id}`;
-   const cached = sessionCache.get(cacheKey);
+   const cached = cachedGitmootMessage(opts.cacheScope, msg.id);
    if (cached) {
     applyFull(cached);
     continue;
@@ -526,9 +465,8 @@ export function openGitmootNoteSheet(opts: GitmootSheetOptions): HTMLDialogEleme
    statusEl.textContent = "Loading full message…";
    statusEl.hidden = false;
 
-   void opts.fetchMessage(msg.id).then(
+   void loadGitmootMessage(opts.cacheScope, msg.id, opts.fetchMessage).then(
     full => {
-     sessionCache.set(cacheKey, full);
      if (!dialog.isConnected) return;
      applyFull(full);
     },
