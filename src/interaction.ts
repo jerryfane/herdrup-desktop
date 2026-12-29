@@ -11,7 +11,7 @@ import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./chatBoard.css";
-import { agentMascot, agentMessageRows, renderAgentMessages, type AgentMessageView } from "./agentMessages";
+import { agentMascot, agentMessageRows, agentRowSignature, renderAgentMessages, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { avatarFace } from "./avatars";
 import { initialTile } from "./faces";
@@ -32,7 +32,7 @@ import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
-import { ChatTail, placeRows, workingDots } from "./chatTail";
+import { ChatTail, disclosures, drawnRows, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
@@ -154,11 +154,6 @@ function screenText(term: Terminal): string {
  for (let y = buffer.viewportY; y < buffer.viewportY + term.rows; y++) lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
  return lines.join("\n");
 }
-/** A transcript row's disclosures, itself first when it is one, in document order. */
-function disclosures(node: HTMLElement): HTMLDetailsElement[] {
- const inner = [...node.querySelectorAll<HTMLDetailsElement>("details")];
- return node instanceof HTMLDetailsElement ? [node, ...inner] : inner;
-}
 /** A disclosure's remembered identity: its own id, else its row and place in that row. */
 function disclosureKey(d: HTMLDetailsElement, rowID: string, index: number): string {
  return d.dataset.id ?? `${rowID}#${index}`;
@@ -171,13 +166,6 @@ let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
 let openVoiceSettings: (() => void) | undefined;
-/** A read-only sheet's rows, redrawn under its Earlier button, which stays where it is: taking it
- *  out and back in (replaceChildren) would drop its keyboard focus at every read. */
-function redrawUnder(messages: HTMLElement, earlier: HTMLElement, nodes: HTMLElement[]) {
- if (messages.firstChild !== earlier) messages.prepend(earlier);
- for (const child of [...messages.children]) if (child !== earlier) child.remove();
- messages.append(...nodes);
-}
 export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol, onSelectionChanged: (target: AgentTarget | null) => void, onOpenVoiceSettings?: () => void) {
  symbol = renderSymbol;
  selectionChanged = onSelectionChanged;
@@ -3153,7 +3141,8 @@ class Detail {
    ownerDetails: () => this.hasOwnerDetails(),
    topicTranscriptUnsupported: () => this.topicTranscriptUnsupported,
    topicSessions: view.topicSessions,
-   renderRow: (row, unfolded, live, topicID, working) => this.renderRow(row, unfolded, live, topicID ? { topic: topicID, subagent: "", review: "" } : undefined, working),
+   renderRow: (row, unfolded, live, topicID, working, old) => this.renderRow(row, unfolded, live, topicID ? { topic: topicID, subagent: "", review: "" } : undefined, working, old),
+   agentMessageView: unfolded => this.agentMessageView(unfolded),
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
@@ -4943,7 +4932,7 @@ class Detail {
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
-    : row.kind === "messages" || row.kind === "sent" || row.kind === "quiet" ? [row, !!lastBoard, this.gitmootMessageShow]
+    : row.kind === "messages" || row.kind === "sent" || row.kind === "quiet" ? agentRowSignature(row, this.agentMessageView(this.unfoldedRelays))
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
    let capturedFocus: AskCardFocus | null = null;
@@ -4955,7 +4944,7 @@ class Detail {
     skipControlRestore = state?.focusOther === "chat" || state?.focusOption?.surface === "chat";
    }
    const node = row.kind === "suggestion" || row.kind === "mark" ? this.renderSuggestionRow(row, true)
-    : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live, undefined, rowWorking);
+    : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live, undefined, rowWorking, old);
    if (row.kind === "entry" && row.entry.kind === "ask") {
     captureAsk(row.entry.id, old, node);
     if (capturedFocus) askRestores.push({ askID: row.entry.id, node, captured: capturedFocus, skipControlRestore });
@@ -5970,16 +5959,16 @@ class Detail {
     if (!older && prior && !next.entries.length && !next.origin_updates?.length && !next.resent?.length && shown(page) === priorShown) return;
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
+    const drawn = drawnRows(messages);
     const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
-     const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id });
+     const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
-     if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
-     node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
+     disclosures(node).forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
      return node;
     });
     const plan = currentPlan(page, entries);
     if (plan.length) nodes.push(this.renderPlan(plan, messages, page?.session_id));
-    redrawUnder(messages, earlier, nodes);
+    placeRows(messages, [earlier, ...nodes]);
     if (fromSkeleton && motionMode() !== "still") {
      messages.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
     }
@@ -5990,7 +5979,7 @@ class Detail {
     else if (open) {
      const msg = errorText(error);
      notice.textContent = msg;
-     if (messages.querySelector(".sk-region")) redrawUnder(messages, earlier, []);
+     if (messages.querySelector(".sk-region")) placeRows(messages, [earlier]);
      // A refusal for good (no review support, the review gone) stops reading, before or after a page.
      if (msg === "This server can't show a review's conversation." || msg === "This review's conversation can't be found.") {
       stopPolling = true;
@@ -6052,16 +6041,16 @@ class Detail {
     if (older) before = next.before; else page = next;
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
     const subagentLive = !!page?.working && !this.guestPaused;
+    const drawn = drawnRows(messages);
     const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
-     const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" });
+     const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
-     if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
-     node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
+     disclosures(node).forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
      return node;
     });
     const plan = currentPlan(page, entries);
     if (plan.length) nodes.push(this.renderPlan(plan, messages, page?.session_id));
-    redrawUnder(messages, earlier, nodes);
+    placeRows(messages, [earlier, ...nodes]);
     if (fromSkeleton && motionMode() !== "still") {
      messages.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration, easing: "ease-out" });
     }
@@ -6073,7 +6062,7 @@ class Detail {
     if (cursorExpired(error)) { page = null; entries = []; before = undefined; }
     else if (open) {
      notice.textContent = errorText(error);
-     if (messages.querySelector(".sk-region")) redrawUnder(messages, earlier, []);
+     if (messages.querySelector(".sk-region")) placeRows(messages, [earlier]);
     }
    }
    // Earlier shows only while a cursor is held, however the read ended: an expired cursor hides
@@ -6458,6 +6447,7 @@ class Detail {
   const cacheScope = this.target.machineID || this.token;
   return {
    name: this.view?.name || this.target.paneID,
+   pictures: !!lastBoard,
    face: agentFace,
    load: !this.isSharedGuest() && this.gitmootMessageShow ? id => loadGitmootMessage(cacheScope, id, this.fetchGitmootMessage) : null,
    loaded: id => cachedGitmootMessage(cacheScope, id),
@@ -6541,10 +6531,11 @@ class Detail {
   const row = el("div", "chat-day"); row.append(el("strong", "", day), document.createTextNode(` ${time}`));
   return row;
  }
- renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }, working?: TranscriptWorking | null): HTMLElement {
+ /** `old`, the row's node on the page, is what a row of agent messages is drawn into. */
+ renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }, working?: TranscriptWorking | null, old?: HTMLElement | null): HTMLElement {
   if (row.kind === "day") return this.renderDay(row.ms);
   if (row.kind === "work") return this.renderWork(row, live, chatShowDetails(), working);
-  if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded));
+  if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded), old);
   return this.renderEntry(row.entry, unfolded, imageScope);
  }
  /** Who reads this chat (ChatView.swift ChatViewer). */

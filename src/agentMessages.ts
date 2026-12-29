@@ -3,24 +3,21 @@
 // that need no answer folded into one line. The model turns groupTranscript's rows into these; the
 // view draws them. The iPhone app draws the same rows.
 import { MASCOTS } from "./avatars";
-import { gitmootErrorReason, parseGitmootNote, type ParsedGitmootNote } from "./gitmootNote";
-import type { ChatRow, Entry, SentRow } from "./interactionModel";
+import { placeRows } from "./chatTail";
+import { gitmootErrorReason, parseGitmootNote, UNKNOWN_SENDER, type ParsedGitmootNote } from "./gitmootNote";
+import type { AgentRow, ChatRow, Entry, Exchange, IncomingMessage, SentRow } from "./interactionModel";
 import type { GitmootMessage } from "./mygo";
-
-/** One message in a note. `text` is absent when the note names only the number. */
-export interface IncomingMessage { id: string; from: string; text?: string; truncated: boolean; quiet: boolean }
-/** Messages by one sender in a row; the answers belong to the last of them. */
-export interface Exchange { from: string; messages: IncomingMessage[]; answers: SentRow["items"] }
 
 /** A folded text ends near FOLD_AT; a text only a little longer shows whole. */
 const FOLD_AT = 180, FOLD_SLACK = 40;
 
 const parsedNotes = new WeakMap<Entry, IncomingMessage[]>();
 function parsedText(excerpt: string): { text?: string; truncated: boolean } {
- // Gitmoot joins its previews with ". ", so a cut one ends in "….", a whole sentence in "..".
- const truncated = /(…|\.\.\.)\.?$/.test(excerpt);
+ // Gitmoot cuts a preview with "…" and puts a dot after each one: that dot goes, the author's own
+ // "..." stays.
+ const joined = excerpt.replace(/(^|[^.])(\.|\.{3}|[!?…])\.$/, "$1$2"), truncated = joined.endsWith("…");
  // The preview is cut by length: the word it broke off goes too.
- const text = truncated ? excerpt.replace(/\s+\S*(…|\.\.\.)\.?$/, "…") : excerpt.replace(/([^.][.!?])\.$/, "$1");
+ const text = truncated ? joined.replace(/\s+\S*…$/, "…") : joined;
  return { ...(text ? { text } : {}), truncated };
 }
 function noteText(entry: Entry, note: ParsedGitmootNote): string | undefined {
@@ -31,7 +28,7 @@ export function incomingMessages(entry: Entry): IncomingMessage[] {
  if (known) return known;
  const note = parseGitmootNote(entry);
  const messages = note.parsed
-  ? note.messages.map(m => ({ id: m.id, from: m.from || note.senders, ...parsedText(m.excerpt), quiet: /no answer needed|^notification$/i.test(m.kind) }))
+  ? note.messages.map(m => ({ id: m.id, ...(m.from ? { from: m.from } : {}), ...parsedText(m.excerpt), quiet: /no answer needed|^notification$/i.test(m.kind) }))
   : [{ id: "", from: note.senders, text: noteText(entry, note), truncated: false, quiet: false }];
  parsedNotes.set(entry, messages);
  return messages;
@@ -44,8 +41,10 @@ const isAgentNote = (row: ChatRow): row is Extract<ChatRow, { kind: "entry" }> =
  *  message it answers, any other message the agent sent gets a row after the work that sent it,
  *  and neighbouring messages that need no answer (and got none) share one quiet row. */
 export function agentMessageRows(rows: readonly ChatRow[]): ChatRow[] {
+ // The latest note so far that names a message: an answer stands once, in the note before it.
  const noteOf = new Map<string, string>();
  const answers = new Map<string, SentRow["items"]>();
+ const place = (rowID: string, messageID: string) => `${rowID}\0${messageID}`;
  const out: ChatRow[] = [];
  for (const row of rows) {
   if (isAgentNote(row)) for (const m of incomingMessages(row.entry)) if (m.id) noteOf.set(m.id, row.id);
@@ -55,9 +54,10 @@ export function agentMessageRows(rows: readonly ChatRow[]): ChatRow[] {
   let first = "";
   for (const step of row.steps) for (const sent of step.messages_sent ?? []) {
    const item = { ...sent, ts_ms: step.ts_ms };
-   if (sent.reply_to && noteOf.has(sent.reply_to)) {
-    const list = answers.get(sent.reply_to);
-    if (list) list.push(item); else answers.set(sent.reply_to, [item]);
+   const answered = sent.reply_to ? noteOf.get(sent.reply_to) : undefined;
+   if (answered !== undefined) {
+    const at = place(answered, sent.reply_to!), list = answers.get(at);
+    if (list) list.push(item); else answers.set(at, [item]);
    } else { first ||= step.id; free.push(item); }
   }
   if (free.length) out.push({ kind: "sent", id: `sent:${first}`, items: free });
@@ -66,13 +66,13 @@ export function agentMessageRows(rows: readonly ChatRow[]): ChatRow[] {
  for (const row of out) {
   if (!isAgentNote(row)) { done.push(row); continue; }
   const messages = incomingMessages(row.entry);
-  const quiet = messages.filter(m => m.quiet && !answers.has(m.id));
+  const quiet = messages.filter(m => m.quiet && !answers.has(place(row.id, m.id)));
   const loud = quiet.length ? messages.filter(m => !quiet.includes(m)) : messages;
   if (loud.length) {
    const exchanges: Exchange[] = [];
    for (const message of loud) {
-    const last = exchanges.at(-1), replied = answers.get(message.id) ?? [];
-    if (last && last.from === message.from && !last.answers.length) { last.messages.push(message); last.answers = replied; }
+    const last = exchanges.at(-1), replied = answers.get(place(row.id, message.id)) ?? [];
+    if (last?.from && last.from === message.from && !last.answers.length) { last.messages.push(message); last.answers = replied; }
     else exchanges.push({ from: message.from, messages: [message], answers: replied });
    }
    done.push({ kind: "messages", id: row.id, entry: row.entry, exchanges });
@@ -105,13 +105,16 @@ export function foldedText(text: string): { text: string; folded: boolean } {
 export interface AgentMessageView {
  /** This agent's own name. */
  name: string;
+ /** Whether the board, which holds the agents' own pictures, has arrived. */
+ pictures: boolean;
  face(name: string): HTMLElement;
  /** Reads a whole message by number; null where the reader may not (a share, an older server). */
  load: ((id: string) => Promise<GitmootMessage>) | null;
  /** A whole message read before. */
  loaded(id: string): GitmootMessage | undefined;
  markdown(text: string): HTMLElement;
- /** The messages the reader opened, by `message:<number>`; kept by the chat across draws. */
+ /** What the reader opened, by `message:<number>` and, for a quiet row, `quiet:<number>` of each
+  *  message in it; kept by the chat across draws. */
  unfolded: Set<string>;
  /** Opens the note's sheet: every message whole, with its number and thread. */
  open(entry: Entry, trigger: HTMLElement): void;
@@ -131,16 +134,17 @@ function face(view: AgentMessageView, name: string): HTMLElement {
  box.append(view.face(name)); return box;
 }
 
-/** One bubble: folded with "Show more" when long or cut, read whole from the machine on demand. A
- *  message whose text the chat does not hold is read as soon as it is drawn. */
-function bubble(view: AgentMessageView, message: { id: string; from: string; text?: string; truncated: boolean }): HTMLElement {
+/** One bubble: folded with "Show more" when long or cut, read whole from the machine on demand
+ *  (`onRead` then). A message whose text the chat does not hold is read as soon as it is drawn. */
+function bubble(view: AgentMessageView, message: { id: string; from?: string; text?: string; truncated: boolean }, onRead?: () => void): HTMLElement {
  const box = el("div", "chat-agent-bubble"), body = el("div", "chat-agent-text");
  const key = `message:${message.id || message.text}`;
  let busy = false, problem = "";
  const whole = (): string | undefined => {
-  const text = (message.id ? view.loaded(message.id)?.message : undefined) ?? (message.truncated ? undefined : message.text);
+  const read = message.id ? view.loaded(message.id) : undefined, from = message.from ?? read?.from;
+  const text = read?.message ?? (message.truncated ? undefined : message.text);
   // "FLEETUP: …": the name already stands above the bubble.
-  return text?.toLowerCase().startsWith(`${message.from.toLowerCase()}: `) ? text.slice(message.from.length + 2) : text;
+  return from && text?.toLowerCase().startsWith(`${from.toLowerCase()}: `) ? text.slice(from.length + 2) : text;
  };
  const toggle = el("button", "chat-agent-more"); toggle.type = "button";
  const note = el("p", "chat-agent-note"); note.setAttribute("role", "status");
@@ -161,7 +165,7 @@ function bubble(view: AgentMessageView, message: { id: string; from: string; tex
  const read = () => {
   if (busy || !view.load || !message.id) return;
   busy = true; problem = ""; draw();
-  view.load(message.id).then(() => undefined, error => { view.unfolded.delete(key); problem = gitmootErrorReason(error); }).then(() => { busy = false; draw(); });
+  view.load(message.id).then(() => onRead?.(), error => { view.unfolded.delete(key); problem = gitmootErrorReason(error); }).then(() => { busy = false; draw(); });
  };
  toggle.onclick = () => {
   if (view.unfolded.has(key) && whole() !== undefined) view.unfolded.delete(key); else view.unfolded.add(key);
@@ -182,37 +186,78 @@ function sent(view: AgentMessageView, item: SentRow["items"][number], under: boo
  return row;
 }
 
-function sender(view: AgentMessageView, entry: Entry, from: string): HTMLButtonElement {
- const meta = el("button", "chat-agent-meta"); meta.type = "button"; meta.title = "Opens the whole messages";
- meta.append(el("b", "", shownName(from)), ` ${clock(entry.ts_ms)}`);
+interface Line { root: HTMLElement; stack: HTMLElement; meta: HTMLElement; name(): void }
+/** What another agent wrote, under its name and picture. A sender the note does not name is told
+ *  by the message itself once it is read. */
+function incomingLine(view: AgentMessageView, entry: Entry, message: IncomingMessage): Line {
+ const root = el("div", "chat-agent"), stack = el("div", "chat-agent-stack");
+ const meta = el("button", "chat-agent-meta"), title = el("b"), box = el("span", "chat-agent-face");
+ meta.type = "button"; meta.title = "Opens the whole messages"; box.setAttribute("aria-hidden", "true");
+ meta.append(title, ` ${clock(entry.ts_ms)}`);
  meta.onclick = () => view.open(entry, meta);
- return meta;
+ const name = () => {
+  const shown = shownName(message.from ?? (view.loaded(message.id)?.from || UNKNOWN_SENDER));
+  if (title.textContent === shown) return;
+  title.textContent = shown; box.replaceChildren(view.face(shown));
+ };
+ name();
+ stack.append(meta); root.append(box, stack);
+ return { root, stack, meta, name };
 }
 
-export function renderAgentMessages(row: Extract<ChatRow, { kind: "messages" | "sent" | "quiet" }>, view: AgentMessageView): HTMLElement {
- const root = el("div", "chat-message chat-agents");
- if (row.kind === "sent") { root.append(...row.items.map(item => sent(view, item, false))); return root; }
- if (row.kind === "messages") {
-  for (const exchange of row.exchanges) {
-   const line = el("div", "chat-agent"), stack = el("div", "chat-agent-stack");
-   stack.append(sender(view, row.entry, exchange.from), ...exchange.messages.map(message => bubble(view, message)));
-   line.append(face(view, shownName(exchange.from)), stack);
-   root.append(line, ...exchange.answers.map(item => sent(view, item, true)));
-  }
-  return root;
+interface Fold { root: HTMLDetailsElement; summary: HTMLElement; keys: string[] }
+/** The fold of a quiet row. It remembers by its messages whether it is open, so it stays as the
+ *  reader left it when a message joins it, leaves it or comes before its first. */
+function quietFold(view: AgentMessageView): Fold {
+ const fold: Fold = { root: el("details", "chat-quiet"), summary: el("summary"), keys: [] };
+ fold.root.append(fold.summary);
+ fold.root.addEventListener("toggle", () => rememberFold(view, fold));
+ return fold;
+}
+function rememberFold(view: AgentMessageView, fold: Fold) {
+ for (const key of fold.keys) if (fold.root.open) view.unfolded.add(key); else view.unfolded.delete(key);
+}
+
+/** What a drawn row depends on besides its messages. */
+const rowContext = (view: AgentMessageView) => [view.name, view.pictures, !!view.load];
+/** What a drawn row is matched against (the chat's and a topic's draw): unchanged, it stays. */
+export function agentRowSignature(row: AgentRow, view: AgentMessageView): unknown[] { return [row, rowContext(view)]; }
+
+const drawnParts = new WeakMap<HTMLElement, { context: string; parts: Map<string, unknown> }>();
+/** Draws a row, into `previous` when that is one: its bubbles stay attached there, so a reply or
+ *  an update arriving takes neither the reader's focus nor what is open. */
+export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previous?: HTMLElement | null): HTMLElement {
+ const context = JSON.stringify(rowContext(view));
+ const drawn = previous ? drawnParts.get(previous) : undefined;
+ const kept = drawn?.context === context ? drawn.parts : undefined;
+ const root = previous && kept ? previous : el("div", "chat-message chat-agents");
+ const parts = new Map<string, unknown>();
+ const part = <T>(kind: string, content: unknown, make: () => T): T => {
+  const key = kind + JSON.stringify(content), node = kept?.get(key) as T | undefined ?? make();
+  parts.set(key, node); return node;
+ };
+ const line = (entry: Entry, messages: readonly IncomingMessage[]) => {
+  const first = messages[0]!, drawnLine = part("line", [entry.id, first], () => incomingLine(view, entry, first));
+  placeRows(drawnLine.stack, [drawnLine.meta, ...messages.map(message => part("bubble", [entry.id, message], () => bubble(view, message, drawnLine.name)))]);
+  return drawnLine.root;
+ };
+ const own = (item: SentRow["items"][number], under: boolean) => part("sent", [under, item], () => sent(view, item, under));
+ const focused = kept && root.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+ if (row.kind === "sent") placeRows(root, row.items.map(item => own(item, false)));
+ else if (row.kind === "messages") placeRows(root, row.exchanges.flatMap(exchange => [line(row.entry, exchange.messages), ...exchange.answers.map(item => own(item, true))]));
+ else {
+  const fold = part("fold", null, () => quietFold(view)), fresh = !fold.keys.length;
+  fold.keys = row.items.map(item => `quiet:${item.message.id}`);
+  if (fresh) fold.root.open = fold.keys.some(key => view.unfolded.has(key));
+  rememberFold(view, fold);
+  const faces = el("span", "chat-quiet-faces"), chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
+  for (const name of [...new Set(row.items.map(item => shownName(item.message.from ?? UNKNOWN_SENDER)))].slice(0, 3)) faces.append(face(view, name));
+  fold.summary.replaceChildren(faces, `${row.items.length} quiet update${row.items.length === 1 ? "" : "s"}`, chevron);
+  placeRows(fold.root, [fold.summary, ...row.items.map(({ message, entry }) => line(entry, [message]))]);
+  placeRows(root, [fold.root]);
  }
- const fold = el("details", "chat-quiet"); fold.dataset.id = `quiet-fold:${row.id}`;
- const summary = el("summary"), faces = el("span", "chat-quiet-faces");
- for (const name of [...new Set(row.items.map(item => shownName(item.message.from)))].slice(0, 3)) faces.append(face(view, name));
- const chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
- summary.append(faces, `${row.items.length} quiet update${row.items.length === 1 ? "" : "s"}`, chevron);
- fold.append(summary);
- for (const { message, entry } of row.items) {
-  const line = el("div", "chat-agent"), stack = el("div", "chat-agent-stack");
-  stack.append(sender(view, entry, message.from), bubble(view, message));
-  line.append(face(view, shownName(message.from)), stack);
-  fold.append(line);
- }
- root.append(fold);
+ drawnParts.set(root, { context, parts });
+ // A bubble that moved under another name was taken out for it.
+ if (focused && document.activeElement !== focused && root.contains(focused)) focused.focus({ preventScroll: true });
  return root;
 }

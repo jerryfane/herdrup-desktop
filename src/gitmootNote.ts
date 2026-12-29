@@ -19,6 +19,9 @@ export interface ParsedGitmootNote {
  excerpt: string;
 }
 
+/** Stands for a sender the note does not name, until the message itself is read. */
+export const UNKNOWN_SENDER = "Another agent";
+
 const FOOTER_RE = /\r?\n\r?\nMessage IDs?:\s*([^\r\n]+)/i;
 const HEADER_IDS_RE = /\b\d+\s+messages?:\s*([0-9,\s]+)/i;
 const MESSAGE_BLOCK_RE = /\bmessage\s+(\d+)\s+\[([^\]]+)\](?:\s+thread\s+(\d+))?(?:\s+from\s+([^\s;:,]+))?(?:\s*;\s*gitmoot\s+message\s+show\s+\d+)?\s*:\s*/gi;
@@ -142,7 +145,8 @@ export function parseGitmootNote(entry: {
  const messages: ParsedGitmootMessage[] = orderedIDs.map(id => byID.get(id) ?? {
   id,
   kind: "message",
-  ...(entry.from?.trim() ? { from: entry.from.trim() } : {}),
+  // The note's own sender is one name: it says who wrote the only message, not which of several.
+  ...(orderedIDs.length === 1 && entry.from?.trim() ? { from: entry.from.trim() } : {}),
   excerpt: "",
  });
 
@@ -390,7 +394,7 @@ export function openGitmootNoteSheet(opts: GitmootSheetOptions): HTMLDialogEleme
 
    const fromEl = document.createElement("strong");
    fromEl.className = "chat-gm-item-from";
-   fromEl.textContent = msg.from || parsed.senders || "Gitmoot";
+   fromEl.textContent = msg.from || UNKNOWN_SENDER;
 
    const kindPill = document.createElement("span");
    kindPill.className = "chat-gm-pill";

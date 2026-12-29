@@ -2,7 +2,6 @@ import type { AskForm, AskFormAnswer, AskFormStatus } from "./askFormModel";
 import { herdrErrorCode } from "./errors";
 export interface Question { question: string; options: string[]; multi: boolean; recommended?: number }
 export interface PlanItem { text: string; status?: string; done?: boolean; phase?: string; blocker?: string }
-import type { Exchange, IncomingMessage } from "./agentMessages";
 export interface Entry {
  kind: string; id: string; ts_ms: number; text?: string; body?: string; title?: string;
  intent?: string; detail?: string; tool?: string; status?: string; error?: string;
@@ -786,14 +785,20 @@ export interface WorkRow {
 }
 /** A Gitmoot message the agent sent. `text` is absent when the command did not hold it. */
 export interface SentMessage {
- id: string; to: string; reply_to?: string | null; no_answer_needed?: boolean;
+ id: string; to: string; reply_to?: string | null;
  text?: string | null; text_truncated?: boolean;
 }
 export interface SentRow { kind: "sent"; id: string; items: (SentMessage & { ts_ms: number })[] }
-/** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own. */
-export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number }
- | { kind: "messages"; id: string; entry: Entry; exchanges: Exchange[] } | SentRow
+/** One message in a Gitmoot note. `from` is absent when the note does not say who wrote it, `text`
+ *  when it names only the number. */
+export interface IncomingMessage { id: string; from?: string; text?: string; truncated: boolean; quiet: boolean }
+/** Messages by one sender in a row; the answers belong to the last of them. */
+export interface Exchange { from?: string; messages: IncomingMessage[]; answers: SentRow["items"] }
+/** The rows agentMessages.ts makes and draws. */
+export type AgentRow = SentRow | { kind: "messages"; id: string; entry: Entry; exchanges: Exchange[] }
  | { kind: "quiet"; id: string; items: { message: IncomingMessage; entry: Entry }[] };
+/** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own. */
+export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow;
 
 /** ChatDay.needsSeparator (herdrup 9845ecf ChatView.swift 1948-1955): before the first prompt,
  *  a prompt on a new local day, or one an hour or more after the previous prompt. */

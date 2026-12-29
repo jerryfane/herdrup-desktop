@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, type AgentMessageView } from "../src/agentMessages";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
-import { groupTranscript, type ChatRow, type Entry } from "../src/interactionModel";
+import { groupTranscript, type AgentRow, type ChatRow, type Entry } from "../src/interactionModel";
 import type { GitmootMessage } from "../src/mygo";
 
 const doc = new FakeDocument();
@@ -43,6 +43,18 @@ test("neighbouring updates that need no answer share one row; an answered one st
 test("only a preview Gitmoot cut counts as cut, and its joining dot is dropped", () => {
  const [row] = rowsOf(note("n1", part("1", "a", "Cut in the mid…"), part("2", "a", "Whole."), part("3", "a", "Last one, whole"))) as [Extract<ChatRow, { kind: "messages" }>];
  expect(row.exchanges[0]!.messages.map(m => [m.text, m.truncated])).toEqual([["Cut in the…", true], ["Whole.", false], ["Last one, whole", false]]);
+ // Three dots are the author's own: the text is whole, joined to the next or last in the note.
+ const [dots] = rowsOf(note("n2", part("4", "a", "Let me check it now..."), part("5", "a", "And this..."))) as [Extract<ChatRow, { kind: "messages" }>];
+ expect(dots.exchanges[0]!.messages.map(m => [m.text, m.truncated])).toEqual([["Let me check it now...", false], ["And this...", false]]);
+});
+
+test("an answer stands once, in the last note before it that names its message", () => {
+ const rows = rowsOf(
+  note("n1", part("5", "isim", "Question?")),
+  step("s1", { id: "9", to: "isim", reply_to: "5", text: "Yes." }),
+  note("n2", part("5", "isim", "Question?"), part("6", "isim", "Next.")),
+ );
+ expect(rows.flatMap(row => row.kind === "messages" ? [[row.id, row.exchanges.flatMap(e => e.answers.map(a => a.id))]] : [])).toEqual([["n1", ["9"]], ["n2", []]]);
 });
 
 test("a long text folds between words; one barely longer shows whole", () => {
@@ -60,7 +72,7 @@ test("a name always gets the same mascot, on every app", () => {
 const full = (id: string, message: string) => ({ id, message }) as GitmootMessage;
 function view(over: Partial<AgentMessageView> = {}): AgentMessageView {
  return {
-  name: "me", face: () => document.createElement("img"), load: null, loaded: () => undefined, unfolded: new Set(), open: () => undefined,
+  name: "me", pictures: true, face: () => document.createElement("img"), load: null, loaded: () => undefined, unfolded: new Set(), open: () => undefined,
   markdown: text => { const box = document.createElement("div"); box.textContent = text; return box; }, ...over,
  };
 }
@@ -99,6 +111,61 @@ test("a sent message without its text is read by itself; where it cannot be read
  expect(find(refused, "chat-agent-note")[0]!.textContent).toBe("This message cannot be shown here.");
 });
 
+test("a message the note gives no sender for never takes another agent's name; its own shows once read", async () => {
+ const listed: Entry = { ...note("n1", part("1", "fleetup", "Hello.")), body: `gitmoot reply event for org-reply:me: 2 messages: 1, 2. ${part("1", "fleetup", "Hello.")}` };
+ const [row] = rowsOf(listed) as [Extract<ChatRow, { kind: "messages" }>];
+ expect(row.exchanges.map(e => [e.from, e.messages.map(m => m.id)])).toEqual([["fleetup", ["1"]], [undefined, ["2"]]]);
+ const kept = new Map<string, GitmootMessage>(), faces: string[] = [];
+ const over: Partial<AgentMessageView> = {
+  face: name => { faces.push(name); return document.createElement("img"); },
+  loaded: id => kept.get(id),
+  load: async id => { const m = { ...full(id, "JARVIS: The text."), from: "jarvis" }; kept.set(id, m); return m; },
+ };
+ const node = renderAgentMessages(row, view(over));
+ const names = () => find(node, "chat-agent-meta").map(meta => meta.children[0]!.textContent);
+ expect(names()).toEqual(["fleetup", "Another agent"]);
+ await settle();
+ expect(names()).toEqual(["fleetup", "jarvis"]);
+ expect(faces.at(-1)).toBe("jarvis");
+ expect(find(node, "chat-agent-text")[1]!.text()).toBe("The text.");
+ expect(find(renderAgentMessages(row, view()), "chat-agent-meta")[1]!.children[0]!.textContent).toBe("Another agent");
+});
+
+test("a reply arriving keeps the row, its bubbles and the reader's focus", () => {
+ const long = `${"word ".repeat(60)}end`, arrived = note("n1", part("1", "isim", long), part("2", "isim", long));
+ const before = rowsOf(arrived), after = rowsOf(arrived, step("s1", { id: "9", to: "isim", reply_to: "1", text: "Yes." }));
+ const shown = view(), node = renderAgentMessages(before[0] as AgentRow, shown);
+ doc.body.append(node as unknown as FakeElement);
+ const bubbles = find(node, "chat-agent-bubble");
+ for (const more of find(node, "chat-agent-more")) {
+  more.focus();
+  expect(renderAgentMessages(after[0] as AgentRow, shown, node)).toBe(node);
+  expect(doc.activeElement).toBe(more);
+  expect(find(node, "chat-agent-bubble").filter(b => bubbles.includes(b))).toEqual(bubbles);
+  expect(find(node, "own")).toHaveLength(1);
+  renderAgentMessages(before[0] as AgentRow, shown, node);
+ }
+ // Where what the row depends on changed (the pictures came), it is drawn anew.
+ expect(renderAgentMessages(before[0] as AgentRow, { ...shown, pictures: false }, node)).not.toBe(node);
+ (node as unknown as FakeElement).remove();
+});
+
+test("an open quiet fold stays open when an update joins it and when its first one is answered", () => {
+ const one = note("n1", part("5", "ci", "Built.", QUIET)), two = note("n2", part("6", "ci", "Shipped.", QUIET)), three = note("n3", part("7", "ci", "Live.", QUIET));
+ const shown = view(), node = renderAgentMessages(rowsOf(one, two)[0] as AgentRow, shown);
+ const fold = find(node, "chat-quiet")[0] as FakeElement;
+ expect(fold.open).toBe(false);
+ fold.open = true; fold.dispatchEvent(new Event("toggle"));
+ renderAgentMessages(rowsOf(one, two, three)[0] as AgentRow, shown, node);
+ expect([find(node, "chat-quiet")[0] === fold, fold.open, find(node, "chat-agent").length]).toEqual([true, true, 3]);
+ const answered = rowsOf(one, two, three, step("s1", { id: "9", to: "ci", reply_to: "5" }));
+ expect(answered.map(row => row.kind)).toEqual(["messages", "quiet", "work"]);
+ const rest = find(renderAgentMessages(answered[1] as AgentRow, shown), "chat-quiet")[0] as FakeElement;
+ expect(rest.open).toBe(true);
+ rest.open = false; rest.dispatchEvent(new Event("toggle"));
+ expect((find(renderAgentMessages(answered[1] as AgentRow, shown), "chat-quiet")[0] as FakeElement).open).toBe(false);
+});
+
 const facts = (over: Partial<ChatStatusFacts>): ChatStatusFacts => ({ working: true, asking: false, plan: [], agents: [], reviews: [], checks: [], ...over });
 const check = (status: string) => ({ id: status, status }) as ChatStatusFacts["checks"][number];
 
@@ -109,6 +176,7 @@ test("the status line names the current step, a question, a failed check, or wha
  expect(chatStatusLine(facts({ plan, working: false, checks: [check("failed")] }))).toEqual({ dot: "idle", text: "Three", count: "1 of 3 · 1 check failed" });
  expect(chatStatusLine(facts({ plan, asking: true }))!.text).toBe("Waiting for your answer");
  expect(chatStatusLine(facts({ plan: [plan[0]!], checks: [check("running"), check("passed"), check("unknown")] }))).toEqual({ dot: "working", text: "1 check running", count: "1 of 1" });
+ expect(chatStatusLine(facts({ checks: [{ ...check("running"), failed: 2, running: 3 }, check("bogus")] }))).toEqual({ dot: "working", text: "1 check running", count: "1 check failed" });
  expect(chatStatusLine(facts({ plan: [plan[0]!] }))).toEqual({ dot: "done", text: "All done", count: "1 of 1" });
  expect(chatStatusLine(facts({ working: false, checks: [check("passed")] }))).toEqual({ dot: "idle", text: "1 check", count: "" });
 });

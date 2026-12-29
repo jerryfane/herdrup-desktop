@@ -84,6 +84,19 @@ export class ChatTail {
  }
 }
 
+/** A transcript row's disclosures the chat opens again after a draw, itself first when it is one,
+ *  in document order. A quiet fold is not among them: it remembers itself (agentMessages.ts). */
+export function disclosures(node: HTMLElement): HTMLDetailsElement[] {
+ const inner = [...node.querySelectorAll<HTMLDetailsElement>("details")].filter(d => !d.classList.contains("chat-quiet"));
+ return node instanceof HTMLDetailsElement ? [node, ...inner] : inner;
+}
+/** The rows a transcript shows now, by their id. */
+export function drawnRows(container: HTMLElement): Map<string, HTMLElement> {
+ const rows = new Map<string, HTMLElement>();
+ for (const node of container.children) if (node instanceof HTMLElement && node.dataset.id) rows.set(node.dataset.id, node);
+ return rows;
+}
+
 /** Makes container hold exactly nodes, in order, without detaching the ones it already holds:
  *  detaching a row loses its keyboard focus and restarts its animation, and a press on it its
  *  click. `pinned`, one of nodes, isn't moved at all where container holds it already (a moved
