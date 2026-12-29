@@ -4,8 +4,12 @@
 /** Not searched: a running reply's step list, and the MathML copy KaTeX writes beside each typeset
  *  formula. That copy is clipped out of view (the glyphs beside it are what shows; copy-tex and
  *  screen readers read it), so searching it counted matches nobody could see. A folded
- *  message's short text: the whole one follows it, hidden (agentMessages.ts). */
-const UNSEARCHED = ".chat-running-steps, .katex-mathml, .chat-agent-preview";
+ *  message's short text: the whole one follows it, hidden (agentMessages.ts). A drawing: its text
+ *  holds a style sheet, and a word marked in it is no longer drawn. */
+const UNSEARCHED = ".chat-running-steps, .katex-mathml, .chat-agent-preview, svg";
+
+/** What is drawn from a source, a formula or a diagram, and the attributes that keep it. */
+const DRAWN = ".chat-math, .chat-diagram", SOURCES = ["data-tex", "data-source"];
 
 /** Labels around a message's text that a folded one leaves out: buttons, a code block's language. */
 const LABELS = "button, .gcode-head";
@@ -16,7 +20,7 @@ const INLINE = /^(a|abbr|b|cite|code|del|em|i|ins|kbd|mark|q|s|samp|small|span|s
 /** A text node of the row and where its text sits in the row's searched text. `before` is what a
  *  reader sees before it that is no text: a new line (a space) or a list item's mark.
  *  `short` is what a folded message says in its place, where that is not its text. */
-type FindTextNode = { node: Text; start: number; end: number; before: string; short?: string };
+type FindTextNode = { start: number; end: number; before: string } & ({ node: Text; short?: string } | { node: null; short: string });
 
 /** A folded text ends near FOLD_AT, about two lines; a text only a little longer shows whole. */
 const FOLD_AT = 120, FOLD_SLACK = 40;
@@ -30,7 +34,7 @@ export function foldedStart(whole: Node): { text: string; folded: boolean; at: n
  const add = (part: string, from: number) => { text += part; for (let i = 0; i < part.length; i++) at.push(from < 0 ? -1 : from + i); };
  for (const part of findText(whole).nodes) {
   if (part.before.trim()) between = `${between.trimEnd()} ${part.before.trimStart()}`; else between ||= part.before;
-  const says = part.short ?? part.node.data;
+  const says = part.node ? part.short ?? part.node.data : part.short;
   for (let i = 0; i < says.length; i++) {
    const char = says[i]!;
    if (/\s/.test(char)) { between ||= " "; continue; }
@@ -73,7 +77,8 @@ export function markMatches(row: Element, pattern: RegExp): HTMLElement[][] {
  });
  markText(nodes, hits);
  for (const preview of previews) markText(preview.nodes, preview.shown);
- return hits.map(hit => hit.marks);
+ // A match without a mark is only the space between two blocks.
+ return hits.map(hit => hit.marks).filter(marks => marks.length);
 }
 
 /** Where a folded message's `short` text shows the row's matches. `start` is the text it was made
@@ -93,8 +98,15 @@ export function shownInShort(text: string, short: string, start: ReturnType<type
  });
 }
 
+const isBlock = (node: Node | null) => node?.nodeType === 1 && !INLINE.test((node as Element).tagName);
+
+/** Space that only stands between two blocks, such as a table's cells. A mark in it takes a place of
+ *  its own there: a cell in a table's row, a line between a list's items. */
+export const betweenBlocks = (text: Text) => !text.data.trim() && (isBlock(text.previousSibling) || isBlock(text.nextSibling));
+
 function markText(nodes: readonly FindTextNode[], hits: readonly FindHit[]) {
  for (const part of nodes) {
+  if (!part.node || betweenBlocks(part.node)) continue;
   const matches = hits.filter(hit => hit.start < part.end && hit.end > part.start);
   if (!matches.length) continue;
   const fragment = document.createDocumentFragment(); let at = 0;
@@ -122,11 +134,14 @@ export function findText(row: Node): { text: string; nodes: FindTextNode[] } {
     const element = node as Element, tag = element.tagName, line = !INLINE.test(tag);
     if (/^li$/i.test(tag)) before = /^ol$/i.test((parent as Element).tagName) ? `${(parent as HTMLOListElement).start + item++}. ` : "- ";
     else if (line) before ||= " ";
-    const from = nodes.length, lead = before;
+    const from = nodes.length, start = text.length, lead = before;
     walk(element, label || element.matches(LABELS));
-    // A formula says its source, in one piece: its glyphs are placed by CSS and read in another order.
-    if (element.matches(".chat-math")) {
-     nodes.slice(from).forEach((part, i) => { part.before = i ? "" : lead; part.short = i ? "" : element.getAttribute("data-tex")!; });
+    // What is drawn from a source says it, in one piece: a formula's glyphs are placed by CSS and read
+    // in another order, and a drawing may hold no text at all.
+    const source = element.matches(DRAWN) ? SOURCES.map(name => element.getAttribute(name)).find(one => one !== null) : undefined;
+    if (source !== undefined) {
+     for (const part of nodes.slice(from)) { part.before = ""; part.short = ""; }
+     nodes.splice(from, 0, { node: null, start, end: start, before: lead, short: source });
      before = "";
     }
     if (line) before ||= " ";
