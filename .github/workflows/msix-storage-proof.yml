@@ -52,6 +52,15 @@ jobs:
           Add-AppxPackage -Path (Resolve-Path probe.msix).Path
           $pkg = Get-AppxPackage -Name HerdrupCI
           if (!$pkg) { throw 'package not installed' }
+          foreach ($f in 'herdrup.exe', 'herdrup-mcp.exe', 'herdrup-speech.exe', 'ggml-tiny.bin', 'whisper-LICENSE', 'speech-LICENSES', 'AppxManifest.xml') {
+            if (-not (Test-Path (Join-Path $pkg.InstallLocation $f))) { throw "$f not installed" }
+          }
+          # Use the same package-specific command that Settings copies, not PATH.
+          $launcher = "$env:LOCALAPPDATA\Microsoft\WindowsApps\$($pkg.PackageFamilyName)\herdrup-mcp.exe"
+          if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'MCP alias not installed' }
+          $version = & $launcher --version
+          if ($LASTEXITCODE -ne 0 -or !$version) { throw 'MCP alias did not return a version' }
+          Write-Host "Packaged MCP launcher returned $version"
           $aliases = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
           $exe = Join-Path $aliases "$($pkg.PackageFamilyName)\herdrup-mcp.exe"
           function Check-List($path, $dataDir) {
