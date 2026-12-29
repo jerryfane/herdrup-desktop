@@ -226,15 +226,15 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   const start = cut ? short.text : "";
   if (preview.textContent !== start) preview.textContent = start;
   showWhole(!cut || (open && full !== undefined));
-  body.hidden = !said.text;
   toggle.hidden = !cut || (full === undefined && !view.load);
   toggle.disabled = busy;
-  const shown = open && full !== undefined;
+  const shown = open && full !== undefined, says = cut && !shown ? short.text : said.text;
+  body.hidden = !says;
   // Folded, "Show more" ends the text instead of taking a line.
   box.dataset.folded = String(cut && !shown);
-  toggle.textContent = busy ? "Loading…" : shown ? "Show less" : said.text ? "Show more" : "Show message";
+  toggle.textContent = busy ? "Loading…" : shown ? "Show less" : says ? "Show more" : "Show message";
   toggle.setAttribute("aria-expanded", String(shown));
-  note.textContent = problem || (!said.text && !said.mark && toggle.hidden ? "This message cannot be shown here." : "");
+  note.textContent = problem || (!says && !said.mark && toggle.hidden ? "This message cannot be shown here." : "");
   note.hidden = !note.textContent;
  };
  /** Draws what the reader asked for, the bubble growing or shrinking to it. */
