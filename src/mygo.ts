@@ -3279,11 +3279,7 @@ export const Desk = {
    */
   installAppUpdate: bind<[], void>("Desk.InstallAppUpdate", () => []),
   logoutSettingsAccount: bind<[string, string], string>("Desk.LogoutSettingsAccount", (token: string, id: string) => [token, id]),
-  /**
-   * MCPConfig returns the absolute path of the bundled herdrup-mcp binary and a
-   * ready-to-copy MCP JSON snippet for Claude Code, Codex, omp, or other MCP
-   * clients.
-   */
+  /** MCPConfig returns the launcher and ready-to-copy JSON for local MCP clients. */
   mcpConfig: bind<[], MCPConfig>("Desk.MCPConfig", () => []),
   /**
    * MCPConnectApprove creates per-machine MCP grants for the selected agents and

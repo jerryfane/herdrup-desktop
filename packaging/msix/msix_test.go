@@ -90,7 +90,9 @@ type manifestDoc struct {
 	Applications struct {
 		Application []struct {
 			Id, Executable, EntryPoint string `xml:",attr"`
+			SupportsMultipleInstances  bool   `xml:",attr"`
 			VisualElements             struct {
+				AppListEntry                                                                  string `xml:",attr"`
 				DisplayName, Description, BackgroundColor, Square150x150Logo, Square44x44Logo string `xml:",attr"`
 				DefaultTile                                                                   struct {
 					Wide310x150Logo string `xml:",attr"`
@@ -98,7 +100,13 @@ type manifestDoc struct {
 			}
 			Extensions struct {
 				Extension []struct {
-					Category string `xml:",attr"`
+					Category, Executable string `xml:",attr"`
+					AppExecutionAlias    struct {
+						Subsystem      string `xml:",attr"`
+						ExecutionAlias struct {
+							Alias string `xml:",attr"`
+						}
+					}
 					Protocol struct {
 						Name, Parameters string `xml:",attr"`
 					}
@@ -150,10 +158,22 @@ func TestManifest(t *testing.T) {
 	if len(m.Resources.Resource) != 1 || m.Resources.Resource[0].Language != "en-us" {
 		t.Errorf("Resources: %+v", m.Resources)
 	}
-	if len(m.Applications.Application) != 1 {
-		t.Fatalf("Applications: %+v", m.Applications)
+	apps := m.Applications.Application
+	if len(apps) != 2 {
+		t.Fatalf("expected desktop and MCP applications: %+v", apps)
 	}
-	app := m.Applications.Application[0]
+	app, helper := apps[0], apps[1]
+	if app.Executable == mcpExe {
+		app, helper = helper, app
+	}
+	if helper.Executable != mcpExe || !helper.SupportsMultipleInstances || helper.VisualElements.AppListEntry != "none" || helper.EntryPoint != "Windows.FullTrustApplication" {
+		t.Errorf("MCP needs a separate, hidden process per client: %+v", helper)
+	}
+	ext := helper.Extensions.Extension
+	if len(ext) != 1 || ext[0].Category != "windows.appExecutionAlias" || ext[0].Executable != mcpExe ||
+		ext[0].AppExecutionAlias.Subsystem != "console" || ext[0].AppExecutionAlias.ExecutionAlias.Alias != mcpExe {
+		t.Errorf("missing MCP console alias: %+v", ext)
+	}
 	if app.Id != "App" || app.Executable != "herdrup.exe" || app.EntryPoint != "Windows.FullTrustApplication" {
 		t.Errorf("Application: %+v", app)
 	}
