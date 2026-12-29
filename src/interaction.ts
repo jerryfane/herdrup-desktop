@@ -5352,12 +5352,12 @@ class Detail {
   const draw = () => {
    const open = !this.subagentsClosed, showsFinished = this.subagentsFinishedShown;
    card.replaceChildren(heading(`HELPERS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Helpers, ${summary}`,
-    open ? "Hides the subagents" : "Shows the subagents", () => { this.subagentsClosed = !this.subagentsClosed; }));
+    open ? "Hides the helpers" : "Shows the helpers", () => { this.subagentsClosed = !this.subagentsClosed; }));
    if (!open) return;
    card.append(...running.map(row));
    if (!finished.length) return;
    card.append(heading(`${finished.length} finished`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} finished`,
-    showsFinished ? "Hides the finished subagents" : "Shows the finished subagents", () => { this.subagentsFinishedShown = !this.subagentsFinishedShown; }));
+    showsFinished ? "Hides the finished helpers" : "Shows the finished helpers", () => { this.subagentsFinishedShown = !this.subagentsFinishedShown; }));
    if (showsFinished) card.append(...finished.map(row));
   };
   draw(); return card;

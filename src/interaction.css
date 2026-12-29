@@ -797,16 +797,7 @@ button.ask-form-other-remove { cursor:pointer; }
 .chat-note-content > h2 { margin:0; color:var(--color-text); font:600 calc(18px * var(--chat-text-scale, 1))/1.4 var(--font-app); }
 .chat-note-content > p { margin:0; letter-spacing:normal; }
 .chat-note-content .chat-question-context { margin:0; }
-/* 8B: Compact Gitmoot 2-row neutral card + stacked thread sheet. */
-.agent-detail .chat-note.chat-note-gm, .subagent-sheet .chat-note.chat-note-gm { gap: 11px; padding: 10px 13px; border-radius: var(--radius-card); transition: background var(--motion-quick-duration) var(--motion-quick-ease); }
-.agent-detail .chat-note.chat-note-gm:hover, .subagent-sheet .chat-note.chat-note-gm:hover { background: var(--color-surface-raised); }
-.agent-detail .chat-note.chat-note-gm:focus-visible, .subagent-sheet .chat-note.chat-note-gm:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
-.chat-gm-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.chat-gm-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.chat-gm-from { font: 600 calc(13.5px * var(--chat-text-scale, 1))/1.2 var(--font-app); color: var(--color-text); white-space: nowrap; flex: none; }
-.chat-gm-meta { font: 400 calc(11.5px * var(--chat-text-scale, 1))/1 var(--font-machine); color: var(--color-text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.chat-gm-line { font: 400 calc(13.5px * var(--chat-text-scale, 1))/1.35 var(--font-app); color: var(--color-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-gm-count { height: 22px; min-width: 22px; padding: 0 7px; border-radius: 999px; background: var(--color-surface-raised); border: 1px solid var(--color-hairline); font: 600 11px/20px var(--font-machine); color: var(--color-text); text-align: center; flex: none; }
+/* 8B: the stacked sheet with every message of a Gitmoot thread. */
 .chat-gm-sheet { width: min(680px, calc(100vw - 40px)); max-height: min(82vh, 760px); border-radius: 18px; border: 1px solid var(--color-hairline); background: var(--color-surface); color: var(--color-text); padding: 0; overflow: hidden; }
 .chat-gm-sheet[open] { display: flex; flex-direction: column; }
 .chat-gm-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--color-hairline-quiet); }
@@ -893,7 +884,7 @@ button.ask-form-other-remove { cursor:pointer; }
 .chat-suggestion-continued[href] { color:var(--status-working); text-decoration:underline; text-underline-offset:2px; }
 @media (prefers-reduced-motion: reduce) {
   .pane-state-dot, .pane-find, .chat-terminal-switch .mode-thumb, .agent-detail .chat-terminal-switch button,
-  .chat-surface::after, .chat-att-thumb, .chat-att-file, .chat-att-more, .chat-note.chat-note-gm, .chat-work-chevron,
+  .chat-surface::after, .chat-att-thumb, .chat-att-file, .chat-att-more, .chat-work-chevron,
   .chat-composer[data-snapping="true"] .chat-input, .ask-form-bars i, .ask-form-mark,
   .terminal-key-row button, .terminal-ctrl-cue, .chat-plan-progress-fill { transition: none; }
   .terminal-key-row button:active:not(:disabled) { transform: none; }
@@ -908,7 +899,7 @@ button.ask-form-other-remove { cursor:pointer; }
 .holds-still .pane-state-dot, .holds-still .pane-find, .holds-still .chat-terminal-switch .mode-thumb,
 .holds-still .agent-detail .chat-terminal-switch button, .holds-still .chat-surface::after,
 .holds-still .agent-detail .chat-jump-latest, .holds-still .agent-detail .terminal-jump-latest, .holds-still .agent-detail .chat-jump-previous-mine,
-.holds-still .chat-att-thumb, .holds-still .chat-att-file, .holds-still .chat-att-more, .holds-still .chat-note.chat-note-gm, .holds-still .chat-work-chevron,
+.holds-still .chat-att-thumb, .holds-still .chat-att-file, .holds-still .chat-att-more, .holds-still .chat-work-chevron,
 .holds-still .chat-composer[data-snapping="true"] .chat-input, .holds-still .ask-form-bars i, .holds-still .ask-form-mark,
 .holds-still .terminal-key-row button, .holds-still .terminal-ctrl-cue, .holds-still .chat-plan-progress-fill,
 .holds-still .interaction-status:not(:empty) { transition: none; animation: none; }
