@@ -84,6 +84,65 @@ test("PreviewHistory returns expired mediaUrls when history cap evicts old snaps
    size: 10 * 1024 * 1024,
   }));
  }
- expect(released).toEqual(["herdrup-media://localhost/tok-0", "herdrup-media://localhost/tok-1"]);
- expect(h.mediaUrls()).not.toContain("herdrup-media://localhost/tok-0");
+  expect(released).toEqual(["herdrup-media://localhost/tok-0", "herdrup-media://localhost/tok-1"]);
+  expect(h.mediaUrls()).not.toContain("herdrup-media://localhost/tok-0");
+});
+
+test("static HTML preview shows a scripts-off notice for script-only pages and not for ordinary static pages", async () => {
+ const { FakeDocument, FakeElement } = await import("./fakeDom");
+ const DOMPurify = (await import("dompurify")).default;
+ const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+ const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+ const savedSanitize = (DOMPurify as unknown as { sanitize: unknown }).sanitize;
+ const doc = new FakeDocument();
+ G.document = doc;
+ G.window = doc.defaultView;
+ G.HTMLElement = FakeElement;
+
+ // Minimal DOMPurify stand-in that strips <script> and parses simple body content.
+ (DOMPurify as unknown as { sanitize: (html: string) => unknown }).sanitize = (html: string) => {
+  const root = doc.createElement("html");
+  const head = doc.createElement("head");
+  const body = doc.createElement("body");
+  const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(html);
+  const cleaned = (bodyMatch ? bodyMatch[1]! : html).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+  for (const m of cleaned.matchAll(/<(style|h1|p|div)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+   const node = doc.createElement(m[1]!.toLowerCase());
+   if (m[2]) node.append(doc.createTextNode(m[2]));
+   body.append(node);
+  }
+  root.append(head, body);
+  return root;
+ };
+
+ try {
+  const { ChatFilePreview } = await import("../src/chatFilePreview");
+  const preview = new ChatFilePreview();
+
+  // Page drawn by script: a line says so above the page, which still shows its static part.
+  const scriptOnly = "<!doctype html><html><body><style>.x{color:red}</style><div id=\"app\"></div><script>app.textContent=\"Hi\";</script></body></html>";
+  preview.show("chart.html", file(scriptOnly));
+  const notice = (preview.element as unknown as FakeElement).querySelector(".cfp-html-notice");
+  expect(notice?.textContent).toContain("scripts, which are off here");
+  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-frame")).not.toBeNull();
+
+  // Ordinary static page: renders iframe, does not show the scripts-off notice.
+  const staticOnly = "<!doctype html><html><body><h1>Order summary</h1><p>Twelve boxes shipped.</p></body></html>";
+  preview.show("summary.html", file(staticOnly));
+  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-notice")).toBeNull();
+  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-frame")).not.toBeNull();
+
+  // Static page that also includes a script: the line never takes the page's place.
+  const staticWithScript = "<!doctype html><html><body><h1>Order summary</h1><script>console.log(1);</script></body></html>";
+  preview.show("hybrid.html", file(staticWithScript));
+  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-notice")).not.toBeNull();
+  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-frame")).not.toBeNull();
+
+  preview.dispose();
+ } finally {
+  (DOMPurify as unknown as { sanitize: unknown }).sanitize = savedSanitize;
+  G.document = saved.document;
+  G.window = saved.window;
+  G.HTMLElement = saved.HTMLElement;
+ }
 });

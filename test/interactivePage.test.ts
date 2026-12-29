@@ -159,6 +159,17 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     expect(diskIndex).toBe(indexHtml);
   });
 
+  test("the sandbox accepts every address the web app is served from", async () => {
+    const relays: string[] = await Bun.file(new URL("../internal/webrelay/relays.json", import.meta.url)).json();
+    const spec = await Bun.file(new URL("../sandbox/headers.json", import.meta.url)).json();
+    const framers = /frame-ancestors ([^;]*)/.exec(spec.headers["Content-Security-Policy"])![1]!.split(" ");
+    const loader = await Bun.file(new URL("../sandbox/loader.js", import.meta.url)).text();
+    const accepted = new Function(`return ${/DEFAULT_ALLOWED_ORIGINS = (\[[^\]]*\])/.exec(loader)![1]}`)() as string[];
+    expect(framers).toEqual(expect.arrayContaining(relays));
+    // Header and script must agree: a parent only one of them accepts gets a blank frame.
+    expect(accepted.toSorted()).toEqual(framers.toSorted());
+  });
+
   test("web sandbox rejects Go secret filenames via shared chatFilePolicy (Finding 11)", () => {
     for (const secret of [
       "pgpass",
@@ -389,6 +400,97 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       viewer.dispose();
       expect(closedTokens).toEqual(["tok1", "tok2"]);
     } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
+
+  test("silent or blocked web sandbox frame shows notice with Reload, Save, and static fallback", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const DOMPurify = (await import("dompurify")).default;
+    const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+    const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+    const savedSanitize = (DOMPurify as unknown as { sanitize: unknown }).sanitize;
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+
+    (DOMPurify as unknown as { sanitize: (html: string) => unknown }).sanitize = (html: string) => {
+      const root = doc.createElement("html");
+      const head = doc.createElement("head");
+      const body = doc.createElement("body");
+      const stripped = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+      const heading = /<h1>([^<]+)<\/h1>/i.exec(stripped);
+      if (heading) {
+        const h1 = doc.createElement("h1");
+        h1.textContent = heading[1]!;
+        body.append(h1);
+      }
+      root.append(head, body);
+      return root;
+    };
+
+    const fetcher: PageAssetFetcher = {
+      async readFile() {
+        return {
+          bytes: new TextEncoder().encode(
+            "<!doctype html><html><body><h1>Order summary</h1><script>window.x=1;</script></body></html>",
+          ),
+        };
+      },
+    };
+    const file = {
+      id: "f3",
+      paneId: "w1:p1",
+      path: "/work/summary.html",
+      name: "summary.html",
+      title: "summary.html",
+      kind: "page" as const,
+      source: "ssh" as const,
+    };
+
+    try {
+      // 1. Silent frame (never sends alive within runawayTimeoutMs).
+      const silent = openInteractivePageViewer(file, {
+        webFetcher: fetcher,
+        runawayTimeoutMs: 25,
+      });
+      await Bun.sleep(60);
+      const silentRoot = silent.element as unknown as FakeElement;
+      const silentBanner = silentRoot.querySelector(".ipv-banner");
+      expect(silentBanner?.hidden).toBe(false);
+      expect(silentRoot.querySelector(".ipv-banner-text")?.textContent).toBe("This page could not load here.");
+      const silentSave = silentRoot.all().find((n) => n.tagName === "button" && n.textContent === "Save");
+      const silentReload = silentRoot.all().find((n) => n.tagName === "button" && n.textContent === "Reload");
+      expect(silentSave?.hidden).toBe(false);
+      expect(silentReload?.hidden).toBe(false);
+      const silentFallback = silentRoot.querySelector(".cfp-html-frame");
+      expect(silentFallback).not.toBeNull();
+      expect(silentFallback?.getAttribute("sandbox")).toBe("");
+      silent.dispose();
+
+      // 2. Blocked frame (CSP securitypolicyviolation for frame-src fires before timeout).
+      const cspViewer = openInteractivePageViewer(file, {
+        webFetcher: fetcher,
+        runawayTimeoutMs: 60_000,
+      });
+      await Bun.sleep(10);
+      const cspRoot = cspViewer.element as unknown as FakeElement;
+      const refuse = (blockedURI: string) =>
+        doc.dispatchEvent(Object.assign(new Event("securitypolicyviolation"), { effectiveDirective: "frame-src", blockedURI }));
+      refuse("https://sandbox.herdrup.app.evil.example/");
+      expect(cspRoot.querySelector(".ipv-banner")?.hidden).toBe(true);
+      refuse("https://sandbox.herdrup.app/");
+      expect(cspRoot.querySelector(".ipv-banner")?.hidden).toBe(false);
+      expect(cspRoot.all().find((n) => n.tagName === "button" && n.textContent === "Save")?.hidden).toBe(false);
+      expect(cspRoot.all().find((n) => n.tagName === "button" && n.textContent === "Reload")?.hidden).toBe(false);
+      expect(cspRoot.querySelector(".cfp-html-frame")).not.toBeNull();
+      cspViewer.dispose();
+    } finally {
+      (DOMPurify as unknown as { sanitize: unknown }).sanitize = savedSanitize;
       G.document = saved.document;
       G.window = saved.window;
       G.HTMLElement = saved.HTMLElement;

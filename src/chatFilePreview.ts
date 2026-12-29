@@ -23,9 +23,13 @@ export function mediaErrorMessage(code: number | undefined): string {
 const previewMarkdown = new Marked({ gfm: true });
 const policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 
+export const STATIC_HTML_SCRIPTS_NOTICE =
+ "This page has scripts, which are off here, so parts may be missing. Save it to open it in your browser.";
+
 /** Never put file HTML in the application document. The inner policy also applies
- *  to stylesheets, inline CSS URLs, and embedded content. No sandbox permissions. */
-function htmlPage(source: string) {
+ *  to stylesheets, inline CSS URLs, and embedded content. No sandbox permissions.
+ *  A page with scripts gets a line above it that says so: its static part always shows. */
+export function buildStaticHtmlPreview(source: string): HTMLElement {
  const doc = DOMPurify.sanitize(source, {
   WHOLE_DOCUMENT: true, RETURN_DOM: true, USE_PROFILES: { html: true, svg: true },
   FORBID_TAGS: ["base", "link", "meta", "form", "iframe", "object", "embed", "template", "audio", "video", "source", "track", "animate", "set"],
@@ -44,7 +48,15 @@ function htmlPage(source: string) {
  frame.className = "cfp-html-frame"; frame.title = "HTML preview";
  frame.setAttribute("sandbox", ""); frame.referrerPolicy = "no-referrer";
  frame.srcdoc = `<!doctype html>${doc.outerHTML}`;
- return frame;
+ if (!/<script\b/i.test(source)) return frame;
+ const notice = document.createElement("p");
+ notice.className = "cfp-html-notice";
+ notice.setAttribute("role", "status");
+ notice.textContent = STATIC_HTML_SCRIPTS_NOTICE;
+ const page = document.createElement("div");
+ page.className = "cfp-html-page";
+ page.append(notice, frame);
+ return page;
 }
 
 function formatted(text: string, onLinkProblem?: (problem: string) => void) {
@@ -301,7 +313,7 @@ export class ChatFilePreview {
    screen.className = "cfp-phone-screen";
    const pageWrap = document.createElement("div");
    pageWrap.className = "cfp-phone-page";
-   pageWrap.append(htmlPage(text));
+   pageWrap.append(buildStaticHtmlPreview(text));
    const homeInd = document.createElement("div");
    homeInd.className = "cfp-phone-home-ind";
    homeInd.setAttribute("aria-hidden", "true");

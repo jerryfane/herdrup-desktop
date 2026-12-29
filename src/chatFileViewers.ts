@@ -4,7 +4,6 @@
 
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
-import { webGuest } from "./platform";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
@@ -1102,7 +1101,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
+function createTextViewer(file: ChatFile): ChatFileViewer {
   const root = el("div", "cf-viewer cf-viewer--text");
   const listeners = new Set<() => void>();
   const notify = () => { for (const cb of listeners) cb(); };
@@ -1130,7 +1129,7 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
       loadedBytes = loaded.bytes;
       preview.show(file.path, {
         name: file.title || file.path.slice(file.path.lastIndexOf("/") + 1),
-        mime: file.kind === "page" ? "text/html" : loaded.mime || file.mime || "text/plain",
+        mime: loaded.mime || file.mime || "text/plain",
         size: loaded.size,
         dataBase64: toBase64(loaded.bytes),
       });
@@ -1300,9 +1299,6 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
     case "page": {
-      // GuestRelay permits only same-origin frames. Keep the script-free
-      // preview and Source, without fetching siblings for an unusable frame.
-      if (webGuest) return createTextOrPageViewer(file);
       const webFetcher: PageAssetFetcher | undefined = isMyGo()
         ? undefined
         : {
@@ -1322,7 +1318,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
         webFetcher,
       });
     }
-    case "text": return createTextOrPageViewer(file);
+    case "text": return createTextViewer(file);
     case "archive": return createArchiveViewer(file);
     default: return createFallbackViewer(file);
   }

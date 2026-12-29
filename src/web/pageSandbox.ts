@@ -202,12 +202,17 @@ export interface MountWebSandboxOptions {
   sandboxUrl?: string;
   bundle: SandboxBundle;
   onMessage?: (msg: PageHostMessage) => void;
+  onBlocked?: () => void;
 }
 
 /**
  * Mounts an opaque <iframe sandbox="allow-scripts"> pointing at sandbox.herdrup.app,
  * transfers a dedicated MessageChannel port once loaded (SPEC-step3-4 section 9.7),
  * and accepts returning page messages ONLY on that port.
+ *
+ * Limit: the sandbox is same-site with the app. A browser that does not give sandboxed frames
+ * their own process runs both on one thread, so a page stuck in a loop also stops the app's
+ * Stop button and timeout until the tab is closed.
  */
 export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
   iframe: HTMLIFrameElement;
@@ -224,6 +229,24 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
   let disposed = false;
   let handshakeSent = false;
   let activePort: MessagePort | null = null;
+  const sandboxOrigin = new URL(sandboxUrl).origin;
+
+  const notifyBlocked = () => {
+    if (!disposed) options.onBlocked?.();
+  };
+
+  const onCspViolation = (event: Event) => {
+    if (disposed) return;
+    const ev = event as SecurityPolicyViolationEvent;
+    const directive = (ev.effectiveDirective || ev.violatedDirective || "").toLowerCase();
+    if (!directive.startsWith("frame-src")) return;
+    // The browser may leave the address out; another host's refusal is not ours.
+    const blocked = ev.blockedURI;
+    if (!blocked || blocked === sandboxOrigin || blocked.startsWith(`${sandboxOrigin}/`)) notifyBlocked();
+  };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("securitypolicyviolation", onCspViolation);
+  }
 
   // Handshake once per mount: loader.js replaces the document with
   // document.open/write/close, which fires the iframe's load event a second time.
@@ -264,6 +287,9 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("securitypolicyviolation", onCspViolation);
+      }
       if (activePort) {
         activePort.close();
         activePort = null;

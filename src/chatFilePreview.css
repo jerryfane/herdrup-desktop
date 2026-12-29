@@ -127,6 +127,24 @@
   background: var(--color-on-accent);
 }
 
+.cfp-html-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.cfp-html-notice {
+  flex: none;
+  margin: 0;
+  padding: 10px var(--space-screen-inset);
+  background: var(--color-surface);
+  color: var(--color-text-dim);
+  font: 400 13px/1.5 var(--font-app);
+}
+
 /* Mobile viewport: 375px page inside scaled iPhone 15 device frame (473x932 intrinsic). */
 .cfp-html-stage[data-viewport="phone"] {
   align-items: center;
