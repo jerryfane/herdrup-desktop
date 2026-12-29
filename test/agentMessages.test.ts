@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
-import { agentMascot, agentMessageRows, foldedText, groupWords, isOwnSent, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
+import { agentMascot, agentMessageRows, groupWords, isOwnSent, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
 import { jobWords } from "../src/chatJob";
 import { arrivedRows, movedByReader } from "../src/chatMotion";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
@@ -61,13 +61,6 @@ test("an answer stands once, in the last note before it that names its message",
  expect(rows.flatMap(row => row.kind === "messages" ? [[row.id, row.exchanges.flatMap(e => e.answers.map(a => a.id))]] : [])).toEqual([["n1", ["9"]], ["n2", []]]);
 });
 
-test("a long text folds between words; one barely longer shows whole", () => {
- const long = foldedText("word ".repeat(60));
- expect(long.folded).toBe(true);
- expect(long.text).toMatch(/word…$/);
- expect(foldedText("x".repeat(150)).folded).toBe(false);
-});
-
 test("a name always gets the same mascot, on every app", () => {
  // The iPhone app pins the same names.
  expect(["isim", "jarvis", "herdrup-ci"].map(agentMascot)).toEqual(["drop", "herdy", "cub"]);
@@ -77,7 +70,7 @@ const full = (id: string, message: string) => ({ id, message }) as GitmootMessag
 function view(over: Partial<AgentMessageView> = {}): AgentMessageView {
  return {
   name: "me", pictures: true, face: () => document.createElement("img"), load: null, loaded: () => undefined, unfolded: new Set(), open: () => undefined,
-  markdown: text => { const box = document.createElement("div"); box.textContent = text; return box; }, ...over,
+  markdown: text => { const box = document.createElement("div"); box.append(document.createTextNode(text)); return box; }, ...over,
  };
 }
 const find = (node: HTMLElement, cls: string) => (node as unknown as FakeElement).all().filter(n => n.classList.contains(cls));
@@ -94,7 +87,7 @@ test("Show more reads a cut message whole, Show less folds it, and a failed read
   load: async id => { if (fail) throw new Error("offline"); const m = full(id, `ISIM: ${"whole text ".repeat(30)}`); kept.set(id, m); return m; },
  }));
  const [more] = find(node, "chat-agent-more") as [FakeElement], [text] = find(node, "chat-agent-text") as [FakeElement];
- expect([more.hidden, more.textContent, text.text()]).toEqual([false, "Show more", "The start of it…"]);
+ expect([more.hidden, more.textContent, shown(node)]).toEqual([false, "Show more", "The start of it…"]);
  more.click(); await settle();
  expect([more.textContent, find(node, "chat-agent-note")[0]!.textContent]).toEqual(["Show more", "offline"]);
  fail = false;

@@ -3,14 +3,13 @@
 // that need no answer folded into one line. The model turns groupTranscript's rows into these; the
 // view draws them. The iPhone app draws the same rows.
 import { MASCOTS } from "./avatars";
+import { foldedStart } from "./chatFind";
 import { chatMoves, enterMessage, fadeIn, resizeBubble } from "./chatMotion";
 import { placeRows } from "./chatTail";
 import { gitmootErrorReason, parseGitmootNote, UNKNOWN_SENDER, type ParsedGitmootNote } from "./gitmootNote";
 import type { AgentRow, ChatRow, Entry, Exchange, GroupRow, IncomingMessage, SentRow } from "./interactionModel";
 import type { GitmootMessage } from "./mygo";
 
-/** A folded text ends near FOLD_AT, about two lines; a text only a little longer shows whole. */
-const FOLD_AT = 120, FOLD_SLACK = 40;
 
 /** What Gitmoot's marks at the start of a message say, in words. */
 const MARKS: Record<string, string> = {
@@ -148,14 +147,6 @@ export function agentMascot(name: string): string {
  return MASCOTS[hash % MASCOTS.length]!;
 }
 
-/** The text a bubble shows folded: one paragraph without markdown's marks, cut between words. */
-export function foldedText(text: string): { text: string; folded: boolean } {
- const plain = text.replace(/```\w*|\*\*|`/g, "").replace(/^\s{0,3}(#{1,6}|>)\s+/gm, "").replace(/\s+/g, " ").trim();
- if (plain.length <= FOLD_AT + FOLD_SLACK) return { text: plain, folded: false };
- const space = plain.lastIndexOf(" ", FOLD_AT);
- return { text: `${plain.slice(0, space > FOLD_AT / 2 ? space : FOLD_AT).replace(/[\s,;:.–-]+$/, "")}…`, folded: true };
-}
-
 /** A chat that holds still while a bubble or a fold in it changes its size. */
 export interface ChatHold {
  /** The end size was measured and the old one is drawn again: what the chat lost of its offset on
@@ -228,27 +219,22 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   stopResize?.(); stopResize = undefined;
   const full = whole(), open = view.unfolded.has(key);
   const said = withoutMark(full ?? message.text ?? "");
-  const short = foldedText(said.text);
-  const cut = short.folded || full === undefined;
+  if (!opened || openedText !== said.text) { opened = view.markdown(said.text); openedText = said.text; body.replaceChildren(preview, opened); }
+  const short = foldedStart(opened), cut = short.folded || full === undefined;
   mark.textContent = said.mark ?? ""; mark.hidden = !said.mark;
-  if (full === undefined && !short.folded) body.replaceChildren(short.text);
-  else {
-   if (!opened || openedText !== said.text) { opened = view.markdown(said.text); openedText = said.text; }
-   if (opened.parentElement !== body) body.replaceChildren(preview, opened);
-   // Set only when it changes, so that Find's marks in it stay.
-   const start = cut ? short.text : "";
-   if (preview.textContent !== start) preview.textContent = start;
-   showWhole(!cut || (open && full !== undefined));
-  }
-  body.hidden = !short.text;
+  // Set only when it changes, so that Find's marks in it stay.
+  const start = cut ? short.text : "";
+  if (preview.textContent !== start) preview.textContent = start;
+  showWhole(!cut || (open && full !== undefined));
+  body.hidden = !said.text;
   toggle.hidden = !cut || (full === undefined && !view.load);
   toggle.disabled = busy;
   const shown = open && full !== undefined;
   // Folded, "Show more" ends the text instead of taking a line.
   box.dataset.folded = String(cut && !shown);
-  toggle.textContent = busy ? "Loading…" : shown ? "Show less" : short.text ? "Show more" : "Show message";
+  toggle.textContent = busy ? "Loading…" : shown ? "Show less" : said.text ? "Show more" : "Show message";
   toggle.setAttribute("aria-expanded", String(shown));
-  note.textContent = problem || (!short.text && !said.mark && toggle.hidden ? "This message cannot be shown here." : "");
+  note.textContent = problem || (!said.text && !said.mark && toggle.hidden ? "This message cannot be shown here." : "");
   note.hidden = !note.textContent;
  };
  /** Draws what the reader asked for, the bubble growing or shrinking to it. */

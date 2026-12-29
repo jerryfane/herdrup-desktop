@@ -162,6 +162,8 @@ export class FakeElement extends Listened {
  replaceWith(node: FakeElement) { const parent = this.parent; if (!parent) return; parent.insertBefore(node, this); this.remove(); }
  /** The children (no text nodes here: text is the element's textContent). */
  get childNodes(): FakeElement[] { return [...this.children]; }
+ get nodeType(): number { return this.tagName === "#text" ? 3 : 1; }
+ get data(): string { return this.textContent; }
  get firstChild(): FakeElement | null { return this.children[0] ?? null; }
  get firstElementChild(): FakeElement | null { return this.children.find(c => c.tagName !== "#text") ?? null; }
  get childElementCount(): number { return this.children.filter(c => c.tagName !== "#text").length; }
