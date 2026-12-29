@@ -7,6 +7,7 @@ import { Desk, events } from "./mygo";
 import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./mygo";
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
+import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
 import { agentMessageRows, agentRowSignature, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
@@ -1190,8 +1191,26 @@ class TopicChat {
   this.resize.observe(this.root);
  }
 
+ /** The frame of a glide to the end, 0 without one. */
+ private gliding = 0;
  private atBottom(): boolean {
-  return this.messages.scrollHeight - this.messages.scrollTop - this.messages.clientHeight <= 8;
+  return !!this.gliding || this.messages.scrollHeight - this.messages.scrollTop - this.messages.clientHeight <= 8;
+ }
+ /** Takes the reader along to what just came in; their own scrolling ends it. */
+ private glideToEnd() {
+  if (this.gliding) return;
+  const box = this.messages, { seconds, curve } = arrivalGlide();
+  const from = box.scrollTop, start = performance.now();
+  let set = from;
+  const step = (now: number) => {
+   this.gliding = 0;
+   if (this.disposed || Math.abs(box.scrollTop - set) > 2) { this.updateJump(); return; }
+   const progress = Math.min(1, (now - start) / (seconds * 1000));
+   box.scrollTop = from + (box.scrollHeight - box.clientHeight - from) * curve(progress);
+   set = box.scrollTop;
+   if (progress < 1) this.gliding = requestAnimationFrame(step); else this.updateJump();
+  };
+  this.gliding = requestAnimationFrame(step);
  }
 
  private updateJump() {
@@ -1475,6 +1494,7 @@ class TopicChat {
   const showDetails = chatShowDetails();
   const rows = agentMessageRows(groupTranscript(this.entries, page?.working));
   const freeWorking = unshownWorking(rows, working, page?.working);
+  const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const nodes = rows.map(row => {
    const rowLive = row.kind === "work" && row.live && working;
    const rowWorking = rowLive && !showDetails ? freeWorking : null;
@@ -1485,8 +1505,10 @@ class TopicChat {
    const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id, rowWorking, old);
    node.dataset.id = row.id; node.dataset.signature = signature;
    for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
+   if (old && row.kind === "entry" && row.entry.kind === "reply") longer.push([old, node]);
    return node;
   });
+  const arrived = arrivedRows(kept, nodes);
   // The Inbox's bubble (its files folded under it, its receipt), kept attached while it waits.
   for (const message of this.outgoing) nodes.push(this.host.renderOutgoing(message));
   const plan = currentPlan(page, this.entries);
@@ -1516,7 +1538,10 @@ class TopicChat {
   for (const node of tail) if (node) nodes.push(node);
   // The tail's rows stay attached, so the dots' animation runs on across polls.
   placeRows(this.messages, [this.earlier, ...nodes]);
-  if (follow) this.messages.scrollTop = this.messages.scrollHeight;
+  enterRows(arrived);
+  for (const [old, now] of longer) enterAddedText(old, now);
+  if (follow && kept.size && chatMoves()) this.glideToEnd();
+  else if (follow) this.messages.scrollTop = this.messages.scrollHeight;
   this.updateJump();
  }
 }

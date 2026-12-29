@@ -3,13 +3,28 @@
 // that need no answer folded into one line. The model turns groupTranscript's rows into these; the
 // view draws them. The iPhone app draws the same rows.
 import { MASCOTS } from "./avatars";
+import { enterMessage } from "./chatMotion";
 import { placeRows } from "./chatTail";
 import { gitmootErrorReason, parseGitmootNote, UNKNOWN_SENDER, type ParsedGitmootNote } from "./gitmootNote";
 import type { AgentRow, ChatRow, Entry, Exchange, IncomingMessage, SentRow } from "./interactionModel";
 import type { GitmootMessage } from "./mygo";
 
-/** A folded text ends near FOLD_AT; a text only a little longer shows whole. */
-const FOLD_AT = 180, FOLD_SLACK = 40;
+/** A folded text ends near FOLD_AT, about two lines; a text only a little longer shows whole. */
+const FOLD_AT = 120, FOLD_SLACK = 40;
+
+/** What Gitmoot's marks at the start of a message say, in words. */
+const MARKS: Record<string, string> = {
+ "directive": "New task", "directive-ack": "Accepted the task", "directive-delivered": "Got the task", "directive-done": "Finished the task",
+ "directive-cancel": "Cancelled the task", "directive-exhausted": "The task was not picked up", "escalate": "Needs a decision", "escalate-resolved": "Decision made",
+};
+/** A message's text without the mark Gitmoot starts it with ("[org:directive-ack id=7 by=isim]"),
+ *  and that mark in words. */
+export function withoutMark(text: string): { mark?: string; text: string } {
+ const found = /^\s*\[org:([a-z-]+)(?:\s+\w+=[^\s\]]*)*\s*\]\s*/.exec(text);
+ if (!found) return { text };
+ const mark = MARKS[found[1]!];
+ return { ...(mark ? { mark } : {}), text: text.slice(found[0].length) };
+}
 
 const parsedNotes = new WeakMap<Entry, IncomingMessage[]>();
 function parsedText(excerpt: string): { text?: string; truncated: boolean } {
@@ -28,7 +43,12 @@ export function incomingMessages(entry: Entry): IncomingMessage[] {
  if (known) return known;
  const note = parseGitmootNote(entry);
  const messages = note.parsed
-  ? note.messages.map(m => ({ id: m.id, ...(m.from ? { from: m.from } : {}), ...parsedText(m.excerpt), quiet: /no answer needed|^notification$/i.test(m.kind) }))
+  ? note.messages.map(m => {
+   const parsed = parsedText(m.excerpt), said = withoutMark(parsed.text ?? "");
+   // A mark alone ("accepted the task") is an update; its words are all there is to show.
+   const bare = !!said.mark && !said.text;
+   return { id: m.id, ...(m.from ? { from: m.from } : {}), ...parsed, ...(bare ? { text: said.mark } : {}), quiet: bare || /no answer needed|^notification$/i.test(m.kind) };
+  })
   : [{ id: "", from: note.senders, text: noteText(entry, note), truncated: false, quiet: false }];
  parsedNotes.set(entry, messages);
  return messages;
@@ -75,7 +95,11 @@ export function agentMessageRows(rows: readonly ChatRow[]): ChatRow[] {
     if (last?.from && last.from === message.from && !last.answers.length) { last.messages.push(message); last.answers = replied; }
     else exchanges.push({ from: message.from, messages: [message], answers: replied });
    }
-   done.push({ kind: "messages", id: row.id, entry: row.entry, exchanges });
+   const above = done.at(-1), before = above?.kind === "messages" ? above.exchanges.at(-1) : undefined;
+   // The same sender writing on right after: the name above still tells who.
+   const goesOn = above?.kind === "messages" && !!before?.from && before.from === exchanges[0]!.from && !before.answers.length
+    && Math.abs(row.entry.ts_ms - above.entry.ts_ms) < 5 * 60_000;
+   done.push({ kind: "messages", id: row.id, entry: row.entry, exchanges, ...(goesOn ? { goesOn } : {}) });
   }
   if (!quiet.length) continue;
   const items = quiet.map(message => ({ message, entry: row.entry })), last = done.at(-1);
@@ -136,10 +160,10 @@ function face(view: AgentMessageView, name: string): HTMLElement {
 
 /** One bubble: folded with "Show more" when long or cut, read whole from the machine on demand
  *  (`onRead` then). A message whose text the chat does not hold is read as soon as it is drawn.
- *  `noteID` names the bubble of a message without a number. */
+ *  `noteID` is the note that brought it: two notes may name one message, and one need not number it. */
 function bubble(view: AgentMessageView, message: { id: string; from?: string; text?: string; truncated: boolean }, noteID = "", onRead?: () => void): HTMLElement {
- const box = el("div", "chat-agent-bubble"), body = el("div", "chat-agent-text");
- box.dataset.part = message.id ? `message:${message.id}` : `note:${noteID}`;
+ const box = el("div", "chat-agent-bubble"), mark = el("div", "chat-agent-mark"), body = el("div", "chat-agent-text");
+ box.dataset.part = `message:${noteID}/${message.id}`;
  const key = `message:${message.id || message.text}`;
  let busy = false, problem = "";
  const whole = (): string | undefined => {
@@ -152,16 +176,20 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
  const note = el("p", "chat-agent-note"); note.setAttribute("role", "status");
  const draw = () => {
   const full = whole(), open = view.unfolded.has(key);
-  const short = foldedText(full ?? message.text ?? "");
+  const said = withoutMark(full ?? message.text ?? "");
+  const short = foldedText(said.text);
   const cut = short.folded || full === undefined;
-  body.replaceChildren(full !== undefined && (open || !cut) ? view.markdown(full) : short.text);
+  mark.textContent = said.mark ?? ""; mark.hidden = !said.mark;
+  body.replaceChildren(full !== undefined && (open || !cut) ? view.markdown(said.text) : short.text);
   body.hidden = !short.text;
   toggle.hidden = !cut || (full === undefined && !view.load);
   toggle.disabled = busy;
   const shown = open && full !== undefined;
+  // Folded, "Show more" ends the text instead of taking a line.
+  box.dataset.folded = String(cut && !shown);
   toggle.textContent = busy ? "Loading…" : shown ? "Show less" : short.text ? "Show more" : "Show message";
   toggle.setAttribute("aria-expanded", String(shown));
-  note.textContent = problem || (!short.text && toggle.hidden ? "This message cannot be shown here." : "");
+  note.textContent = problem || (!short.text && !said.mark && toggle.hidden ? "This message cannot be shown here." : "");
   note.hidden = !note.textContent;
  };
  const read = () => {
@@ -173,7 +201,7 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   if (view.unfolded.has(key) && whole() !== undefined) view.unfolded.delete(key); else view.unfolded.add(key);
   if (whole() === undefined) read(); else draw();
  };
- box.append(body, toggle, note);
+ box.append(mark, body, toggle, note);
  draw();
  if (whole() === undefined && (!message.text || view.unfolded.has(key))) read();
  return box;
@@ -235,20 +263,25 @@ export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previ
  const kept = drawn?.context === context ? drawn.parts : undefined;
  const root = previous && kept ? previous : el("div", "chat-message chat-agents");
  const parts = new Map<string, unknown>();
- const part = <T>(kind: string, content: unknown, make: () => T): T => {
-  const key = kind + JSON.stringify(content), node = kept?.get(key) as T | undefined ?? make();
+ // What joins a row that already stood comes in with a motion; a new row's is its chat's to draw.
+ const joined: HTMLElement[] = [];
+ const part = <T>(kind: string, content: unknown, make: () => T, root?: (made: T) => HTMLElement): T => {
+  const key = kind + JSON.stringify(content);
+  let node = kept?.get(key) as T | undefined;
+  if (!node) { node = make(); if (kept && root) joined.push(root(node)); }
   parts.set(key, node); return node;
  };
- const line = (entry: Entry, messages: readonly IncomingMessage[]) => {
-  const first = messages[0]!, drawnLine = part("line", [entry.id, first], () => incomingLine(view, first));
+ const line = (entry: Entry, messages: readonly IncomingMessage[], goesOn = false) => {
+  const first = messages[0]!, drawnLine = part("line", [entry.id, first], () => incomingLine(view, first), made => made.root);
   drawnLine.note(entry);
+  drawnLine.root.classList.toggle("goes-on", goesOn);
   placeRows(drawnLine.stack, [drawnLine.meta, ...messages.map(message => part("bubble", [entry.id, message], () => bubble(view, message, entry.id, drawnLine.name)))]);
   return drawnLine.root;
  };
- const own = (item: SentRow["items"][number], under: boolean) => part("sent", [under, item], () => sent(view, item, under));
+ const own = (item: SentRow["items"][number], under: boolean) => part("sent", [under, item], () => sent(view, item, under), made => made);
  const focused = kept && root.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
  if (row.kind === "sent") placeRows(root, row.items.map(item => own(item, false)));
- else if (row.kind === "messages") placeRows(root, row.exchanges.flatMap(exchange => [line(row.entry, exchange.messages), ...exchange.answers.map(item => own(item, true))]));
+ else if (row.kind === "messages") placeRows(root, row.exchanges.flatMap((exchange, i) => [line(row.entry, exchange.messages, !i && row.goesOn), ...exchange.answers.map(item => own(item, true))]));
  else {
   const fold = part("fold", null, () => quietFold(view)), fresh = !fold.keys.length;
   fold.keys = row.items.map(item => `quiet:${item.message.id}`);
@@ -256,11 +289,14 @@ export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previ
   rememberFold(view, fold);
   const faces = el("span", "chat-quiet-faces"), chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
   for (const name of [...new Set(row.items.map(item => shownName(item.message.from ?? UNKNOWN_SENDER)))].slice(0, 3)) faces.append(face(view, name));
-  fold.summary.replaceChildren(faces, `${row.items.length} quiet update${row.items.length === 1 ? "" : "s"}`, chevron);
+  // One mark alone says what happened, without opening it.
+  const only = row.items.length === 1 ? row.items[0]!.message : undefined, happened = only && Object.values(MARKS).includes(only.text ?? "") ? only.text! : "";
+  fold.summary.replaceChildren(faces, happened ? `${shownName(only!.from ?? UNKNOWN_SENDER)} ${happened[0]!.toLowerCase()}${happened.slice(1)}` : `${row.items.length} quiet update${row.items.length === 1 ? "" : "s"}`, chevron);
   placeRows(fold.root, [fold.summary, ...row.items.map(({ message, entry }) => line(entry, [message]))]);
   placeRows(root, [fold.root]);
  }
  drawnParts.set(root, { context, parts });
+ joined.forEach((node, i) => enterMessage(node, i));
  // A bubble that moved under another name was taken out for it.
  if (focused && document.activeElement !== focused && root.contains(focused)) focused.focus({ preventScroll: true });
  return root;

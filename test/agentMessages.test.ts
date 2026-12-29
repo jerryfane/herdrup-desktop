@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
-import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, type AgentMessageView } from "../src/agentMessages";
+import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, withoutMark, type AgentMessageView } from "../src/agentMessages";
+import { arrivedRows } from "../src/chatMotion";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
 import { disclosures, drawnRows, openDisclosures } from "../src/chatTail";
 import { groupTranscript, type AgentRow, type ChatRow, type Entry } from "../src/interactionModel";
@@ -63,7 +64,7 @@ test("a long text folds between words; one barely longer shows whole", () => {
  const long = foldedText("word ".repeat(60));
  expect(long.folded).toBe(true);
  expect(long.text).toMatch(/word…$/);
- expect(foldedText("x".repeat(200)).folded).toBe(false);
+ expect(foldedText("x".repeat(150)).folded).toBe(false);
 });
 
 test("a name always gets the same mascot, on every app", () => {
@@ -100,6 +101,36 @@ test("Show more reads a cut message whole, Show less folds it, and a failed read
  expect(more.textContent).toBe("Show less");
  more.click();
  expect(text.text()).toMatch(/…$/);
+});
+
+test("a task's mark is told in words: alone it is a quiet update, with a text it heads the text", () => {
+ const rows = rowsOf(note("n1", part("1", "isim", "[org:directive-ack id=7 by=isim]")), step("s1", { id: "9", to: "ci", text: "Go." }), note("n2", part("2", "isim", "[org:directive-done id=7 by=isim] Both runs are green.")));
+ expect(rows.map(row => row.kind)).toEqual(["quiet", "work", "sent", "messages"]);
+ const quiet = renderAgentMessages(rows[0] as AgentRow, view()), done = renderAgentMessages(rows[3] as AgentRow, view());
+ expect((quiet as unknown as FakeElement).text()).toContain("isim accepted the task");
+ expect([find(done, "chat-agent-mark")[0]!.text(), find(done, "chat-agent-text")[0]!.text()]).toEqual(["Finished the task", "Both runs are green."]);
+ // Only a mark at the start is one; a text that names a mark stays whole.
+ expect(withoutMark("See [org:directive-ack id=7 by=isim] above")).toEqual({ text: "See [org:directive-ack id=7 by=isim] above" });
+ expect(withoutMark("[org:something-new to=me] Hello")).toEqual({ text: "Hello" });
+});
+
+test("only a sender writing on right after keeps one name for both messages", () => {
+ const at = (entry: Entry, minutes: number) => ({ ...entry, ts_ms: 1_000_000 + minutes * 60_000 });
+ const goesOn = (...entries: Entry[]) => rowsOf(...entries).map(row => row.kind === "messages" && !!row.goesOn);
+ const one = at(note("n1", part("1", "isim", "One.")), 0);
+ expect(goesOn(one, at(note("n2", part("2", "isim", "Two.")), 1))).toEqual([false, true]);
+ expect(goesOn(one, at(note("n2", part("2", "ci", "Two.")), 1))).toEqual([false, false]);
+ expect(goesOn(one, at(note("n2", part("2", "isim", "Two.")), 9))).toEqual([false, false]);
+});
+
+test("only rows after the last one that stood have just arrived", () => {
+ const rows = ["a", "b", "c", "d"].map(id => { const node = document.createElement("div"); node.dataset.id = id; return node; });
+ const arrived = (...stood: string[]) => arrivedRows(new Map(stood.map(id => [id, 1])), rows).map(row => row.dataset.id);
+ expect(arrived("a", "b")).toEqual(["c", "d"]);
+ // An older page above, and a chat just opened or replaced, move nothing.
+ expect(arrived("c", "d")).toEqual([]);
+ expect(arrived()).toEqual([]);
+ expect(arrived("z")).toEqual([]);
 });
 
 test("a sent message without its text is read by itself; where it cannot be read the bubble says so", async () => {
@@ -190,6 +221,13 @@ test("an opened block in a message stays the open one when an answer with a bloc
  const answered = rowsOf(arrived, step("s1", { id: "9", to: "ci", reply_to: "5", text: "Three." }));
  expect([draw(answered), block("Two.") === second]).toEqual([["Two."], true]);
  expect(draw(answered, true)).toEqual(["Two."]);
+});
+
+test("a message two notes name opens its block only where the reader opened it (#1612)", () => {
+ const { draw, block } = drawing(), rows = rowsOf(note("n1", part("5", "ci", "Same.")), note("n2", part("6", "isim", "Other."), part("5", "ci", "Same.")));
+ draw(rows);
+ block("Same.").open = true;
+ expect(draw(rows, true)).toEqual(["Same."]);
 });
 
 test("an opened block stays open when its message moves to another row (#1607)", () => {

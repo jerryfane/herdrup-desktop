@@ -795,7 +795,7 @@ export interface IncomingMessage { id: string; from?: string; text?: string; tru
 /** Messages by one sender in a row; the answers belong to the last of them. */
 export interface Exchange { from?: string; messages: IncomingMessage[]; answers: SentRow["items"] }
 /** The rows agentMessages.ts makes and draws. */
-export type AgentRow = SentRow | { kind: "messages"; id: string; entry: Entry; exchanges: Exchange[] }
+export type AgentRow = SentRow | { kind: "messages"; id: string; entry: Entry; exchanges: Exchange[]; /** Its first sender also wrote the row above, just before. */ goesOn?: boolean }
  | { kind: "quiet"; id: string; items: { message: IncomingMessage; entry: Entry }[] };
 /** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own. */
 export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow;

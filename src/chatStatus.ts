@@ -1,7 +1,9 @@
 // The line above the text box (owner 2026-12-29, design S1): what the agent is doing in one line;
 // a tap opens its to-do, reviews, checks and helpers above it. It replaces those cards in the chat.
 import { ciCheckIsFinished, ciCheckStatus, planDone, reviewIsFinished, type PlanItem, type TranscriptCiCheck, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
+import { chatMoves } from "./chatMotion";
 import { placeRows } from "./chatTail";
+import { motionMode, SPEC } from "./motion";
 
 export interface ChatStatusFacts {
  working: boolean;
@@ -48,6 +50,7 @@ export class ChatStatus {
  private readonly text = document.createElement("span");
  private readonly count = document.createElement("span");
  private open = false;
+ private closing: Animation | null = null;
  constructor(private readonly shown: (visible: boolean) => void = () => undefined) {
   this.line.type = "button"; this.line.className = "chat-status-line"; this.line.hidden = true;
   this.board.className = "chat-status-board"; this.board.hidden = true;
@@ -64,18 +67,53 @@ export class ChatStatus {
   this.line.addEventListener("keydown", escape); this.board.addEventListener("keydown", escape);
   this.setOpen(false);
  }
- private setOpen(open: boolean) {
-  this.open = open; this.board.hidden = !open;
+ private setOpen(open: boolean, moves = true) {
+  const was = this.open;
+  this.open = open;
+  this.closing?.cancel(); this.closing = null;
+  this.board.inert = !open;
+  if (open) { this.board.hidden = false; if (!was) this.grow(); }
+  else if (was && moves && chatMoves()) this.shrink();
+  else this.board.hidden = true;
   this.line.setAttribute("aria-expanded", String(open));
   this.line.title = open ? "Hides the to-do, reviews, checks and helpers" : "Shows the to-do, reviews, checks and helpers";
+ }
+ /** The board grows up out of its line, its sections come in from the bottom one after another
+  *  and the to-do's bar fills. */
+ private grow() {
+  if (!chatMoves()) {
+   if (motionMode() === "reduced") this.board.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration });
+   return;
+  }
+  const { duration, ease, stagger } = SPEC.boardOpen;
+  this.board.animate([
+   { opacity: 0, transform: "translateY(16px) scale(0.97)", clipPath: "inset(70% 0 0 0 round var(--radius-card))" },
+   { opacity: 1, offset: 0.4 },
+   { opacity: 1, transform: "none", clipPath: "inset(0 0 0 0 round var(--radius-card))" },
+  ], { duration, easing: ease });
+  [...this.board.children].reverse().forEach((section, i) => section.animate(
+   [{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }],
+   { duration, easing: ease, delay: i * stagger, fill: "backwards" }));
+  this.board.querySelector(".chat-plan-progress-fill")?.animate([{ width: "0" }, {}], { duration: 2 * duration, easing: ease, delay: 100, fill: "backwards" });
+ }
+ private shrink() {
+  const { duration, ease } = SPEC.boardClose;
+  const closing = this.closing = this.board.animate([
+   { opacity: 1, transform: "none", clipPath: "inset(0 0 0 0 round var(--radius-card))" },
+   { opacity: 0, transform: "translateY(10px) scale(0.98)", clipPath: "inset(45% 0 0 0 round var(--radius-card))" },
+  ], { duration, easing: ease, fill: "forwards" });
+  closing.onfinish = () => { if (this.closing !== closing) return; this.closing = null; this.board.hidden = true; closing.cancel(); };
  }
  draw(facts: ChatStatusFacts, cards: readonly HTMLElement[]) {
   placeRows(this.board, cards);
   const words = chatStatusLine(facts);
   if (this.line.hidden !== !words) { this.line.hidden = !words; this.shown(!!words); }
-  if (!words) { if (this.open) this.setOpen(false); return; }
+  if (!words) { if (this.open || this.closing) this.setOpen(false, false); return; }
   this.dot.dataset.dot = words.dot;
-  if (this.text.textContent !== words.text) this.text.textContent = words.text;
+  if (this.text.textContent !== words.text) {
+   if (this.text.textContent && motionMode() !== "still") this.text.animate?.([{ opacity: 0.35 }, { opacity: 1 }], { duration: SPEC.receipt.duration, easing: "ease-out" });
+   this.text.textContent = words.text;
+  }
   if (this.count.textContent !== words.count) this.count.textContent = words.count;
  }
 }
