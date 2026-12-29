@@ -6080,6 +6080,13 @@ class Detail {
   return summary;
  }
  renderWork(work: WorkRow, liveChat = this.chatLive(), showDetails = chatShowDetails(), working?: TranscriptWorking | null): HTMLElement {
+  // One part in both views, and when the first step moves it into a disclosure of its own.
+  const thoughtContent = () => {
+   const text = work.thoughts.join("\n\n"), content = markdown(text);
+   content.dataset.part = `thought:${work.id}`;
+   this.bindMessageMenu(content, text, true);
+   return content;
+  };
   const renderStepList = (runningIds: ReadonlySet<string>) => {
    const list = el("div", "chat-work-list");
    for (const step of work.steps) {
@@ -6118,10 +6125,7 @@ class Detail {
    details.append(summary);
    if (work.steps.length) details.append(renderStepList(runningIds));
    if (hasThoughts) {
-    const text = work.thoughts.join("\n\n"), content = markdown(text);
-    // One part wherever it stands: the first step moves it into a disclosure of its own.
-    content.dataset.part = "thought";
-    this.bindMessageMenu(content, text, true);
+    const content = thoughtContent();
     if (work.steps.length) {
      const thought = el("details", "chat-thought"); thought.dataset.id = `t:${work.id}`;
      const ts = this.workSummary(thought);
@@ -6145,9 +6149,7 @@ class Detail {
    const line = thought.split(/\r?\n/)[0] ?? thought, end = line.indexOf(". ");
    const preview = inlineMarkdown(end < 0 ? line : line.slice(0, end + 1)); preview.className = "thought-preview";
    summary.append(el("strong", "", "Thought"), preview);
-   const text = work.thoughts.join("\n\n"), content = markdown(text);
-   this.bindMessageMenu(content, text, true);
-   details.append(summary, content); group.append(details);
+   details.append(summary, thoughtContent()); group.append(details);
   }
   if (work.steps.length) {
    const details = el("details", "chat-work-steps"); details.dataset.id = `s:${work.id}`;

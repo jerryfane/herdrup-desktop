@@ -16,6 +16,8 @@ mock.module("../src/chatMarkdown", () => ({
   const body = document.createElement("div");
   body.className = "chat-markdown";
   body.textContent = text;
+  // ":::details" is a disclosure without an id of its own.
+  if (text.includes(":::details")) body.append(document.createElement("details"));
   return body;
  },
  inlineMarkdown: (text: string) => {
@@ -333,6 +335,32 @@ test("unchanged poll keeps the same simple work DOM node attached (no rebuild pe
  await settle();
  const workAfter = doc.body.all().find(n => n.className.includes("chat-work-is-simple"))!;
  expect(workAfter).toBe(workBefore);
+});
+
+test("a block opened in a thought stays open when the first step arrives and in the other view (#1608)", async () => {
+ const entries: Record<string, unknown>[] = [
+  { kind: "user", id: "u1", ts_ms: 1_000, text: "Check the numbers" },
+  { kind: "thinking", id: "th1", ts_ms: 1_100, text: "Plan\n:::details Why\nBecause.\n:::" },
+ ];
+ let seq = 0;
+ setupChat(() => makePage({ after: `a${++seq}`, entries }));
+ await page.selectInteraction(target);
+ await settle();
+ const block = () => doc.body.all().find(n => n.className === "chat-markdown" && n.text().startsWith("Plan"))!.all().find(n => n.tagName === "details")!;
+ const first = block();
+ first.open = true;
+
+ entries.push({ kind: "step", id: "s1", ts_ms: 1_200, tool: "read", status: "done" });
+ page.refreshInteraction?.();
+ await settle();
+ expect(doc.body.all().some(n => n.className === "chat-thought")).toBe(true);
+ expect([block() === first, block().open]).toEqual([false, true]);
+
+ changeChatShowDetails(true);
+ await settle();
+ expect(doc.body.all().some(n => n.className === "chat-work-steps")).toBe(true);
+ expect(block().open).toBe(true);
+ changeChatShowDetails(false);
 });
 
 test("regression #1471: thoughts-only row switches between Thinking and Thought when liveness changes", async () => {

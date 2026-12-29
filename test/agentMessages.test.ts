@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, type AgentMessageView } from "../src/agentMessages";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
-import { disclosures, openDisclosures } from "../src/chatTail";
+import { disclosures, drawnRows, openDisclosures } from "../src/chatTail";
 import { groupTranscript, type AgentRow, type ChatRow, type Entry } from "../src/interactionModel";
 import type { GitmootMessage } from "../src/mygo";
 
@@ -164,31 +164,49 @@ test("a note sent again keeps its bubble; its name line opens the new note at th
  expect(opened).toEqual([again]);
 });
 
-test("an opened block in a message stays the open one when an answer with a block joins above it", () => {
- // markdown's ":::details": a disclosure without an id of its own.
- const shown = view({ markdown: () => { const box = document.createElement("div"); box.append(document.createElement("details")); return box; } });
- const arrived = note("n1", part("5", "ci", "One."), part("6", "isim", "Two.")), list = document.createElement("div");
- const draw = (rows: ChatRow[], previous?: HTMLElement) => {
-  const open = openDisclosures(list), node = renderAgentMessages(rows[0] as AgentRow, shown, previous);
-  node.dataset.id = rows[0]!.id; list.replaceChildren(node);
-  for (const [key, d] of disclosures(node, rows[0]!.id)) d.open = open.has(key);
-  return (node as unknown as FakeElement).all().filter(n => n.tagName === "details");
+/** The chat's draw of its message rows: into the rows it shows, or anew, with every block of the
+ *  texts (markdown's ":::details", a disclosure without an id of its own) opened again. */
+function drawing() {
+ const shown = view({ markdown: text => { const box = document.createElement("div"), block = document.createElement("details"); block.title = text; box.append(block); return box; } });
+ const list = document.createElement("div");
+ const blocks = () => (list as unknown as FakeElement).all().filter(n => n.tagName === "details" && n.title);
+ const draw = (rows: ChatRow[], anew = false) => {
+  const open = openDisclosures(list), drawn = drawnRows(list);
+  list.replaceChildren(...rows.filter(row => row.kind !== "work").map(row => {
+   const node = renderAgentMessages(row as AgentRow, shown, anew ? undefined : drawn.get(row.id));
+   node.dataset.id = row.id;
+   for (const [key, d] of disclosures(node, row.id)) d.open = open.has(key);
+   return node;
+  }));
+  return blocks().filter(d => d.open).map(d => d.title);
  };
- const second = draw(rowsOf(arrived))[1]!;
- second.open = true;
+ return { draw, block: (text: string) => blocks().find(d => d.title === text)! };
+}
+
+test("an opened block in a message stays the open one when an answer with a block joins above it", () => {
+ const { draw, block } = drawing(), arrived = note("n1", part("5", "ci", "One."), part("6", "isim", "Two."));
+ draw(rowsOf(arrived));
+ const second = block("Two."); second.open = true;
  const answered = rowsOf(arrived, step("s1", { id: "9", to: "ci", reply_to: "5", text: "Three." }));
- const kept = draw(answered, list.children[0] as HTMLElement);
- expect([kept.map(d => d.open), kept[2] === second]).toEqual([[false, false, true], true]);
- // Drawn anew, without the row it was: the same block.
- expect(draw(answered).map(d => d.open)).toEqual([false, false, true]);
+ expect([draw(answered), block("Two.") === second]).toEqual([["Two."], true]);
+ expect(draw(answered, true)).toEqual(["Two."]);
 });
 
-test("an opened block in a thought keeps its key when a step joins the row before it", () => {
- const row = document.createElement("div"), thought = document.createElement("details"), block = document.createElement("details");
- row.dataset.id = "w1"; thought.dataset.id = "t:w1"; thought.append(block); row.append(thought);
- const key = () => disclosures(row, "w1").find(([, d]) => d === block)![0], before = key();
- const added = document.createElement("details"); added.dataset.id = "s1"; row.insertBefore(added, thought);
- expect(key()).toBe(before);
+test("an opened block stays open when its message moves to another row (#1607)", () => {
+ const { draw, block } = drawing(), one = note("n1", part("5", "ci", "One.", QUIET)), two = note("n2", part("6", "ci", "Two.", QUIET));
+ const quiet = rowsOf(one, two), answered = rowsOf(one, two, step("s1", { id: "9", to: "ci", reply_to: "5", text: "Three." }));
+ expect([quiet.map(row => row.id), answered.filter(row => row.kind === "quiet").map(row => row.id)]).toEqual([["n1"], ["n2"]]);
+ draw(quiet);
+ block("Two.").open = true;
+ expect(draw(answered)).toEqual(["Two."]);
+});
+
+test("texts without a message number keep their own open block", () => {
+ const { draw, block } = drawing(), plain = (id: string, body: string): Entry => ({ kind: "note", id, ts_ms: 1000, source: "gitmoot", body });
+ const rows = rowsOf(plain("n1", "First text."), plain("n2", "Second text."));
+ draw(rows);
+ block("Second text.").open = true;
+ expect(draw(rows, true)).toEqual(["Second text."]);
 });
 
 test("an open quiet fold stays open when an update joins it and when its first one is answered", () => {
