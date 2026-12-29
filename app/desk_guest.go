@@ -83,7 +83,7 @@ func (d *Desk) TakeGuestInvitation() string {
 }
 
 func (d *Desk) guestIdentity() (guest.Identity, error) {
-	return d.guestStore.DeviceIdentity(d.dir)
+	return d.guestStore.DeviceIdentity()
 }
 
 // InspectGuestInvitation reads an invitation for review. A short link's sealed

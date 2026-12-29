@@ -64,7 +64,6 @@ const OWNER_BROWSER_ORIGIN = "owner_browser_origin";
 const refusedHere = (code: string) => code === GUEST_FORBIDDEN || code === OWNER_FORBIDDEN;
 // desk_guest_answers.go guestMenuKeys
 const GUEST_MENU_KEYS = ["Escape", "Space", "Left", "Up", "Down", "Right", "Tab", "Enter"];
-// desk_interaction_compose.go promptWait
 /** A guest's Topics poll while it shows (TopicsModel.pollSeconds): the gate has no event stream. */
 export const TOPICS_GUEST_POLL_MS = 15_000;
 /** desk_topics.go topicsRetry (iOS TopicsDiscoveryBackoff): the waits before the open Inbox asks
@@ -72,6 +71,7 @@ export const TOPICS_GUEST_POLL_MS = 15_000;
  *  app/topics_retry.json (seconds). */
 export const TOPICS_RETRY_MS: readonly number[] = topicsRetrySeconds.map((s) => s * 1000);
 const TOPIC_TOO_LONG = "Messages are limited to 32 KB. Send it in parts.";
+// internal/engine/methods.go PromptWait
 export const PROMPT_WAIT = { timeout_ms: 6000, until: ["working", "idle", "blocked", "done", "unknown"] };
 const UNCONFIRMED_CODES = ["timeout", "agent_prompt_unverifiable", "agent_prompt_stalled", "agent_status_unobserved_after_submit"];
 const UNSUBMITTED_CODE = "agent_prompt_unsubmitted";

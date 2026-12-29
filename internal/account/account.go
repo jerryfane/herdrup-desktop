@@ -522,33 +522,37 @@ func (c *Client) AccessToken(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	if c.access != "" && c.now().Before(c.accessAt) {
-		token := c.access
+	if c.access != "" && !c.now().Before(c.accessAt) {
+		c.access = ""
+	}
+	for c.access == "" {
+		f := c.flight
+		if f == nil {
+			f = &refresh{done: make(chan struct{}), epoch: c.epoch}
+			c.flight = f
+			token := c.saved.RefreshToken
+			go c.refresh(f, token)
+		}
 		c.mu.Unlock()
-		return token, nil
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		if f.err != nil {
+			return "", f.err
+		}
+		c.mu.Lock()
+		if c.epoch != f.epoch || c.saved == nil {
+			c.mu.Unlock()
+			return "", ErrSignedOut
+		}
+		// A 401 can invalidate the new token while refresh still writes the
+		// rotated session. Rejoin or start its successor, not a sign-out.
 	}
-	f := c.flight
-	if f == nil {
-		f = &refresh{done: make(chan struct{}), epoch: c.epoch}
-		c.flight = f
-		token := c.saved.RefreshToken
-		go c.refresh(f, token)
-	}
+	token := c.access
 	c.mu.Unlock()
-	select {
-	case <-f.done:
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	if f.err != nil {
-		return "", f.err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.access == "" {
-		return "", ErrSignedOut
-	}
-	return c.access, nil
+	return token, nil
 }
 
 // InvalidateAccessToken drops a cached access token if it is still current,
