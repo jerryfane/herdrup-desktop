@@ -30,8 +30,8 @@ function endInText(part: string): JobEnd | null {
 const timedOut = (line: string): boolean => /^\[(?:command )?timed out after .*\]$/i.test(line);
 
 /** How the job or jobs of an `async_result` note ended. `outcome` is "unknown" when nothing says
- *  how one of them did, unless another is known to have failed. */
-export function jobWords(entry: Entry): { text: string; outcome: "done" | "failed" | "unknown" } {
+ *  how one of them did, unless another is known to have failed. `ending` is the word for it. */
+export function jobWords(entry: Entry): { text: string; ending: string; outcome: "done" | "failed" | "unknown" } {
  const many = Number(/^(\d+) background jobs\b/i.exec(entry.title ?? "")?.[1] ?? 1);
  const statuses = entry.job_statuses ?? [];
  const parts = many > 1 ? (entry.body ?? "").split(/^── Job [^\n]*$/m).slice(1) : [entry.body ?? ""];
@@ -39,6 +39,7 @@ export function jobWords(entry: Entry): { text: string; outcome: "done" | "faile
  const count = (end: JobEnd): number => ends.filter(e => e === end).length;
  const failed = count("failed"), stopped = count("cancelled"), known = count("completed") + failed + stopped === many;
  const done = known && !stopped, outcome = failed ? "failed" : done ? "done" : "unknown", verb = done ? "finished" : "ended";
- if (many > 1) return { text: `${many} background jobs ${verb}${failed ? `, ${failed} failed` : ""}${stopped ? `, ${stopped} stopped` : ""}`, outcome };
- return { text: `Background job ${failed ? "failed" : stopped ? "stopped" : verb}`, outcome };
+ if (many > 1) return { text: `${many} background jobs ${verb}${failed ? `, ${failed} failed` : ""}${stopped ? `, ${stopped} stopped` : ""}`, ending: verb, outcome };
+ const ending = failed ? "failed" : stopped ? "stopped" : verb;
+ return { text: `Background job ${ending}`, ending, outcome };
 }

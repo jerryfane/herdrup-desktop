@@ -807,7 +807,7 @@ export type AgentRow = SentRow | { kind: "messages"; id: string; entry: Entry; e
 export interface GroupRow { kind: "group"; id: string; rows: Exclude<AgentRow, GroupRow>[] }
 /** What a background job reported while it ran, oldest first, and the note that tells its end once
  *  there is one. `startMs` is 0 where the chat does not hold the step that started it. */
-export interface JobRow { kind: "job"; id: string; name: string; reports: Entry[]; end?: Entry; startMs: number; running: boolean }
+export interface JobRow { kind: "job"; id: string; name: string; reports: Entry[]; end?: Entry; startMs: number; endMs?: number; running: boolean }
 /** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own,
  *  transcriptRows (jobTimeline.ts) the jobs'. */
 export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow | JobRow;
