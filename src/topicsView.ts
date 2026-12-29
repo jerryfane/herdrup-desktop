@@ -9,7 +9,7 @@ import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
-import { agentMessageRows, agentRowSignature, type AgentMessageView } from "./agentMessages";
+import { agentMessageRows, agentRowSignature, isAgentRow, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
@@ -26,7 +26,7 @@ import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import { tooltip } from "./tooltip";
 import { setPillVisible } from "./motion";
-import { chatShowDetails } from "./chatPreference";
+import { chatShowDetails, foldAgentMessages } from "./chatPreference";
 import { liveStepLabel, shouldHideWorkingFooter, unshownWorking } from "./activityWords";
 import { barButton, barCapsule } from "./bars";
 
@@ -1488,14 +1488,14 @@ class TopicChat {
   const now = new Date();
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
   const showDetails = chatShowDetails();
-  const rows = agentMessageRows(groupTranscript(this.entries, page?.working));
+  const rows = agentMessageRows(groupTranscript(this.entries, page?.working), foldAgentMessages());
   const freeWorking = unshownWorking(rows, working, page?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const nodes = rows.map(row => {
    const rowLive = row.kind === "work" && row.live && working;
    const rowWorking = rowLive && !showDetails ? freeWorking : null;
    const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
-    : row.kind === "messages" || row.kind === "sent" || row.kind === "quiet" ? agentRowSignature(row, this.host.agentMessageView(this.unfolded)) : rowShown(row, now));
+    : isAgentRow(row) ? agentRowSignature(row, this.host.agentMessageView(this.unfolded)) : rowShown(row, now));
    const old = kept.get(row.id);
    if (old?.dataset.signature === signature) return old;
    const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id, rowWorking, old);

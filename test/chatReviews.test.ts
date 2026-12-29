@@ -475,7 +475,7 @@ test("a read with nothing new keeps the drawn sheet, and a refusal for good stop
  }
 });
 
-test("an open quiet fold opens no other disclosure when the sheet is drawn again", async () => {
+test("an open fold of agent messages opens no other disclosure when the sheet is drawn again", async () => {
  const running: TranscriptReview = {
   run_id: "run-7", repo: "jerryfane/herdr", pull_request: 7, status: "running", location: "remote",
   requested_ms: Date.now() - 10_000, has_transcript: true,
@@ -491,7 +491,7 @@ test("an open quiet fold opens no other disclosure when the sheet is drawn again
   timers.held.length = 0;
   root.all().find(n => n.classList.contains("chat-review-row"))!.click();
   await settle();
-  const fold = reviewSheet()!.all().find(n => n.classList.contains("chat-quiet"))!;
+  const fold = reviewSheet()!.all().find(n => n.classList.contains("chat-group"))!;
   fold.open = true; fold.dispatchEvent(new Event("toggle"));
   // What markdown's ":::details" draws: a disclosure without an id of its own.
   const closed = doc.createElement("details");

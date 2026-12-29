@@ -11,7 +11,7 @@ import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./chatBoard.css";
-import { agentMascot, agentMessageRows, agentRowSignature, renderAgentMessages, rowsFrom, type AgentMessageView } from "./agentMessages";
+import { agentMascot, agentMessageRows, agentRowSignature, isAgentRow, renderAgentMessages, rowsFrom, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { avatarFace } from "./avatars";
 import { initialTile } from "./faces";
@@ -51,7 +51,8 @@ import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory, writeResetHistory } from "./terminalHistory";
 import { animateHeight, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
-import { changeChatShowDetails, chatShowDetails, defaultChatMode, keepChatToolsOpen, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
+import { changeChatShowDetails, changeFoldAgentMessages, chatShowDetails, defaultChatMode, foldAgentMessages, keepChatToolsOpen, onChatShowDetailsChanged, onFoldAgentMessagesChanged, type ChatMode } from "./chatPreference";
+import { jobWords } from "./chatJob";
 import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps, unshownWorking } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
@@ -104,7 +105,6 @@ import { menuSelectionReader } from "./selectionCopy";
 
 const noteStyles: Record<string, { label: string; symbol: string; icon?: string }> = {
  gitmoot: { label: "Gitmoot", symbol: "envelope", icon: envelopeIcon },
- async_result: { label: "Async result", symbol: "tray.and.arrow.down" },
  advisor: { label: "Advisor", symbol: "lightbulb", icon: lightbulbIcon },
  other: { label: "Agent", symbol: "bell", icon: bellIcon },
 };
@@ -240,6 +240,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  });
  onTextSizeChanged(() => current?.resizeText());
  onChatShowDetailsChanged(() => current?.refreshShowDetails());
+ onFoldAgentMessagesChanged(() => current?.refreshShowDetails());
  window.addEventListener("keydown", event => {
   if (!current || root.hidden) return;
   if ((event.metaKey || event.ctrlKey) && !event.altKey && ["=", "+", "-", "0"].includes(event.key)) {
@@ -1874,7 +1875,7 @@ class Detail {
    canShare: !this.plainTerminal && !view.shareUnsupported && sharesAgent(view.guest, this.ownerScope),
    ...(canPromptHistory ? { canPromptHistory: true } : {}),
    ...(canNewTerminal ? { canNewTerminal: true } : {}),
-   ...(!this.plainTerminal && this.mode === "chat" ? { inChat: true, showDetails: chatShowDetails() } : {}),
+   ...(!this.plainTerminal && this.mode === "chat" ? { inChat: true, showDetails: chatShowDetails(), foldAgentMessages: foldAgentMessages() } : {}),
   }).catch(error => { if (!this.disposed) this.setStatus(errorText(error)); });
  }
  /** Carries out the ••• item Go reports (HerdrApp.swift 6227-6281); the sheet an item opens is
@@ -1894,6 +1895,7 @@ class Detail {
    case "text-decrease": this.changeTextSize(this.textSurface(), -1); break;
    case "text-reset": this.changeTextSize(this.textSurface(), "reset"); break;
    case "toggle-details": changeChatShowDetails(!chatShowDetails()); break;
+   case "toggle-agent-messages": changeFoldAgentMessages(!foldAgentMessages()); break;
    case "prompt-history":
     if (this.chatAvailable && this.opensAgentDetails() && this.more) this.openAgentPromptHistory(this.more);
     break;
@@ -4807,7 +4809,7 @@ class Detail {
  }
  /** The Inbox's rows: the transcript's, with the agent's topic suggestions (herdrup #788). */
  chatRows(entries = this.entries): (ChatRow | SuggestionRow)[] {
-  return inboxRows(agentMessageRows(groupTranscript(entries, this.chat?.working)), this.listedSuggestions, this.settledSuggestions);
+  return inboxRows(agentMessageRows(groupTranscript(entries, this.chat?.working), foldAgentMessages()), this.listedSuggestions, this.settledSuggestions);
  }
  /** A suggestion's card or line, or the "<Title> starts here" mark (ChatTopicSuggestion.swift).
   *  Owner picks 2026-11-24: the card is Before's (1182f1e4) outlined card with the message count's
@@ -4943,7 +4945,7 @@ class Detail {
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
-    : row.kind === "messages" || row.kind === "sent" || row.kind === "quiet" ? agentRowSignature(row, this.agentMessageView(this.unfoldedRelays))
+    : isAgentRow(row) ? agentRowSignature(row, this.agentMessageView(this.unfoldedRelays))
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
    let capturedFocus: AskCardFocus | null = null;
@@ -5976,7 +5978,7 @@ class Detail {
     const expanded = openDisclosures(messages);
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
+    const nodes = agentMessageRows(groupTranscript(entries, page?.working), foldAgentMessages()).map(row => {
      const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
@@ -6058,7 +6060,7 @@ class Detail {
     const expanded = openDisclosures(messages);
     const subagentLive = !!page?.working && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
+    const nodes = agentMessageRows(groupTranscript(entries, page?.working), foldAgentMessages()).map(row => {
      const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
@@ -6438,7 +6440,21 @@ class Detail {
  private isSharedGuest(): boolean {
   return !!this.view?.guest && !opensOwnerDetails(true, this.ownerScope);
  }
+ /** A background job's result: one line that says how it ended; a press shows what it wrote. */
+ private renderJob(entry: Entry): HTMLElement {
+  const words = jobWords(entry), card = button("", () => this.openNote(entry, words.text, "Background job"));
+  card.className = "chat-message chat-job";
+  const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  mark.setAttribute("viewBox", "0 0 16 16"); mark.setAttribute("aria-hidden", "true");
+  for (const [name, value] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.5"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["d", words.failed ? "M4 4l8 8M12 4l-8 8" : "M3.2 8.6l3 3 6.6-7"]] as const) path.setAttribute(name, value);
+  mark.append(path);
+  const chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
+  card.append(mark, el("span", "", words.text));
+  if (entry.ts_ms > 0) card.append(el("span", "", new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })));
+  card.append(chevron); return card;
+ }
  renderNote(entry: Entry): HTMLElement {
+  if (entry.source === "async_result") return this.renderJob(entry);
   const style = noteStyles[entry.source ?? "other"] ?? noteStyles.other!;
   const icon = el("span", "chat-note-icon"); icon.setAttribute("aria-hidden", "true");
   if (appleSymbols() || !style.icon) {
@@ -6498,7 +6514,10 @@ class Detail {
   const header = el("header"); header.append(el("strong", "", "Note"), button("Done", () => dialog.close()));
   const content = el("div", "chat-note-content");
   const context = el("details", "chat-question-context");
-  context.append(el("summary", "", "Show context"), markdown(entry.body ?? ""));
+  // A job's line does not say which one it was: its command heads what it wrote.
+  const job = entry.source === "async_result";
+  if (job) context.open = true;
+  context.append(el("summary", "", "Show context"), ...(job ? [el("p", "", entry.title ?? "")] : []), markdown(entry.body ?? ""));
   content.append(el("h2", "", title), el("p", "chat-note-kicker", source.toUpperCase()), context);
   dialog.append(header, content); document.body.append(dialog); this.noteSheet = dialog;
   dialog.addEventListener("close", () => {

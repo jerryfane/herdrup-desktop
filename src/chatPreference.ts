@@ -25,6 +25,26 @@ export function changeKeepChatToolsOpen(open: boolean) {
   localStorage.setItem(KEEP_TOOLS_OPEN_KEY, String(open));
 }
 
+const FOLD_AGENTS_KEY = "chat.foldAgentMessages";
+const foldAgentsListeners = new Set<(fold: boolean) => void>();
+
+/** Whether a run of agents' messages shows as one line until opened: the default (owner
+ *  2026-12-29). */
+export function foldAgentMessages(): boolean {
+  try { return localStorage.getItem(FOLD_AGENTS_KEY) !== "false"; }
+  catch { return true; }
+}
+
+export function changeFoldAgentMessages(fold: boolean) {
+  localStorage.setItem(FOLD_AGENTS_KEY, String(fold));
+  for (const listener of foldAgentsListeners) listener(fold);
+}
+
+export function onFoldAgentMessagesChanged(listener: (fold: boolean) => void): () => void {
+  foldAgentsListeners.add(listener);
+  return () => { foldAgentsListeners.delete(listener); };
+}
+
 const SHOW_DETAILS_KEY = "chat.showDetails";
 const showDetailsListeners = new Set<(show: boolean) => void>();
 

@@ -40,14 +40,27 @@ button.chat-agent-meta { cursor: pointer; }
 .chat-quiet > summary::-webkit-details-marker { display: none; }
 .chat-quiet > summary:hover { color: var(--color-text); }
 .chat-quiet > .chat-agent { margin-top: 8px; }
-.chat-quiet .chat-agent-face { width: 20px; height: 20px; }
-.chat-quiet .chat-agent-bubble { background: none; color: var(--color-text-dim); font-size: calc(14px * var(--chat-text-scale, 1)); }
+:is(.chat-quiet, .chat-quiet-lines) .chat-agent-face { width: 20px; height: 20px; }
+:is(.chat-quiet, .chat-quiet-lines) .chat-agent-bubble { background: none; color: var(--color-text-dim); font-size: calc(14px * var(--chat-text-scale, 1)); }
+/* A run of agents' messages as one line (owner 2026-12-29, design 1), and a background job's. */
+.chat-group > summary, .agent-detail .chat-job, .subagent-sheet .chat-job { display: flex; align-items: center; gap: 8px; min-height: 36px; border-radius: var(--radius-control); color: var(--color-text-dim); font: 400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); text-align: left; cursor: pointer; }
+.chat-group > summary { list-style: none; user-select: none; }
+.chat-group > summary::-webkit-details-marker { display: none; }
+.chat-group > summary:hover, .agent-detail .chat-job:hover, .subagent-sheet .chat-job:hover { color: var(--color-text); }
+.chat-group > summary .chat-agent-face { width: 22px; height: 22px; }
+.chat-group-words { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-group-words b { margin-right: 4px; color: var(--color-text); font-weight: 600; }
+.chat-group > .chat-agents { margin: 8px 0 0; }
+.chat-group > .chat-agents:has(> .goes-on:first-child) { margin-top: 4px; }
+.agent-detail .chat-job, .subagent-sheet .chat-job { gap: 7px; padding: 0; border: 0; background: none; }
+.chat-job > svg { flex: none; width: 15px; height: 15px; }
+.chat-job > .chat-quiet-chevron { margin: 0 3px 0 0; transform: rotate(-45deg); }
 .chat-quiet-faces { display: flex; }
 .chat-quiet-faces > .chat-agent-face + .chat-agent-face { margin-left: -6px; }
 .chat-quiet-faces > .chat-agent-face { border-radius: 50%; box-shadow: 0 0 0 2px var(--color-ground-machine); background: var(--color-ground-machine); }
 .chat-quiet-chevron, .chat-status-chevron { flex: none; box-sizing: border-box; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transition: transform var(--motion-quick-duration) var(--motion-quick-ease); }
 .chat-quiet-chevron { margin: -4px 3px 0; transform: rotate(45deg); }
-.chat-quiet[open] > summary > .chat-quiet-chevron { margin-top: 3px; transform: rotate(-135deg); }
+.chat-fold[open]:not([data-closing]) > summary > .chat-quiet-chevron { margin-top: 3px; transform: rotate(-135deg); }
 
 /* The line lies over the chat's foot, right above the text box; the chat ends above it. */
 .interaction-body { --status-line: 0px; }

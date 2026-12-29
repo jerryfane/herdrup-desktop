@@ -216,14 +216,15 @@ function isDetailsElement(target: EventTarget | null): target is HTMLDetailsElem
 }
 
 /** Every <details> under `root` opens and closes with ChatView's disclosure motion
- *  (`withAnimation(.easeInOut(duration: 0.15))`, ChatView.swift 1051/1116). */
+ *  (`withAnimation(.easeInOut(duration: 0.15))`, ChatView.swift 1051/1116), except the ones that
+ *  move themselves (agentMessages.ts agentFold). */
 export function animateDisclosures(root: HTMLElement) {
   if (wiredDisclosures.has(root)) return;
   wiredDisclosures.add(root);
   const before = new WeakMap<HTMLDetailsElement, number>();
   const capture = (target: EventTarget | null) => {
     const details = detailsForSummaryTarget(target);
-    if (details) before.set(details, details.getBoundingClientRect().height);
+    if (details && details.dataset?.selfKept === undefined) before.set(details, details.getBoundingClientRect().height);
   };
   root.addEventListener("click", event => capture(event.target), true);
   root.addEventListener("keydown", event => {

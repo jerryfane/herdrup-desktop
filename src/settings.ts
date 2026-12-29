@@ -4,7 +4,7 @@ import { changeTextSize, changeUIFontScale, onTextSizeChanged, textSize, uiFontS
 import { predictionMode, changePredictionMode } from "./typingPreference";
 import type { PredictionMode } from "./predictiveEcho";
 import { typingLatency, latencyLines } from "./typingLatency";
-import { chatModeOf, defaultChatMode, changeDefaultChatMode, chatShowDetails, changeChatShowDetails, onChatShowDetailsChanged, keepChatToolsOpen, changeKeepChatToolsOpen } from "./chatPreference";
+import { chatModeOf, defaultChatMode, changeDefaultChatMode, chatShowDetails, changeChatShowDetails, onChatShowDetailsChanged, foldAgentMessages, changeFoldAgentMessages, onFoldAgentMessagesChanged, keepChatToolsOpen, changeKeepChatToolsOpen } from "./chatPreference";
 import { AccountSettings } from "./settingsAccounts";
 import { ACCOUNT_TITLE, HerdrUpAccountPanel } from "./herdrupAccount";
 import accountIcon from "../third_party/phosphor/web/key.svg?url";
@@ -432,6 +432,8 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       "Open the right panel in every agent chat when it fits beside the conversation.", keepChatToolsOpen, changeKeepChatToolsOpen);
     const showDetailsRow = chatSwitch("settings-show-details", "doc.text", "Show details",
       "Show every step, command and path in chat.", chatShowDetails, changeChatShowDetails);
+    const foldAgentsRow = chatSwitch("settings-fold-agent-messages", "text.bubble", "Fold agent messages",
+      "Show messages between agents as one line until you open it.", foldAgentMessages, changeFoldAgentMessages);
     const typingRow = el("label", "settings-row settings-chat-preference"), typingLines = el("span", "settings-row-lines");
     typingLines.append(el("span", "settings-row-label", "Instant typing"), el("span", "settings-row-subtitle", "Shows keystrokes before the server replies."));
     const typingChoice = el("select", "settings-choice"); typingChoice.setAttribute("aria-label", "Instant typing"); typingChoice.id = "settings-instant-typing";
@@ -458,7 +460,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const herd = share
       ? share.connectOwn ? group("YOUR OWN MACHINE", [row("Connect your own machine", "plus.circle", () => share?.connectOwn?.())]) : null
       : herdRows.length ? group("YOUR HERD", herdRows) : null;
-    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, ...(host.chatPreferences ? [chatPreferenceRow, keepToolsRow, showDetailsRow] : []), ...(host.guestPrompts ? [guestPrompts.root] : [])]), group("HELP", [
+    index.replaceChildren(card, suggestions, ...(herdrupAccountShown ? [group(ACCOUNT_TITLE.toUpperCase(), [herdrupAccountRow])] : []), ...(herd ? [herd] : []), group("PREFERENCES", [sizing, ...(voice ? [voiceRow] : []), ...(mcp ? [mcpRow] : []), typingRow, ...(host.chatPreferences ? [chatPreferenceRow, keepToolsRow, showDetailsRow, foldAgentsRow] : []), ...(host.guestPrompts ? [guestPrompts.root] : [])]), group("HELP", [
       ...(share ? [] : [latencyRow]),
       link("Report a bug or request a feature", "exclamationmark.bubble", "https://github.com/themartianapp/herdrup/issues"),
     ]), group("ABOUT", [
@@ -741,6 +743,10 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       guests.setMachines(name(), statuses, peers);
       if (selected === "machines") renderPage();
     }).catch(error => { if (at === generation) report(error); });
+  });
+  onFoldAgentMessagesChanged(fold => {
+    const toggle = index.querySelector<HTMLInputElement>("#settings-fold-agent-messages");
+    if (toggle) toggle.checked = fold;
   });
   onTextSizeChanged(() => {
     textSizeSummary.textContent = formatTextSizeSummary();

@@ -47,7 +47,7 @@ function enter(node: HTMLElement, from: Keyframe, order: number) {
  *  joining a line that stood comes alone. */
 export function enterMessage(line: HTMLElement, order = 0) {
  if (motionMode() === "still") return;
- for (const part of line.classList.contains("chat-agent-bubble") ? [line] : line.children) {
+ for (const part of line.classList.contains("chat-agent-bubble") || line.classList.contains("chat-fold") ? [line] : line.children) {
   if (!(part instanceof HTMLElement)) continue;
   enter(part, { transform: part.classList.contains("chat-agent-face") ? "scale(0.5)" : "translateY(12px) scale(0.96)" }, order);
  }

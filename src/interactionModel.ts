@@ -798,7 +798,10 @@ export interface IncomingMessage { id: string; from?: string; text?: string; tru
 export interface Exchange { from?: string; messages: IncomingMessage[]; answers: SentRow["items"] }
 /** The rows agentMessages.ts makes and draws. */
 export type AgentRow = SentRow | { kind: "messages"; id: string; entry: Entry; exchanges: Exchange[]; /** Its first sender also wrote the row above, just before. */ goesOn?: boolean }
- | { kind: "quiet"; id: string; items: { message: IncomingMessage; entry: Entry }[] };
+ | { kind: "quiet"; id: string; items: { message: IncomingMessage; entry: Entry }[] }
+ | GroupRow;
+/** A run of agents' messages the chat shows as one line until it is opened. */
+export interface GroupRow { kind: "group"; id: string; rows: Exclude<AgentRow, GroupRow>[] }
 /** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own. */
 export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow;
 

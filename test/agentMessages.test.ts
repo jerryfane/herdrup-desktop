@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
-import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
+import { agentMascot, agentMessageRows, foldedText, groupWords, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
+import { jobWords } from "../src/chatJob";
 import { arrivedRows } from "../src/chatMotion";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
 import { disclosures, drawnRows, openDisclosures } from "../src/chatTail";
-import { groupTranscript, type AgentRow, type ChatRow, type Entry } from "../src/interactionModel";
+import { groupTranscript, type AgentRow, type ChatRow, type Entry, type GroupRow } from "../src/interactionModel";
 import type { GitmootMessage } from "../src/mygo";
 
 const doc = new FakeDocument();
@@ -284,6 +285,45 @@ test("an open quiet fold stays open when an update joins it and when its first o
  expect(rest.open).toBe(true);
  rest.open = false; rest.dispatchEvent(new Event("toggle"));
  expect((find(renderAgentMessages(answered[1] as AgentRow, shown), "chat-quiet")[0] as FakeElement).open).toBe(false);
+});
+
+test("folded, a run of agent messages is one line that names who wrote; anything else ends the run", () => {
+ const rows = agentMessageRows(groupTranscript([
+  note("n1", part("1", "ci", "One."), part("2", "isim", "Two.", QUIET)), note("n2", part("3", "ci", "Three.")),
+  step("s1", { id: "9", to: "ci", reply_to: "3", text: "Thanks." }, { id: "10", to: "jarvis", text: "Done." }), note("n3", part("4", "isim", "[org:directive-ack id=4 by=isim]")),
+ ]), true);
+ expect(rows.map(row => row.kind)).toEqual(["group", "work", "group"]);
+ const said = (row: GroupRow) => { const { count, who } = groupWords(row, "me", m => m.from!); return [count, who]; };
+ expect(said(rows[0] as GroupRow)).toEqual(["4 messages", "with ci and isim"]);
+ // What the agent wrote itself after its work joins the run that follows.
+ expect(said(rows[2] as GroupRow)).toEqual(["2 messages", "with isim"]);
+ const lone = (...entries: Entry[]) => said(agentMessageRows(groupTranscript(entries), true).find(row => row.kind === "group") as GroupRow);
+ expect(lone(note("n4", part("5", "isim", "[org:directive-ack id=4 by=isim]")))).toEqual(["", "isim accepted the task"]);
+ expect(lone(note("n5", part("6", "a", "1."), part("7", "b", "2."), part("8", "c", "3."), part("9", "d", "4.")))).toEqual(["4 messages", "from a, b and 2 more"]);
+ expect(lone(step("s2", { id: "11", to: "jarvis", text: "Done." }))).toEqual(["1 message", "to jarvis"]);
+});
+
+test("an open group stays open when a message joins it, and its bubbles stay the same elements", () => {
+ const shown = view(), row = (...entries: Entry[]) => agentMessageRows(groupTranscript(entries), true)[0] as AgentRow;
+ const one = note("n1", part("1", "ci", "One.")), two = note("n2", part("2", "isim", "Two."));
+ const node = renderAgentMessages(row(one), shown) as unknown as FakeElement, fold = find(node, "chat-group")[0] as FakeElement;
+ expect(fold.open).toBe(false);
+ fold.open = true; fold.dispatchEvent(new Event("toggle"));
+ const bubble = find(node, "chat-agent-bubble")[0];
+ renderAgentMessages(row(one, two), shown, node as unknown as HTMLElement);
+ expect([find(node, "chat-group")[0] === fold, fold.open, find(node, "chat-agent-bubble").length, find(node, "chat-agent-bubble")[0] === bubble]).toEqual([true, true, 2, true]);
+ const words = find(node, "chat-group-words")[0] as FakeElement;
+ expect([words.text().includes("2 messages"), words.text().includes("from ci and isim")]).toEqual([true, true]);
+ // Drawn anew (the chat reopened its page): still open.
+ expect((find(renderAgentMessages(row(one, two), shown), "chat-group")[0] as FakeElement).open).toBe(true);
+});
+
+test("a background job's line says how it ended", () => {
+ const job = (title: string, body: string) => jobWords({ kind: "note", id: "j", ts_ms: 1, source: "async_result", title, body } as Entry);
+ const lead = "Resume your work using the result below.\n";
+ expect(job("Background job a (…) has completed.", `${lead}exit 0\nexit 1`)).toEqual({ text: "Background job finished", failed: false });
+ expect(job("Background job a (…) has completed.", `${lead}exit 101\nerror`)).toEqual({ text: "Background job failed", failed: true });
+ expect(job("2 background jobs have completed.", `── Job a (x)\nexit 0\nok\n── Job b (y)\nexit 2\nno`)).toEqual({ text: "2 background jobs finished, 1 failed", failed: true });
 });
 
 const facts = (over: Partial<ChatStatusFacts>): ChatStatusFacts => ({ working: true, asking: false, plan: [], agents: [], reviews: [], checks: [], ...over });
