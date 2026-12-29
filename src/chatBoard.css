@@ -25,6 +25,7 @@ button.chat-agent-meta { cursor: pointer; }
 .chat-agent.own .chat-agent-bubble { background: none; }
 .chat-agent-text[hidden], .chat-agent-more[hidden], .chat-agent-note[hidden] { display: none; }
 .chat-agent-text > .chat-markdown { font-size: inherit; }
+.chat-agent-text > .chat-markdown[hidden] { display: none; }
 .chat-agent-text > .chat-markdown > :first-child { margin-top: 0; }
 .chat-agent-text > .chat-markdown > :last-child { margin-bottom: 0; }
 .agent-detail .chat-agent-more, .subagent-sheet .chat-agent-more { min-height: 28px; padding: 4px 8px 0 0; border: 0; border-radius: 0; background: none; color: var(--color-text-dim); font: 500 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); cursor: pointer; }

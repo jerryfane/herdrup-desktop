@@ -148,14 +148,12 @@ export function agentMascot(name: string): string {
  return MASCOTS[hash % MASCOTS.length]!;
 }
 
-/** The text a bubble shows folded: one paragraph without markdown's marks, cut between words, and
- *  the `rest` it leaves out. */
-export function foldedText(text: string): { text: string; folded: boolean; rest: string } {
+/** The text a bubble shows folded: one paragraph without markdown's marks, cut between words. */
+export function foldedText(text: string): { text: string; folded: boolean } {
  const plain = text.replace(/```\w*|\*\*|`/g, "").replace(/^\s{0,3}(#{1,6}|>)\s+/gm, "").replace(/\s+/g, " ").trim();
- if (plain.length <= FOLD_AT + FOLD_SLACK) return { text: plain, folded: false, rest: "" };
+ if (plain.length <= FOLD_AT + FOLD_SLACK) return { text: plain, folded: false };
  const space = plain.lastIndexOf(" ", FOLD_AT);
- const start = plain.slice(0, space > FOLD_AT / 2 ? space : FOLD_AT).replace(/[\s,;:.–-]+$/, "");
- return { text: start, folded: true, rest: plain.slice(start.length) };
+ return { text: `${plain.slice(0, space > FOLD_AT / 2 ? space : FOLD_AT).replace(/[\s,;:.–-]+$/, "")}…`, folded: true };
 }
 
 /** A chat that holds still while a bubble or a fold in it changes its size. */
@@ -221,6 +219,10 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
  const toggle = el("button", "chat-agent-more"); toggle.type = "button";
  const note = el("p", "chat-agent-note"); note.setAttribute("role", "status");
  let stopResize: (() => void) | undefined;
+ // The text as it reads open. Folded it stays in the page, hidden behind the short one, so Find
+ // (chatFind.ts) counts the same matches either way, and their marks outlive the opening.
+ let opened: HTMLElement | undefined, openedText = "";
+ const preview = el("span", "chat-agent-preview");
  const draw = () => {
   stopResize?.(); stopResize = undefined;
   const full = whole(), open = view.unfolded.has(key);
@@ -228,12 +230,13 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   const short = foldedText(said.text);
   const cut = short.folded || full === undefined;
   mark.textContent = said.mark ?? ""; mark.hidden = !said.mark;
-  if (full !== undefined && (open || !cut)) body.replaceChildren(view.markdown(said.text));
-  else if (!short.folded) body.replaceChildren(short.text);
+  if (full === undefined && !short.folded) body.replaceChildren(short.text);
   else {
-   // The rest stays in the page, hidden, where Find reads on past the dots (chatFind.ts).
-   const rest = el("span", "chat-agent-rest", short.rest); rest.hidden = true;
-   body.replaceChildren(short.text, el("span", "chat-agent-dots", "…"), rest);
+   if (!opened || openedText !== said.text) { opened = view.markdown(said.text); openedText = said.text; }
+   if (opened.parentElement !== body) body.replaceChildren(opened);
+   opened.hidden = cut && !(open && full !== undefined);
+   preview.textContent = short.text; preview.hidden = false;
+   if (opened.hidden) body.prepend(preview); else preview.remove();
   }
   body.hidden = !short.text;
   toggle.hidden = !cut || (full === undefined && !view.load);
@@ -252,15 +255,15 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   const opening = view.unfolded.has(key);
   const hold = view.hold?.(opening);
   if (!chatMoves()) { draw(); fadeIn(body); hold?.over(body); return; }
-  const from = box.getBoundingClientRect(), before = [...body.childNodes], wasFolded = box.dataset.folded;
+  const from = box.getBoundingClientRect(), wasFolded = box.dataset.folded;
   draw();
   const to = box.getBoundingClientRect();
   if (to.height >= from.height) { stopResize = resizeBubble(box, from, to, () => hold?.over(body)); fadeIn(toggle); return; }
   // Folding, the whole text stays until the bubble has its small size.
-  const after = [...body.childNodes], folded = box.dataset.folded;
-  body.replaceChildren(...before); box.dataset.folded = wasFolded;
+  const folded = box.dataset.folded, showOpened = (shown: boolean) => { if (opened) opened.hidden = !shown; preview.hidden = shown; };
+  showOpened(true); box.dataset.folded = wasFolded;
   hold?.measured();
-  stopResize = resizeBubble(box, from, to, () => { body.replaceChildren(...after); box.dataset.folded = folded; fadeIn(toggle); hold?.over(body); });
+  stopResize = resizeBubble(box, from, to, () => { showOpened(false); box.dataset.folded = folded; fadeIn(toggle); hold?.over(body); });
  };
  const read = (asked = false) => {
   if (busy || !view.load || !message.id) return;
@@ -271,10 +274,11 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
   if (view.unfolded.has(key) && whole() !== undefined) view.unfolded.delete(key); else view.unfolded.add(key);
   if (whole() === undefined) read(true); else resize();
  };
- // Find's match is in the hidden rest: the bubble opens, or shows the rest of a start it has not read whole.
+ // Find goes to a match in the hidden text: the bubble opens, or shows all it has of a message it has not read whole.
  box.addEventListener("beforematch", () => {
   if (whole() !== undefined) { view.unfolded.add(key); draw(); return; }
-  for (const part of body.children) (part as HTMLElement).hidden = part.classList.contains("chat-agent-dots");
+  if (opened) opened.hidden = false;
+  preview.remove(); box.dataset.folded = "false";
  });
  box.append(mark, body, toggle, note);
  draw();
