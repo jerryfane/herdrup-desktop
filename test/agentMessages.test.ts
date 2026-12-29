@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
-import { agentMascot, agentMessageRows, foldedText, groupWords, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
+import { agentMascot, agentMessageRows, foldedText, groupWords, isOwnSent, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
 import { jobWords } from "../src/chatJob";
 import { arrivedRows, movedByReader } from "../src/chatMotion";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
@@ -296,11 +296,28 @@ test("folded, a run of agent messages is one line that names who wrote; anything
  const said = (row: GroupRow) => { const { count, who } = groupWords(row, "me", m => m.from!); return [count, who]; };
  expect(said(rows[0] as GroupRow)).toEqual(["4 messages", "with ci and isim"]);
  // What the agent wrote itself after its work joins the run that follows.
- expect(said(rows[2] as GroupRow)).toEqual(["2 messages", "with isim"]);
+ expect(said(rows[2] as GroupRow)).toEqual(["2 messages", "with isim and jarvis"]);
  const lone = (...entries: Entry[]) => said(agentMessageRows(groupTranscript(entries), true).find(row => row.kind === "group") as GroupRow);
  expect(lone(note("n4", part("5", "isim", "[org:directive-ack id=4 by=isim]")))).toEqual(["", "isim accepted the task"]);
  expect(lone(note("n5", part("6", "a", "1."), part("7", "b", "2."), part("8", "c", "3."), part("9", "d", "4.")))).toEqual(["4 messages", "from a, b and 2 more"]);
  expect(lone(step("s2", { id: "11", to: "jarvis", text: "Done." }))).toEqual(["1 message", "to jarvis"]);
+});
+
+test("a message the agent sent while it works leaves the live work line the chat's last word, folded or not", () => {
+ const entries = groupTranscript([step("s1", { id: "9", to: "jarvis", text: "Done." })]);
+ for (const folded of [false, true]) expect(agentMessageRows(entries, folded).findLast(row => !isOwnSent(row))?.kind).toBe("work");
+ const answered = agentMessageRows(groupTranscript([note("n1", part("1", "ci", "One.")), step("s1", { id: "9", to: "jarvis", text: "Done." })]), true);
+ expect(isOwnSent(answered[0]!)).toBe(false);
+});
+
+test("opening a group opens no other: not one with another unreadable note, nor one that names a message again", () => {
+ const groups = (...entries: Entry[]) => agentMessageRows(groupTranscript(entries), true).filter(row => row.kind === "group") as AgentRow[];
+ for (const [first, second] of [[part("", "ci", "One."), part("", "isim", "Two.")], [part("7", "ci", "One."), part("7", "ci", "One.")]] as const) {
+  const shown = view();
+  const fold = find(renderAgentMessages(groups(note("n1", first))[0]!, shown), "chat-group")[0] as FakeElement;
+  fold.open = true; fold.dispatchEvent(new Event("toggle"));
+  expect((find(renderAgentMessages(groups(note("n2", second))[0]!, shown), "chat-group")[0] as FakeElement).open).toBe(false);
+ }
 });
 
 test("an open group stays open when a message joins it, and its bubbles stay the same elements", () => {
@@ -318,12 +335,24 @@ test("an open group stays open when a message joins it, and its bubbles stay the
  expect((find(renderAgentMessages(row(one, two), shown), "chat-group")[0] as FakeElement).open).toBe(true);
 });
 
-test("a background job's line says how it ended", () => {
- const job = (title: string, body: string) => jobWords({ kind: "note", id: "j", ts_ms: 1, source: "async_result", title, body } as Entry);
- const lead = "Resume your work using the result below.\n";
- expect(job("Background job a (…) has completed.", `${lead}exit 0\nexit 1`)).toEqual({ text: "Background job finished", failed: false });
- expect(job("Background job a (…) has completed.", `${lead}exit 101\nerror`)).toEqual({ text: "Background job failed", failed: true });
- expect(job("2 background jobs have completed.", `── Job a (x)\nexit 0\nok\n── Job b (y)\nexit 2\nno`)).toEqual({ text: "2 background jobs finished, 1 failed", failed: true });
+test("a background job's line says how it ended, and claims nothing its cut note no longer tells", () => {
+ const job = (title: string, body: string) => { const { text, outcome } = jobWords({ kind: "note", id: "j", ts_ms: 1, source: "async_result", title, body } as Entry); return [text, outcome]; };
+ const one = "Background job a (…) has completed.", two = "2 background jobs have completed. Resume your work using the results below.";
+ const lead = "Resume your work using the result below.\n", long = `${"x".repeat(3999)}…`;
+ // A command left running says its code first.
+ expect(job(one, `${lead}exit 0\nexit 1`)).toEqual(["Background job finished", "done"]);
+ expect(job(one, `${lead}exit 101\nerror`)).toEqual(["Background job failed", "failed"]);
+ // Any other says it last, and only when it failed.
+ expect(job(one, `${lead}cancelled\n\n\n[took 82.10s]\n[ended by exit/errexit]\n[next call: cwd → /root]\n\n[exit code 101]`)).toEqual(["Background job failed", "failed"]);
+ expect(job(one, `${lead}all [exit code 1] lines read\n\n[took 5.18s]`)).toEqual(["Background job finished", "done"]);
+ expect(job(one, `${lead}[exit code 0]`)).toEqual(["Background job finished", "done"]);
+ expect(job(two, `── Job a (x)\nok\n\n[took 1.02s]\n\n[exit code 1]\n\n── Job b (y)\nno\n\n[exit code 101]`)).toEqual(["2 background jobs finished, 2 failed", "failed"]);
+ expect(job(two, `── Job a (x)\nexit 0\nok\n\n── Job b (y)\nok`)).toEqual(["2 background jobs finished", "done"]);
+ // The server cut the end off.
+ expect(job(one, long)).toEqual(["Background job ended", "unknown"]);
+ expect(job(one, `exit 0\n${long}`)).toEqual(["Background job finished", "done"]);
+ expect(job(two, `── Job a (x)\n${long}`)).toEqual(["2 background jobs ended", "unknown"]);
+ expect(job(two, `── Job a (x)\nno\n\n[exit code 2]\n\n── Job b (y)\n${long}`)).toEqual(["2 background jobs ended, 1 failed", "failed"]);
 });
 
 const facts = (over: Partial<ChatStatusFacts>): ChatStatusFacts => ({ working: true, asking: false, plan: [], agents: [], reviews: [], checks: [], ...over });

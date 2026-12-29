@@ -9,7 +9,7 @@ import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
-import { agentMessageRows, agentRowSignature, isAgentRow, type AgentMessageView } from "./agentMessages";
+import { agentMessageRows, agentRowSignature, isAgentRow, isOwnSent, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
@@ -1521,7 +1521,7 @@ class TopicChat {
   this.statusLine.draw({ working, asking: !!page?.pending_ask, plan, agents, reviews, checks: ciChecks }, cards);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
   const hideWorking = shouldHideWorkingFooter({
-   lastRow: rows.findLast(row => row.kind !== "sent"),
+   lastRow: rows.findLast(row => !isOwnSent(row)),
    live: working,
    showDetails,
    workingIntent: page?.working?.intent || "",
