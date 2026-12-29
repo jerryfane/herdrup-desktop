@@ -30,7 +30,7 @@ import { initReplyListenerSettings, replyListener } from "./replyListener";
 import { canListenInEnvironment } from "./browserSpeech";
 import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
-import { findText, openToMatch } from "./chatFind";
+import { markMatches, openToMatch } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
@@ -2108,22 +2108,7 @@ class Detail {
    this.findMatches = [];
    if (query) {
     const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
-    for (const row of this.transcript.children) {
-     const { text, nodes } = findText(row);
-     const hits = [...text.matchAll(pattern)].map(hit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] as HTMLElement[] }));
-     for (const part of nodes) {
-      const matches = hits.filter(hit => hit.start < part.end && hit.end > part.start);
-      if (!matches.length) continue;
-      const fragment = document.createDocumentFragment(); let at = 0;
-      for (const hit of matches) {
-       const start = Math.max(0, hit.start - part.start), end = Math.min(part.node.length, hit.end - part.start);
-       fragment.append(document.createTextNode(part.node.data.slice(at, start)));
-       const mark = el("mark", "pane-find-hit", part.node.data.slice(start, end)); fragment.append(mark); hit.marks.push(mark); at = end;
-      }
-      fragment.append(document.createTextNode(part.node.data.slice(at))); part.node.replaceWith(fragment);
-     }
-     this.findMatches.push(...hits.map(hit => hit.marks));
-    }
+    for (const row of this.transcript.children) this.findMatches.push(...markMatches(row, pattern));
    }
    syncAttachmentStripFind(this.transcript);
    this.promptLayoutDirty = true;
@@ -2133,9 +2118,9 @@ class Detail {
   if (count) this.findIndex = (this.findIndex + step + count) % count;
   this.findMatches.forEach((marks, index) => marks.forEach(mark => mark.classList.toggle("current", index === this.findIndex)));
   this.findCount.textContent = query ? count ? `${this.findIndex + 1} of ${count}` : "No matches" : "";
-  const match = this.findMatches[this.findIndex]?.[0];
-  if (match && this.findOpen && reveal) {
-   openToMatch(match, this.transcript);
+  const marks = this.findMatches[this.findIndex];
+  if (marks && this.findOpen && reveal) {
+   const match = openToMatch(marks, this.transcript);
    this.scrollChat(() => match.scrollIntoView({ block: "center" }));
   }
  }
