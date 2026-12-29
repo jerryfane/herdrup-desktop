@@ -1,14 +1,28 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+ cachedGitmootMessage,
  forgetGitmootMessages,
  formatGitmootMessageTime,
  gitmootErrorReason,
+ loadGitmootMessage,
  openGitmootNoteSheet,
  parseGitmootNote,
 } from "../src/gitmootNote";
 import { chatDayLabel, type Entry } from "../src/interactionModel";
 import type { GitmootMessage } from "../src/mygo";
 import { FakeDocument } from "./fakeDom";
+
+test("two notes naming one message share its read; a failed read is asked again (#1684)", async () => {
+ let reads = 0, fail = true;
+ const fetch = async (id: string) => { reads++; await Promise.resolve(); if (fail) throw new Error("offline"); return { id, message: "whole" } as GitmootMessage; };
+ const both = () => Promise.allSettled([loadGitmootMessage("a", "7", fetch), loadGitmootMessage("a", "7", fetch)]);
+ expect((await both()).map(r => r.status)).toEqual(["rejected", "rejected"]);
+ expect(reads).toBe(1);
+ fail = false;
+ expect((await both()).map(r => r.status)).toEqual(["fulfilled", "fulfilled"]);
+ expect([reads, cachedGitmootMessage("a", "7")?.message]).toEqual([2, "whole"]);
+ forgetGitmootMessages();
+});
 
 const MULTI_BODY = [
  "gitmoot reply event for org-reply:herdr-app: New inbox activity; gitmoot message inbox. 3 messages: 702409, 702411, 702424.",

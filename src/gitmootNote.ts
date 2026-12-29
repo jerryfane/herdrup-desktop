@@ -202,21 +202,26 @@ export function gitmootErrorReason(error: unknown): string {
 }
 
 const sessionCache = new Map<string, GitmootMessage>();
+/** Reads still under way: two notes naming one message share the read. */
+const reading = new Map<string, Promise<GitmootMessage>>();
 
 /** A whole message read before from this machine. */
 export function cachedGitmootMessage(cacheScope: string, id: string): GitmootMessage | undefined {
  return sessionCache.get(`${cacheScope}\0${id}`);
 }
 /** Reads a whole message and keeps it. */
-export async function loadGitmootMessage(cacheScope: string, id: string, fetch: (id: string) => Promise<GitmootMessage>): Promise<GitmootMessage> {
- const message = await fetch(id);
- sessionCache.set(`${cacheScope}\0${id}`, message);
- return message;
+export function loadGitmootMessage(cacheScope: string, id: string, fetch: (id: string) => Promise<GitmootMessage>): Promise<GitmootMessage> {
+ const key = `${cacheScope}\0${id}`, underWay = reading.get(key);
+ if (underWay) return underWay;
+ const read = fetch(id).then(message => { sessionCache.set(key, message); return message; })
+  .finally(() => { if (reading.get(key) === read) reading.delete(key); });
+ reading.set(key, read);
+ return read;
 }
 
 /** Clears cached Gitmoot messages on disconnect/idle. */
 export function forgetGitmootMessages() {
- sessionCache.clear();
+ sessionCache.clear(); reading.clear();
 }
 
 const SQLITE_UTC_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/;

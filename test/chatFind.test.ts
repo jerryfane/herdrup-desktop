@@ -25,6 +25,11 @@ function parse(html: string): Parsed {
  return root;
 }
 
+test("Find reads on past the dots of a folded message into its hidden end (#1684)", () => {
+ const row = parse(`<div><div class="chat-agent-text">the build is<span class="chat-agent-dots">…</span><span class="chat-agent-rest"> green now</span></div></div>`);
+ expect(findText(row as unknown as Node).text).toBe("the build is green now");
+});
+
 test("Find searches a formula's visible glyphs, not KaTeX's hidden MathML copy or a running step list", () => {
  const formula = katex.renderToString("x^2 + \\frac{a}{b}", { output: "htmlAndMathml", throwOnError: true });
  expect(formula).toContain("katex-mathml");
