@@ -25,42 +25,29 @@ export function changeKeepChatToolsOpen(open: boolean) {
   localStorage.setItem(KEEP_TOOLS_OPEN_KEY, String(open));
 }
 
-const FOLD_AGENTS_KEY = "chat.foldAgentMessages";
-const foldAgentsListeners = new Set<(fold: boolean) => void>();
+/** A switch kept in this browser: `on` reads it, `change` stores it and tells who asked. */
+function storedSwitch(key: string, byDefault: boolean) {
+  const listeners = new Set<(on: boolean) => void>();
+  return {
+    on(): boolean {
+      try { const kept = localStorage.getItem(key); return kept === null ? byDefault : kept === "true"; }
+      catch { return byDefault; }
+    },
+    change(on: boolean) {
+      localStorage.setItem(key, String(on));
+      for (const listener of listeners) listener(on);
+    },
+    onChanged(listener: (on: boolean) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
 
 /** Whether a run of agents' messages shows as one line until opened: the default (owner
  *  2026-12-29). */
-export function foldAgentMessages(): boolean {
-  try { return localStorage.getItem(FOLD_AGENTS_KEY) !== "false"; }
-  catch { return true; }
-}
-
-export function changeFoldAgentMessages(fold: boolean) {
-  localStorage.setItem(FOLD_AGENTS_KEY, String(fold));
-  for (const listener of foldAgentsListeners) listener(fold);
-}
-
-export function onFoldAgentMessagesChanged(listener: (fold: boolean) => void): () => void {
-  foldAgentsListeners.add(listener);
-  return () => { foldAgentsListeners.delete(listener); };
-}
-
-const SHOW_DETAILS_KEY = "chat.showDetails";
-const showDetailsListeners = new Set<(show: boolean) => void>();
+export const { on: foldAgentMessages, change: changeFoldAgentMessages, onChanged: onFoldAgentMessagesChanged } = storedSwitch("chat.foldAgentMessages", true);
 
 /** Whether chat shows every step with raw tool names, commands and paths.
  *  Default is false (simple view: one quiet plain-word summary line per work group). */
-export function chatShowDetails(): boolean {
-  try { return localStorage.getItem(SHOW_DETAILS_KEY) === "true"; }
-  catch { return false; }
-}
-
-export function changeChatShowDetails(show: boolean) {
-  localStorage.setItem(SHOW_DETAILS_KEY, show ? "true" : "false");
-  for (const listener of showDetailsListeners) listener(show);
-}
-
-export function onChatShowDetailsChanged(listener: (show: boolean) => void): () => void {
-  showDetailsListeners.add(listener);
-  return () => { showDetailsListeners.delete(listener); };
-}
+export const { on: chatShowDetails, change: changeChatShowDetails, onChanged: onChatShowDetailsChanged } = storedSwitch("chat.showDetails", false);

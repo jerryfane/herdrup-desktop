@@ -744,9 +744,9 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       if (selected === "machines") renderPage();
     }).catch(error => { if (at === generation) report(error); });
   });
-  onFoldAgentMessagesChanged(fold => {
-    const toggle = index.querySelector<HTMLInputElement>("#settings-fold-agent-messages");
-    if (toggle) toggle.checked = fold;
+  for (const [id, onChanged] of [["settings-fold-agent-messages", onFoldAgentMessagesChanged], ["settings-show-details", onChatShowDetailsChanged]] as const) onChanged(on => {
+    const toggle = index.querySelector<HTMLInputElement>(`#${id}`);
+    if (toggle) toggle.checked = on;
   });
   onTextSizeChanged(() => {
     textSizeSummary.textContent = formatTextSizeSummary();
@@ -758,10 +758,6 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     const focused = (document.activeElement as HTMLElement | null)?.dataset.textControl;
     renderPage();
     if (focused) body.querySelector<HTMLButtonElement>(`[data-text-control="${focused}"]`)?.focus();
-  });
-  onChatShowDetailsChanged(show => {
-    const toggle = index.querySelector<HTMLInputElement>("#settings-show-details");
-    if (toggle) toggle.checked = show;
   });
   renderIndex(); renderPage();
   return {

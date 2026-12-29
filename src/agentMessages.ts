@@ -123,6 +123,10 @@ function groupedRows(rows: readonly ChatRow[]): ChatRow[] {
  }
  return out;
 }
+/** Whether a row holds only what this agent sent. It says nothing of whether the agent still works,
+ *  so the row above it is the one that tells. */
+export const isOwnSent = (row: { kind: string } | GroupRow): boolean =>
+ row.kind === "sent" || row.kind === "group" && "rows" in row && row.rows.every(inner => inner.kind === "sent");
 /** Whether renderAgentMessages draws this row. */
 export function isAgentRow<Row extends { kind: string }>(row: Row): row is Extract<Row, AgentRow> {
  return row.kind === "messages" || row.kind === "sent" || row.kind === "quiet" || row.kind === "group";
@@ -152,6 +156,16 @@ export function foldedText(text: string): { text: string; folded: boolean } {
  return { text: `${plain.slice(0, space > FOLD_AT / 2 ? space : FOLD_AT).replace(/[\s,;:.–-]+$/, "")}…`, folded: true };
 }
 
+/** A chat that holds still while a bubble or a fold in it changes its size. */
+export interface ChatHold {
+ /** The end size was measured and the old one is drawn again: what the chat lost of its offset on
+  *  the way it gets back. */
+ measured(): void;
+ /** It has its size. `text`: what may now end a line or two further down than before it was
+  *  opened (a short text ends at a word, the cut one it replaces earlier). */
+ over(text?: HTMLElement): void;
+}
+
 export interface AgentMessageView {
  /** This agent's own name. */
  name: string;
@@ -163,13 +177,13 @@ export interface AgentMessageView {
  /** A whole message read before. */
  loaded(id: string): GitmootMessage | undefined;
  markdown(text: string): HTMLElement;
- /** What the reader opened, by `message:<number>` and, for a quiet row, `quiet:<number>` of each
+ /** What the reader opened, by `message:<number>` and, for a group or a quiet row, a key of each
   *  message in it; kept by the chat across draws. */
  unfolded: Set<string>;
  /** Opens the note's sheet: every message whole, with its number and thread. */
  open(entry: Entry, trigger: HTMLElement): void;
  /** A bubble or a fold the reader opened or closed begins to change its size, and has it (`over`). */
- resizing?(over: boolean, opening: boolean): void;
+ hold?(opening: boolean): ChatHold;
  /** A message was read whole, which may tell a sender its note does not name. */
  named?(): void;
 }
@@ -228,16 +242,17 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
  const resize = () => {
   if (!box.isConnected) { draw(); return; }
   const opening = view.unfolded.has(key);
-  view.resizing?.(false, opening);
-  if (!chatMoves()) { draw(); fadeIn(body); view.resizing?.(true, opening); return; }
+  const hold = view.hold?.(opening);
+  if (!chatMoves()) { draw(); fadeIn(body); hold?.over(body); return; }
   const from = box.getBoundingClientRect(), before = [...body.childNodes], wasFolded = box.dataset.folded;
   draw();
   const to = box.getBoundingClientRect();
-  if (to.height >= from.height) { stopResize = resizeBubble(box, from, to, () => view.resizing?.(true, opening)); fadeIn(toggle); return; }
+  if (to.height >= from.height) { stopResize = resizeBubble(box, from, to, () => hold?.over(body)); fadeIn(toggle); return; }
   // Folding, the whole text stays until the bubble has its small size.
   const after = [...body.childNodes], folded = box.dataset.folded;
   body.replaceChildren(...before); box.dataset.folded = wasFolded;
-  stopResize = resizeBubble(box, from, to, () => { body.replaceChildren(...after); box.dataset.folded = folded; fadeIn(toggle); view.resizing?.(true, opening); });
+  hold?.measured();
+  stopResize = resizeBubble(box, from, to, () => { body.replaceChildren(...after); box.dataset.folded = folded; fadeIn(toggle); hold?.over(body); });
  };
  const read = (asked = false) => {
   if (busy || !view.load || !message.id) return;
@@ -296,8 +311,8 @@ function agentFold(view: AgentMessageView, className: string): Fold {
   if (!root.isConnected) return;
   event.preventDefault();
   const opening = !isOpen(root);
-  view.resizing?.(false, opening);
-  if (!chatMoves()) { root.open = opening; view.resizing?.(true, opening); return; }
+  const hold = view.hold?.(opening);
+  if (!chatMoves()) { root.open = opening; hold?.over(); return; }
   const from = root.getBoundingClientRect();
   stopResize?.();
   root.open = opening;
@@ -306,7 +321,8 @@ function agentFold(view: AgentMessageView, className: string): Fold {
   root.open = true;
   if (opening) delete root.dataset.closing; else root.dataset.closing = "";
   rememberFold(view, fold);
-  stopResize = resizeBubble(root, from, to, () => { stopResize = undefined; delete root.dataset.closing; root.open = opening; view.resizing?.(true, opening); });
+  hold?.measured();
+  stopResize = resizeBubble(root, from, to, () => { stopResize = undefined; delete root.dataset.closing; root.open = opening; hold?.over(); });
  };
  return fold;
 }
@@ -331,7 +347,8 @@ const foldChevron = () => { const chevron = el("span", "chat-quiet-chevron"); ch
 /** "isim accepted the task": a mark says what happened without opening it. */
 const updateWords = (from: string, update: string) => `${from} ${update[0]!.toLowerCase()}${update.slice(1)}`;
 
-/** A group's line: how many messages, and who wrote them, or to whom when this agent wrote all. */
+/** A group's line: how many messages, and who wrote them, or to whom when this agent wrote all.
+ *  "with" names everyone in it: who wrote, then who else this agent wrote to. */
 export function groupWords(row: GroupRow, own: string, nameOf: (message: IncomingMessage) => string): { faces: string[]; count: string; who: string } {
  const from = new Set<string>(), to = new Set<string>();
  let received = 0, written = 0, update: string | undefined;
@@ -341,7 +358,7 @@ export function groupWords(row: GroupRow, own: string, nameOf: (message: Incomin
   for (const message of messages) { from.add(nameOf(message)); received++; update = message.update; }
   if (part.kind === "messages") for (const exchange of part.exchanges) written += exchange.answers.length;
  }
- const count = received + written, names = [...from.size ? from : to];
+ const count = received + written, names = [...new Set([...from, ...to])];
  if (count === 1 && update) return { faces: names, count: "", who: updateWords(names[0]!, update) };
  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
  const list = shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}` : shown[0] ?? "";
@@ -358,6 +375,9 @@ const drawnParts = new WeakMap<HTMLElement, { context: string; parts: Map<string
  *  an update arriving takes neither the reader's focus nor what is open. `grouped`: inside a
  *  group's fold, where quiet updates need none of their own. */
 export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previous?: HTMLElement | null, grouped = false): HTMLElement {
+ // The note a message came in belongs to its key: a note that did not parse has no message number,
+ // and a reminder names a message again.
+ const keyOf = (kind: string, entry: Entry, message: IncomingMessage) => `${kind}:${entry.id}/${message.id}`;
  const context = JSON.stringify(rowContext(view));
  const drawn = previous ? drawnParts.get(previous) : undefined;
  const kept = drawn?.context === context ? drawn.parts : undefined;
@@ -393,8 +413,8 @@ export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previ
  else if (row.kind === "group") {
   const fold = part("group", null, () => agentFold(view, "chat-group"));
   holdIn(view, fold, row.rows.flatMap(inner => inner.kind === "sent" ? inner.items.map(item => `group:${item.id}`)
-   : inner.kind === "quiet" ? inner.items.map(item => `group:${item.message.id}`)
-   : inner.exchanges.flatMap(exchange => exchange.messages.map(message => `group:${message.id}`))));
+   : inner.kind === "quiet" ? inner.items.map(item => keyOf("group", item.entry, item.message))
+   : inner.exchanges.flatMap(exchange => exchange.messages.map(message => keyOf("group", inner.entry, message)))));
   fold.tell = () => {
    const words = groupWords(row, shownName(view.name), message => shownName(message.from ?? (view.loaded(message.id)?.from || UNKNOWN_SENDER)));
    const now = JSON.stringify(words), before = fold.summary.dataset.told;
@@ -410,6 +430,7 @@ export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previ
   const rows = row.rows.map(inner => {
    const key = `row${JSON.stringify(inner.id)}`, was = kept?.get(key) as HTMLElement | undefined;
    const node = renderAgentMessages(inner, inside, was, true);
+   node.dataset.inside = inner.id;
    parts.set(key, node);
    if (kept && !was) for (const child of node.children) joined.push(child as HTMLElement);
    return node;
@@ -420,7 +441,7 @@ export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previ
  } else if (grouped) placeRows(root, row.items.map(({ message, entry }) => line(entry, [message])));
  else {
   const fold = part("fold", null, () => agentFold(view, "chat-quiet"));
-  holdIn(view, fold, row.items.map(item => `quiet:${item.message.id}`));
+  holdIn(view, fold, row.items.map(item => keyOf("quiet", item.entry, item.message)));
   const names = [...new Set(row.items.map(item => shownName(item.message.from ?? UNKNOWN_SENDER)))];
   const update = row.items.length === 1 ? row.items[0]!.message.update : undefined;
   fold.summary.replaceChildren(facesOf(view, names), update ? updateWords(names[0]!, update) : `${row.items.length} quiet update${row.items.length === 1 ? "" : "s"}`, foldChevron());

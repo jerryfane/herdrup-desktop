@@ -11,7 +11,7 @@ import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./chatBoard.css";
-import { agentMascot, agentMessageRows, agentRowSignature, isAgentRow, renderAgentMessages, rowsFrom, type AgentMessageView } from "./agentMessages";
+import { agentMascot, agentMessageRows, agentRowSignature, isAgentRow, isOwnSent, renderAgentMessages, rowsFrom, type AgentMessageView, type ChatHold } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { avatarFace } from "./avatars";
 import { initialTile } from "./faces";
@@ -454,9 +454,6 @@ const STREAM_RECONNECT_WINDOW_MS = 30_000;
 const STREAM_RECONNECT_DELAYS_MS = [0, 500, 1_000, 2_000, 4_000] as const;
 /** Maximum automatic stream reconnects per window when herdr ends a stream. */
 const STREAM_RECONNECT_MAX_ATTEMPTS = STREAM_RECONNECT_DELAYS_MS.length;
-/** How much taller a folded message may be than before it was opened, in px: its short text ends
- *  at a word, the cut one it replaces up to two lines earlier. */
-const FOLD_SLACK = 48;
 /** Bounded buffer for keystrokes typed while the terminal is opening or reconnecting. */
 const MAX_PENDING_TERMINAL_INPUT_BYTES = 4 * 1024;
 /** How long a transient non-sticky terminal input warning stays visible before auto-clearing. */
@@ -514,7 +511,17 @@ const PLACE_FALLBACKS = 3;
  *  group reaching into the view or under its top. Its key, the first entry of its run when noted,
  *  is the one entry remembered to find the group by once a merge rekeys it: the entry stays in the
  *  run (keepChatPlace's group bound, groupMoved; #884, #892, #900, #901 reviews). */
-interface ChatPlace { session: string | null; history: number; rows: { id: string; top: number; work: boolean }[]; end: number }
+interface ChatPlace {
+ session: string | null; history: number; rows: { id: string; top: number; work: boolean }[]; end: number;
+ /** The row of an open group the view begins in: what grows above it in the same group moves it,
+  *  not the group. It keeps the place while the group is open. */
+ inside: { id: string; top: number } | null;
+}
+/** The rows an open group of agents' messages shows (`data-inside`: a row's own key), else none. */
+function insideRows(row: HTMLElement): HTMLElement[] {
+ const fold = row.querySelector<HTMLDetailsElement>(".chat-group");
+ return fold?.open ? [...fold.children].filter((inner): inner is HTMLElement => inner instanceof HTMLElement && inner.dataset.inside !== undefined) : [];
+}
 /** Older transcript pages prompt history's Open loads looking for its prompt before it gives up
  *  and shows the chat's tail (PromptSeeker). */
 const PROMPT_PAGES = 10;
@@ -2512,8 +2519,10 @@ class Detail {
   const work = at >= low && rows[at]!.dataset.anchor === "loose";
   const kept = [rows[at]!];
   for (let i = at + 1; i < rows.length && kept.length <= PLACE_FALLBACKS; i++) if (rows[i]!.dataset.anchor === "stable") kept.push(rows[i]!);
+  const inside = at >= low && rows[at] !== pinRow ? insideRows(rows[at]!).find(row => row.getBoundingClientRect().bottom > viewTop) : undefined;
   this.chatPlace = {
    session: this.chat?.session_id ?? null, history: this.historyEpoch,
+   inside: inside ? { id: inside.dataset.inside!, top: inside.getBoundingClientRect().top - viewTop } : null,
    rows: kept.map((row, i) => ({ id: row.dataset.id!, top: row.getBoundingClientRect().top - viewTop, work: i === 0 && work })),
    end: this.chatContentEnd(viewTop),
   };
@@ -2572,6 +2581,10 @@ class Detail {
   *  still drawn, looked for among the transcript's own rows (a work group's steps keep their own
   *  keys inside it, #835 review). */
  private placeRow(place: ChatPlace): { row: HTMLElement; top: number } | null {
+  if (place.inside) for (const group of this.transcript.children as HTMLCollectionOf<HTMLElement>) {
+   const row = insideRows(group).find(row => row.dataset.inside === place.inside!.id);
+   if (row) return { row, top: place.inside.top };
+  }
   for (const row of this.transcript.children as HTMLCollectionOf<HTMLElement>) {
    const noted = row.dataset.id ? place.rows.find(n => n.id === row.dataset.id) : undefined;
    if (noted) return { row, top: noted.top };
@@ -2669,19 +2682,27 @@ class Detail {
   *  (`now`), or did before they opened one (`before`). Their own scrolling clears both. */
  private heldAtEnd = { now: false, before: false };
  /** The reader opens or folds a message: the chat holds still, so the text grows down from where
-  *  they read. Once it has its size (`over`) the chat follows its end again if it is there. After
-  *  a fold it also does if it followed until then, whatever came in meanwhile, or if the message
-  *  was opened from the end and only its short text's extra line keeps the end out of view. */
- private holdChat(over: boolean, opening: boolean) {
-  const held = this.heldAtEnd, s = this.chatScroll;
-  if (!over) {
-   this.stopChatGlide();
-   held.now = this.chatFollowing; held.before ||= held.now;
-   this.chatFollowing = false; this.noteChatPlace();
-  } else if (!opening && (held.now || held.before && s.scrollHeight - s.scrollTop - s.clientHeight <= FOLD_SLACK)) {
-   this.chatFollowing = true; this.followChat(true);
-  } else this.followReader();
+  *  they read. Once it has its size the chat follows its end again if it is there. After a fold it
+  *  also does if it followed until then, whatever came in meanwhile, or if the message was opened
+  *  from the end and only its short text's extra lines keep the end out of view. */
+ private holdChat(opening: boolean): ChatHold {
+  const s = this.chatScroll;
+  this.stopChatGlide();
+  this.heldAtEnd.now = this.chatFollowing; this.heldAtEnd.before ||= this.chatFollowing;
+  this.chatFollowing = false; this.noteChatPlace();
   this.updateChatJump();
+  const top = s.scrollTop;
+  return {
+   measured: () => { if (s.scrollTop !== top) this.scrollChat(top); },
+   over: text => {
+    // The reader's own scroll meanwhile put a fresh, empty note in its place.
+    const held = this.heldAtEnd, lines = text ? 2 * parseFloat(getComputedStyle(text).lineHeight) || 0 : 0;
+    if (!opening && (held.now || held.before && s.scrollHeight - s.scrollTop - s.clientHeight <= lines + 8)) {
+     this.chatFollowing = true; this.followChat(true);
+    } else this.followReader();
+    this.updateChatJump();
+   },
+  };
  }
  /** The chat jump button's tap (ChatView.swift:636-639), ChatScrollPosition.animateToLatest
   *  (ChatScrollPosition.swift:42-57): from more than two screens away it first snaps to one
@@ -4994,9 +5015,9 @@ class Detail {
    // Whether the row keeps the reader's place (noteChatPlace), told by its kind and never its key
    // (#835 review): a message, a suggestion, its mark keep their key whatever loads above them; a
    // work group is keyed by its first thought or step, which an older page extending the run
-   // replaces (so may a sent or a quiet row's first message be); a day's mark goes with the
-   // earliest prompt of its day, so it keeps none.
-   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || row.kind === "sent" || row.kind === "quiet" ? "loose" : "stable";
+   // replaces (so may the first message of an agents' row be, unless it is one note's); a day's mark
+   // goes with the earliest prompt of its day, so it keeps none.
+   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || isAgentRow(row) && row.kind !== "messages" ? "loose" : "stable";
    for (const [key, d] of disclosures(node, row.id)) d.open = opened.has(key);
    if (old && row.kind === "entry" && row.entry.kind === "reply") longer.push([old, node]);
    return node;
@@ -5041,7 +5062,7 @@ class Detail {
   this.chatStatus.draw({ working: live, asking: !!pending, plan, agents, reviews, checks: ciChecks }, cards);
   this.syncColdCiDeadlineTimer(ciSnap.nextDeadlineAtMs);
   // What a live work group sent draws under it; the group is still the line that says what runs.
-  const lastRow = rows.findLast(row => row.kind !== "sent");
+  const lastRow = rows.findLast(row => !isOwnSent(row));
   const hideWorking = shouldHideWorkingFooter({
    lastRow: lastRow?.kind === "work" ? lastRow : undefined,
    live,
@@ -6456,11 +6477,12 @@ class Detail {
  }
  /** A background job's result: one line that says how it ended; a press shows what it wrote. */
  private renderJob(entry: Entry): HTMLElement {
-  const words = jobWords(entry), card = button("", () => this.openNote(entry, words.text, "Background job"));
+  // The line does not say which job it was: its command heads what it wrote.
+  const words = jobWords(entry), card = button("", () => this.openNote(entry, words.text, "Background job", entry.title ?? ""));
   card.className = "chat-message chat-job";
   const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
   mark.setAttribute("viewBox", "0 0 16 16"); mark.setAttribute("aria-hidden", "true");
-  for (const [name, value] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.5"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["d", words.failed ? "M4 4l8 8M12 4l-8 8" : "M3.2 8.6l3 3 6.6-7"]] as const) path.setAttribute(name, value);
+  for (const [name, value] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.5"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["d", { done: "M3.2 8.6l3 3 6.6-7", failed: "M4 4l8 8M12 4l-8 8", unknown: "M4 8h8" }[words.outcome]]] as const) path.setAttribute(name, value);
   mark.append(path);
   const chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
   card.append(mark, el("span", "", words.text));
@@ -6504,7 +6526,7 @@ class Detail {
    markdown: text => markdown(text),
    unfolded,
    open: (entry, trigger) => this.openGitmootNote(entry, trigger),
-   ...(unfolded === this.unfoldedRelays ? { resizing: (over: boolean, opening: boolean) => this.holdChat(over, opening) } : {}),
+   ...(unfolded === this.unfoldedRelays ? { hold: (opening: boolean) => this.holdChat(opening) } : {}),
   };
  }
  openGitmootNote(entry: Entry, trigger?: HTMLElement | null) {
@@ -6522,16 +6544,14 @@ class Detail {
   });
   this.noteSheet = dialog;
  }
- openNote(entry: Entry, title: string, source: string) {
+ /** Shows a note's text, folded under "Show context"; with `head` that and the text at once. */
+ openNote(entry: Entry, title: string, source: string, head?: string) {
   this.noteSheet?.close();
   const dialog = el("dialog", "subagent-sheet chat-note-sheet");
   const header = el("header"); header.append(el("strong", "", "Note"), button("Done", () => dialog.close()));
   const content = el("div", "chat-note-content");
-  const context = el("details", "chat-question-context");
-  // A job's line does not say which one it was: its command heads what it wrote.
-  const job = entry.source === "async_result";
-  if (job) context.open = true;
-  context.append(el("summary", "", "Show context"), ...(job ? [el("p", "", entry.title ?? "")] : []), markdown(entry.body ?? ""));
+  const context = el(head === undefined ? "details" : "div", "chat-question-context");
+  context.append(head === undefined ? el("summary", "", "Show context") : el("p", "", head), markdown(entry.body ?? ""));
   content.append(el("h2", "", title), el("p", "chat-note-kicker", source.toUpperCase()), context);
   dialog.append(header, content); document.body.append(dialog); this.noteSheet = dialog;
   dialog.addEventListener("close", () => {
