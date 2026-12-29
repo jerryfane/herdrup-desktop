@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { jobSince, jobTimelines, reportLine, shownReports, transcriptRows } from "../src/jobTimeline";
-import { workGroupHolding, type Entry, type JobRow } from "../src/interactionModel";
+import { jobSince, reportLine, rowHolding, shownReports, transcriptRows } from "../src/jobTimeline";
+import type { Entry, JobRow } from "../src/interactionModel";
 
 const MIN = 60_000;
 const COMMAND = "/usr/local/bin/fleet-job auto --spare 300s -- bun test";
@@ -30,11 +30,50 @@ test("two jobs at once keep a timeline each, and work between the reports is one
  const entries = [report("a", 1, "one", "job-1"), step("x", 2), report("b", 3, "two", "job-2"), step("y", 4), report("c", 5, "three", "job-1"), step("z", 6)];
  expect(rows(entries).map(row => [row.kind, row.id, row.kind === "work" ? row.steps.length : row.kind === "job" ? row.reports.length : 0])).toEqual([["job", "a", 2], ["work", "x", 1], ["job", "b", 1], ["work", "y", 2]]);
  // The place a reader left in that run is still found.
- expect(workGroupHolding(jobTimelines(entries, false).entries, "z")).toBe("y");
+ expect(rowHolding(entries, "z")).toBe("y");
 });
 
 test("a label used again for another command is another job", () => {
  expect(jobs([report("a", 1, "one"), report("b", 2, "two", "fleet-job-7", "bun run a-quite-different-script")]).map(job => job.reports.length)).toEqual([1, 1]);
+});
+
+test("a job stays one as its first line changes from running to ended, wherever the title was cut", () => {
+ // herdr's cut: 119 characters and "…".
+ const cut = (text: string) => text.length > 120 ? `${text.slice(0, 119)}…` : text;
+ for (let length = 4; length < 120; length++) {
+  const command = "x".repeat(length), note = (id: string, at: number, state: string): Entry => ({ ...report(id, at, id), title: cut(`Background job sh-1 (${command}) ${state}. Its output matched /x/:`) });
+  const reports = [note("a", 1, "is still running"), note("b", 2, "is still running"), note("c", 3, "has since ended")];
+  expect([length, ...jobs(reports, true).map(job => job.reports.length)]).toEqual([length, 3]);
+  if (length < 80) expect(jobs(reports, true)[0]!.running).toBe(false);
+ }
+});
+
+test("a note about several jobs gives each its own report", () => {
+ const line = (label: string, state = "is still running") => `Background job ${label} (run ${label} with everything on) ${state}. Its output matched /passed/:`;
+ const note = (id: string, at: number, labels: string[]): Entry => ({ kind: "note", id, ts_ms: at * MIN, source: "other", title: line(labels[0]!), body: labels.map((label, i) => `${i ? `${line(label)}\n` : ""}${label} says ${id}`).join("\n\n") });
+ const seen = (entries: Entry[]) => jobs(entries).map(job => [job.id, job.name, job.reports.map(reportLine)]);
+ expect(seen([note("a", 1, ["one", "two"]), note("b", 2, ["two"]), note("c", 3, ["two", "one"])])).toEqual([["a", "one", ["one says a", "one says c"]], ["a/1", "two", ["two says a", "two says b", "two says c"]]]);
+ // One of them already has a timeline: only the other begins one here.
+ expect(seen([note("a", 1, ["one"]), step("x", 2), note("b", 3, ["one", "two"])])).toEqual([["a", "one", ["one says a", "one says b"]], ["b/1", "two", ["two says b"]]]);
+});
+
+test("only a wait for the job is left out: not what the agent thought, nor a wait after the job ended", () => {
+ const thought: Entry = { kind: "thinking", id: "t", ts_ms: 2 * MIN, text: "The second half is slower." };
+ expect(rows([report("a", 1, "built"), thought, wait("w", 3), report("b", 4, "done")]).map(row => row.id)).toEqual(["a", "t"]);
+ expect(rows([report("a", 1, "built"), wait("w1", 2), report("b", 3, "passed"), end("z", 4), wait("w2", 5)]).map(row => row.id)).toEqual(["a", "w1"]);
+ expect(rows([report("a", 1, "built"), { ...wait("w", 2), error: "lost" }]).map(row => row.id)).toEqual(["a", "w"]);
+});
+
+test("a plan the agent updates does not end a timeline", () => {
+ const plan: Entry = { kind: "plan", id: "p", ts_ms: 2 * MIN };
+ expect(jobs([report("a", 1, "built"), plan, wait("w", 3), report("b", 4, "passed")]).map(job => job.reports.length)).toEqual([2]);
+});
+
+test("a timeline an older page rekeyed is found by any report it holds", () => {
+ const page = [report("b", 3, "120 passed"), wait("w", 4), report("c", 5, "251 passed"), end("z", 6)], all = [start("s", 1), report("a", 2, "built"), ...page];
+ expect(["b", "c", "z"].map(id => rowHolding(page, id))).toEqual(["b", "b", "b"]);
+ expect(["b", "c", "z"].map(id => rowHolding(all, id))).toEqual(["a", "a", "a"]);
+ expect(rowHolding(all, "gone")).toBe(null);
 });
 
 test("a job runs only while the agent works, the chat has not moved on and no ending names it", () => {
@@ -74,4 +113,5 @@ test("a long run shows its first and latest reports, and less of them once it en
 test("a report reads as the last line the job wrote", () => {
  expect(reportLine(report("a", 1, "building\n251 of 340 passed\n\n"))).toBe("251 of 340 passed");
  expect(reportLine(report("a", 1, ""))).toBe("New output");
+ expect(reportLine(report("a", 1, "251 of 340 passed\n… plus 12 not shown; read proc://fleet-job-7 for the output.\nIt matched too often: `notify` is off for it."))).toBe("251 of 340 passed");
 });

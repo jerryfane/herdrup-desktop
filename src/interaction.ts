@@ -31,7 +31,7 @@ import { canListenInEnvironment } from "./browserSpeech";
 import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findPattern, markMatches, openToMatch } from "./chatFind";
-import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
+import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
@@ -53,7 +53,7 @@ import { animateHeight, easeOut, motionMode, motionSeconds, setPillVisible, SPEC
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, changeFoldAgentMessages, chatShowDetails, defaultChatMode, foldAgentMessages, keepChatToolsOpen, onChatShowDetailsChanged, onFoldAgentMessagesChanged, type ChatMode } from "./chatPreference";
 import { jobWords } from "./chatJob";
-import { jobMark, jobTimelines, renderJobTimeline, transcriptRows } from "./jobTimeline";
+import { jobMark, renderJobTimeline, rowHolding, transcriptRows } from "./jobTimeline";
 import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps, unshownWorking } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
@@ -2502,8 +2502,8 @@ class Detail {
    if (at === rows.length) { at = low - 1; while (at >= 0 && !rows[at]!.dataset.anchor) at--; }
   }
   if (at < 0) { this.chatPlace = null; return; }
-  // A work group in the view or under its top is also found, once a merge rekeyed it, by the run
-  // holding its key (workGroupHolding, groupMoved): `work` on the place's first row.
+  // A work group or a job's timeline in the view or under its top is also found, once a merge
+  // rekeyed it, by the row holding its key (rowHolding, groupMoved): `work` on the place's first row.
   const work = at >= low && rows[at]!.dataset.anchor === "loose";
   const kept = [rows[at]!];
   for (let i = at + 1; i < rows.length && kept.length <= PLACE_FALLBACKS; i++) if (rows[i]!.dataset.anchor === "stable") kept.push(rows[i]!);
@@ -2550,7 +2550,7 @@ class Detail {
  /** How far the offset moves for a place noted in or at a work group (`work` on its first row)
   *  that is no longer drawn: a merge prepending to its run (an older page, a newest page read
   *  again) rekeyed it, and its disclosures, kept by the old key, closed (#884 review). The group
-  *  drawn now whose run holds the old key (workGroupHolding: still a member, whatever was
+  *  drawn now whose run holds the old key (rowHolding: still a member, whatever was
   *  prepended or appended since, #892, #900, #901 reviews) comes to the view's top, or stays as far
   *  under it as the group was: the rows' end would keep its distance, the height of what the group
   *  showed open, and put the group screens below the view. Null for any other place, or when that
@@ -2558,7 +2558,7 @@ class Detail {
  private groupMoved(place: ChatPlace, viewTop: number): number | null {
   const noted = place.rows[0]!;
   if (!noted.work) return null;
-  const key = workGroupHolding(jobTimelines(this.entries, false).entries, noted.id);
+  const key = rowHolding(this.entries, noted.id);
   if (key === null) return null;
   for (const row of this.transcript.children as HTMLCollectionOf<HTMLElement>) {
    if (row.dataset.id === key) return row.getBoundingClientRect().top - viewTop - Math.max(noted.top, 0);
@@ -4646,7 +4646,9 @@ class Detail {
   if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch || history !== this.historyEpoch || this.mode !== "chat") return res;
   if (nav !== this.chatNavSeq) return res;
   this.chatFollowing = false;
-  this.drawFrom = revealedAbove(this.chatRows(), drawn) ?? this.drawFrom;
+  // Every row drawn before may have a new key (rowHolding); the window's top was found again.
+  const rows = this.chatRows();
+  this.drawFrom = revealedAbove(rows, drawn) ?? revealedAbove(rows, rows.filter(row => row.id === this.drawFrom)) ?? this.drawFrom;
   this.drawChat(false);
   // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
   requestAnimationFrame(() => this.checkTop());
@@ -4716,7 +4718,7 @@ class Detail {
    return now ? this.noPage : "superseded";
   }
  }
- /** Re-anchors `drawFrom` (if the merge rekeyed the top work group) and updates `drawnIndex`
+ /** Re-anchors `drawFrom` (if the merge rekeyed the top row) and updates `drawnIndex`
   *  after `loadEarlier()` prepends older rows without immediately redrawing Chat, so scrolling
   *  Chat to the top can reveal the prepended rows even when the older cursor is now exhausted. */
  private syncDrawnAnchorAfterPrepend(beforeEntries: Entry[]) {
@@ -4731,9 +4733,9 @@ class Detail {
    return;
   }
   if (!afterRows.some(row => row.id === this.drawFrom)) {
-   const rekeyedWork = workGroupHolding(jobTimelines(this.entries, false).entries, this.drawFrom);
-   if (rekeyedWork !== null && afterRows.some(row => row.kind === "work" && row.id === rekeyedWork)) {
-    this.drawFrom = rekeyedWork;
+   const rekeyed = rowHolding(this.entries, this.drawFrom);
+   if (rekeyed !== null && afterRows.some(row => row.id === rekeyed)) {
+    this.drawFrom = rekeyed;
    } else {
     const beforeRows = this.chatRows(beforeEntries);
     const prevDrawn = beforeRows.slice(drawnStart(beforeRows, this.drawFrom));
