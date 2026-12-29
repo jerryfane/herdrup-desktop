@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import katex from "katex";
-import { findText, openToMatch } from "../src/chatFind";
+import { findPattern, findText, openToMatch, shownInShort } from "../src/chatFind";
 
 // Bun has no DOM: a row is parsed from HTML into the few node fields findText reads (nodeType,
 // data, childNodes, matches with class selectors). KaTeX's markup has no void elements but
@@ -32,6 +32,22 @@ test("going to a match the short text shows leaves the message folded; a hidden 
  const hidden = mark(whole), visible = mark(null), chat = {} as HTMLElement;
  expect([openToMatch([hidden, visible], chat) === visible, opened]).toEqual([true, 0]);
  expect([openToMatch([hidden], chat) === hidden, opened]).toEqual([true, 1]);
+});
+
+test("the short text shows a match only where it is the same one, whatever its markdown adds (#1645)", () => {
+ /** What the short text marks for each match of `query` in the whole one, null where it shows none. */
+ const shown = (query: string, short: string, text: string) => {
+  const hits = [...text.matchAll(findPattern(query))].map(hit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] as HTMLElement[] }));
+  const found = shownInShort(text, short, 0, text.length, hits);
+  return hits.map(hit => { const same = found.find(one => one.marks === hit.marks); return same ? short.slice(0, same.start).length + ":" + short.slice(same.start, same.end) : null; });
+ };
+ // The number stands in the link's address too, which the whole text does not show.
+ expect(shown("1644", "See [#1644](https://x.io/pull/1644) and more…", "See #1644 and more words. When done, approve 1644 here.")).toEqual(["6:1644", null]);
+ // A line break in the message is a space in the short text, and is found as one.
+ expect(shown("release build", "the release build is green…", "the release\nbuild is green. The release build of yesterday failed.")).toEqual(["4:release build", null]);
+ expect(shown("two", "- one - two - three…", "one\ntwo\nthree\ntwo")).toEqual(["8:two", null]);
+ // Cut in the middle of the match.
+ expect(shown("is green now", "the build is green…", "the build is green now")).toEqual([null]);
 });
 
 test("Find reads a folded message's whole text once, not its short one too (#1684, #1639)", () => {

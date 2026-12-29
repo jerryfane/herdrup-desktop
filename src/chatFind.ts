@@ -19,20 +19,54 @@ export function openToMatch(marks: HTMLElement[], transcript: HTMLElement): HTML
  return match;
 }
 
-/** Marks a row's matches and gives the marks of each, in order. A folded message's short text is
- *  marked too: it is the start of the whole one, so its matches are the first of that one's. */
+/** What Find looks for: `query` as typed, a space also where the text breaks a line. */
+export const findPattern = (query: string) => new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"), "giu");
+
+/** A match in a row's searched text and its marks. */
+type FindHit = { start: number; end: number; marks: HTMLElement[] };
+
+/** Marks a row's matches and gives the marks of each, in order. One that a folded message's short
+ *  text shows as well is marked there too. */
 export function markMatches(row: Element, pattern: RegExp): HTMLElement[][] {
- const matches = markText(row, pattern);
- for (const preview of row.querySelectorAll(".chat-agent-preview")) {
-  const inside = matches.filter(marks => preview.parentElement!.contains(marks[0]!));
-  markText(preview, pattern).forEach((marks, index) => inside[index]?.push(...marks));
- }
- return matches;
+ const { text, nodes } = findText(row);
+ const hits = [...text.matchAll(pattern)].map((hit): FindHit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] }));
+ if (!hits.length) return [];
+ const previews = [...row.querySelectorAll(".chat-agent-preview")].map(preview => {
+  const whole = nodes.filter(part => preview.parentElement!.contains(part.node)), short = findText(preview);
+  const shown = whole.length ? shownInShort(text, short.text, whole[0]!.start, whole.at(-1)!.end, hits) : [];
+  return { nodes: short.nodes, shown };
+ });
+ markText(nodes, hits);
+ for (const preview of previews) markText(preview.nodes, preview.shown);
+ return hits.map(hit => hit.marks);
 }
 
-function markText(root: Element, pattern: RegExp): HTMLElement[][] {
- const { text, nodes } = findText(root);
- const hits = [...text.matchAll(pattern)].map(hit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] as HTMLElement[] }));
+/** Where a folded message's `short` text shows the matches of its whole one (`text` from `from` to
+ *  `to`). The short text is the start of the message as written: it has marks the whole one is
+ *  drawn without (a link's address, a list's dashes) and other spaces. So the two are read side by
+ *  side, passing over what only the short one has. */
+export function shownInShort(text: string, short: string, from: number, to: number, hits: readonly FindHit[]): FindHit[] {
+ const inside = hits.filter(hit => hit.start < to && hit.end > from);
+ if (!inside.length) return [];
+ const space = /\s/, at = new Map<number, number>();
+ for (let i = from, s = 0; s < short.length; s++) {
+  if (space.test(short[s]!)) continue;
+  while (i < to && space.test(text[i]!)) i++;
+  if (i < to && text[i] === short[s]) at.set(i++, s);
+ }
+ const words = (part: string) => part.replace(/\s+/g, "");
+ return inside.flatMap(hit => {
+  let first = hit.start, last = hit.end - 1;
+  while (first < last && space.test(text[first]!)) first++;
+  while (last > first && space.test(text[last]!)) last--;
+  const start = at.get(first), end = at.get(last);
+  // The marks go to the match itself: the two texts show one match.
+  return start !== undefined && end !== undefined && words(short.slice(start, end + 1)) === words(text.slice(first, last + 1))
+   ? [{ start, end: end + 1, marks: hit.marks }] : [];
+ });
+}
+
+function markText(nodes: readonly FindTextNode[], hits: readonly FindHit[]) {
  for (const part of nodes) {
   const matches = hits.filter(hit => hit.start < part.end && hit.end > part.start);
   if (!matches.length) continue;
@@ -45,7 +79,6 @@ function markText(root: Element, pattern: RegExp): HTMLElement[][] {
   }
   fragment.append(document.createTextNode(part.node.data.slice(at))); part.node.replaceWith(fragment);
  }
- return hits.map(hit => hit.marks);
 }
 
 /** The row's searched text, in document order, and the text nodes holding it. */
