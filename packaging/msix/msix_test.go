@@ -90,9 +90,7 @@ type manifestDoc struct {
 	Applications struct {
 		Application []struct {
 			Id, Executable, EntryPoint string `xml:",attr"`
-			SupportsMultipleInstances  bool   `xml:",attr"`
 			VisualElements             struct {
-				AppListEntry                                                                  string `xml:",attr"`
 				DisplayName, Description, BackgroundColor, Square150x150Logo, Square44x44Logo string `xml:",attr"`
 				DefaultTile                                                                   struct {
 					Wide310x150Logo string `xml:",attr"`
@@ -100,9 +98,8 @@ type manifestDoc struct {
 			}
 			Extensions struct {
 				Extension []struct {
-					Category, Executable string `xml:",attr"`
-					AppExecutionAlias    struct {
-						Subsystem      string `xml:",attr"`
+					Category, Executable, EntryPoint string `xml:",attr"`
+					AppExecutionAlias                struct {
 						ExecutionAlias struct {
 							Alias string `xml:",attr"`
 						}
@@ -159,21 +156,11 @@ func TestManifest(t *testing.T) {
 		t.Errorf("Resources: %+v", m.Resources)
 	}
 	apps := m.Applications.Application
-	if len(apps) != 2 {
-		t.Fatalf("expected desktop and MCP applications: %+v", apps)
+	// The Store refuses a second application hidden from the app list.
+	if len(apps) != 1 {
+		t.Fatalf("expected one application: %+v", apps)
 	}
-	app, helper := apps[0], apps[1]
-	if app.Executable == mcpExe {
-		app, helper = helper, app
-	}
-	if helper.Executable != mcpExe || !helper.SupportsMultipleInstances || helper.VisualElements.AppListEntry != "none" || helper.EntryPoint != "Windows.FullTrustApplication" {
-		t.Errorf("MCP needs a separate, hidden process per client: %+v", helper)
-	}
-	ext := helper.Extensions.Extension
-	if len(ext) != 1 || ext[0].Category != "windows.appExecutionAlias" || ext[0].Executable != mcpExe ||
-		ext[0].AppExecutionAlias.Subsystem != "console" || ext[0].AppExecutionAlias.ExecutionAlias.Alias != mcpExe {
-		t.Errorf("missing MCP console alias: %+v", ext)
-	}
+	app := apps[0]
 	if app.Id != "App" || app.Executable != "herdrup.exe" || app.EntryPoint != "Windows.FullTrustApplication" {
 		t.Errorf("Application: %+v", app)
 	}
@@ -192,8 +179,16 @@ func TestManifest(t *testing.T) {
 	if !slices.Equal(named, made) {
 		t.Errorf("images named %v, made %v", named, made)
 	}
-	if e := app.Extensions.Extension; len(e) != 1 || e[0].Category != "windows.protocol" || e[0].Protocol.Name != "herdrup" || e[0].Protocol.Parameters != `"%1"` {
-		t.Errorf("Extensions: %+v", e)
+	ext := app.Extensions.Extension
+	if len(ext) != 2 {
+		t.Fatalf("expected the link and the MCP command: %+v", ext)
+	}
+	if e := ext[0]; e.Category != "windows.protocol" || e.Protocol.Name != "herdrup" || e.Protocol.Parameters != `"%1"` {
+		t.Errorf("link: %+v", e)
+	}
+	if e := ext[1]; e.Category != "windows.appExecutionAlias" || e.Executable != mcpExe || e.EntryPoint != "Windows.FullTrustApplication" ||
+		e.AppExecutionAlias.ExecutionAlias.Alias != mcpExe {
+		t.Errorf("MCP command: %+v", e)
 	}
 	// Capability elements, then DeviceCapability ones, as the schema orders them.
 	var caps []string

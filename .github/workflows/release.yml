@@ -515,6 +515,38 @@ jobs:
           if (-not $cmd -or -not $cmd.Contains('herdrup://ci-check')) { throw "herdrup.exe was not opened by the link: $cmd" }
           Start-Sleep -Seconds 15
           if ($app.HasExited) { throw "herdrup.exe exited with $($app.ExitCode)" }
+          # Two clients at once beside the open app: each gets a process of
+          # its own that answers on its own pipes. Windows PowerShell sends a
+          # byte order mark first: the empty line takes it, and the client
+          # answers that line with an error before the greeting.
+          $hello = "`n" + '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' + "`n"
+          $bytes = [Text.Encoding]::ASCII.GetBytes($hello)
+          $clients = 1..2 | ForEach-Object {
+            $start = New-Object Diagnostics.ProcessStartInfo $launcher
+            $start.UseShellExecute = $false
+            $start.RedirectStandardInput = $true
+            $start.RedirectStandardOutput = $true
+            [Diagnostics.Process]::Start($start)
+          }
+          foreach ($client in $clients) {
+            $client.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+            $client.StandardInput.BaseStream.Flush()
+          }
+          foreach ($client in $clients) {
+            $answer = ''
+            for ($i = 0; $i -lt 2 -and $answer -notmatch '"serverInfo"'; $i++) {
+              $line = $client.StandardOutput.ReadLineAsync()
+              if (-not $line.Wait(30000)) { break }
+              $answer = $line.Result
+            }
+            if ($answer -notmatch '"serverInfo"') { throw "MCP client $($client.Id) did not greet back: $answer" }
+          }
+          if ($clients[0].HasExited -or $clients[1].HasExited -or $app.HasExited) { throw 'an MCP client or the app closed another' }
+          Write-Host "MCP clients $($clients[0].Id) and $($clients[1].Id) answered beside herdrup.exe $($app.Id)"
+          foreach ($client in $clients) {
+            $client.StandardInput.Close()
+            if (-not $client.WaitForExit(30000)) { throw "MCP client $($client.Id) still running after its input closed" }
+          }
           $app | Stop-Process -Force
           if (-not $app.WaitForExit(30000)) { throw 'herdrup.exe still running 30 s after Stop-Process' }
           Remove-AppxPackage -Package $pkg.PackageFullName
