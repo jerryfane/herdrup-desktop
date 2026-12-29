@@ -87,6 +87,11 @@ export const SPEC = {
   press: { duration: 160, down: 60 / 160 },
   // The outgoing bubble entering, and the scroll to the tail with it.
   bubble: { duration: 300, ease: "cubic-bezier(0.2, 0.9, 0.25, 1)", bezier: [0.2, 0.9, 0.25, 1] as const },
+  // An agent's message, an answer's block or word coming in, each after the one before it.
+  arrive: { duration: 320, ease: "cubic-bezier(0.2, 0.9, 0.25, 1)", stagger: 55 },
+  // The status board growing out of its line, its sections after it; and going back.
+  boardOpen: { duration: 380, ease: "cubic-bezier(0.2, 0.8, 0.2, 1)", stagger: 35 },
+  boardClose: { duration: 180, ease: "cubic-bezier(0.4, 0, 0.2, 1)" },
   // The bubble's receipt changing.
   receipt: { duration: 150 },
   chevron: { duration: 200, ease: "ease-in-out" },

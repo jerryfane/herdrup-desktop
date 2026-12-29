@@ -11,15 +11,26 @@
 button.chat-agent-meta { cursor: pointer; }
 .agent-detail button.chat-agent-meta:hover b { text-decoration: underline; }
 .chat-agent-meta b { margin-right: 2px; font-weight: 600; }
-.chat-agent-bubble { box-sizing: border-box; min-width: 0; max-width: min(100%, 560px); padding: 8.5px 14px 9.5px; border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-group); background: var(--color-surface); color: var(--color-text); font: 400 calc(16px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); overflow-wrap: anywhere; }
+.chat-agent-bubble { box-sizing: border-box; min-width: 0; max-width: min(100%, 560px); padding: 7.5px 13px 8.5px; border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-group); background: var(--color-surface); color: var(--color-text); font: 400 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); overflow-wrap: anywhere; transform-origin: 0 100%; }
+/* The same sender writing on: the name stands above already. It shows for the keyboard only, since
+   it also opens the whole messages. */
+.chat-agents:has(> .goes-on:first-child) { margin-top: -6px; }
+.chat-agent.goes-on > .chat-agent-face { visibility: hidden; }
+.chat-agent.goes-on .chat-agent-meta:not(:focus-visible) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.chat-agent-mark { color: var(--color-text-dim); font-size: calc(13px * var(--chat-text-scale, 1)); font-weight: 600; }
+.chat-agent-mark[hidden] { display: none; }
 .chat-agent-stack > .chat-agent-bubble:last-child { border-bottom-left-radius: 5px; }
-.chat-agent.own .chat-agent-bubble { background: none; font-size: calc(15px * var(--chat-text-scale, 1)); }
+.chat-agent.own .chat-agent-bubble { background: none; }
 .chat-agent-text[hidden], .chat-agent-more[hidden], .chat-agent-note[hidden] { display: none; }
 .chat-agent-text > .chat-markdown { font-size: inherit; }
 .chat-agent-text > .chat-markdown > :first-child { margin-top: 0; }
 .chat-agent-text > .chat-markdown > :last-child { margin-bottom: 0; }
 .agent-detail .chat-agent-more, .subagent-sheet .chat-agent-more { min-height: 28px; padding: 4px 8px 0 0; border: 0; border-radius: 0; background: none; color: var(--color-text-dim); font: 500 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); cursor: pointer; }
 .agent-detail .chat-agent-more:hover { color: var(--color-text); }
+/* Folded, the button ends the text. Its tap area grows without the line growing. */
+.chat-agent-bubble[data-folded="true"] > .chat-agent-text:not([hidden]) { display: inline; margin-right: 6px; }
+:is(.agent-detail, .subagent-sheet) .chat-agent-bubble[data-folded="true"] > .chat-agent-text:not([hidden]) + .chat-agent-more { position: relative; display: inline; min-height: 0; padding: 0; font-size: inherit; white-space: nowrap; }
+.chat-agent-bubble[data-folded="true"] > .chat-agent-text:not([hidden]) + .chat-agent-more::after { content: ""; position: absolute; inset: -8px -10px; }
 .chat-agent-note { margin: 0; color: var(--color-text-dim); font-size: calc(14px * var(--chat-text-scale, 1)); }
 
 .chat-quiet { color: var(--color-text-dim); }

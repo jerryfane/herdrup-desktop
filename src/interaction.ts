@@ -32,6 +32,7 @@ import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
+import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -4921,6 +4922,7 @@ class Detail {
   };
   const drawn = rows.slice(start);
   const freeWorking = unshownWorking(drawn, live, this.chat?.working);
+  const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const nodes = drawn.map(row => {
    const old = existingById.get(row.id) ?? null;
    const rowLive = row.kind === "work" && row.live && live;
@@ -4967,8 +4969,10 @@ class Detail {
    // earliest prompt of its day, so it keeps none.
    if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || row.kind === "sent" || row.kind === "quiet" ? "loose" : "stable";
    for (const [key, d] of disclosures(node, row.id)) d.open = opened.has(key);
+   if (old && row.kind === "entry" && row.entry.kind === "reply") longer.push([old, node]);
    return node;
   });
+  const arrived = arrivedRows(existingById, nodes);
   this.renderEarlier();
   nodes.unshift(this.earlier);
   const pending = this.chat?.pending_ask;
@@ -5056,6 +5060,9 @@ class Detail {
    if (!this.questionSheet) step.state.stepDir = 0;
    animateAskFormStep(step.card, step.prevHeight, dir);
   }
+  enterRows(arrived);
+  // Find marks its hits in the text as it stands.
+  if (!this.findOpen) for (const [old, now] of longer) enterAddedText(old, now);
   this.drawnReplies = drawnReplies;
   if (notify && drewReply) this.shownChanged();
   this.fitPromptBubbles();
@@ -5063,7 +5070,9 @@ class Detail {
   // window revealed or paged above) leave it where it was (keepChatPlace).
   this.watchChatRows();
   if (!options?.skipKeepPlace) this.keepChatPlace();
-  if (follow) this.followChat();
+  // At its end, the chat glides along with what came in, as it does with a prompt sent.
+  if (follow && existingById.size && chatMoves() && this.chatFollowing && !this.chatGlide && !this.findOpen && this.mode === "chat") this.glideChatToLatest(arrivalGlide(), { keepNav: true });
+  else if (follow) this.followChat();
   if (this.findOpen && this.mode === "chat") { const index = this.findIndex; this.updateFind(true, index, false); }
   if (!options?.skipKeepPlace) this.noteChatPlace();
   this.refreshQuestion?.();
