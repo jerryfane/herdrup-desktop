@@ -6,9 +6,10 @@ type JobEnd = "completed" | "failed" | "cancelled";
 
 /** How one job ended by its part of the note's text, for a server that does not say
  *  (`job_statuses`). omp closes a job's text with lines in brackets, a failed command's code or
- *  its timeout among them; a command left running says it on its first line ("exit 1", "timed out
- *  after 6s", "killed by TERM", "cancelled"). Null where no such line tells, which is not a
- *  success: most texts just end. */
+ *  its timeout among them. A command left running says it on its first line ("exit 1", "timed out
+ *  after 6s", "killed by TERM", "cancelled") and closes with "Output: <where it is>" if it wrote
+ *  any; without that line, the first one is the command's own. Null where no such line tells,
+ *  which is not a success: most texts just end. */
 function endInText(part: string): JobEnd | null {
  const lines = part.replace(/^\s*Resume your work[^\n]*/, "").trim().split("\n").map(line => line.trim());
  for (let i = lines.length - 1; i >= 0; i--) {
@@ -17,10 +18,13 @@ function endInText(part: string): JobEnd | null {
   if (timedOut(line)) return "failed";
   if (line && !/^\[.*\]$/.test(line)) break;
  }
- const first = lines[0]!, code = /^exit (\d+)$/.exec(first)?.[1];
+ const first = lines[0]!;
+ if (timedOut(first)) return "failed";
+ if (lines.length > 1 && !lines.at(-1)!.startsWith("Output: ")) return null;
+ const code = /^exit (\d+)$/.exec(first)?.[1];
  if (code !== undefined) return Number(code) === 0 ? "completed" : "failed";
  if (first === "cancelled") return "cancelled";
- return timedOut(first) || /^(?:timed out after [\d.]+ ?\w*|killed by [A-Z]+\d*)$/.test(first) ? "failed" : null;
+ return /^(?:timed out after [\d.]+s|killed by [A-Z]+\d*)$/.test(first) ? "failed" : null;
 }
 
 const timedOut = (line: string): boolean => /^\[(?:command )?timed out after .*\]$/i.test(line);
