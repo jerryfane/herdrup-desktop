@@ -37,15 +37,16 @@ func identityFromBytes(raw []byte) (Identity, error) {
 func IdentityPath(dir string) string { return filepath.Join(dir, "guest-identity") }
 
 // DeviceIdentity may create a key only if there are no grants to lose.
-func (s *Store) DeviceIdentity(dir string) (Identity, error) {
+func (s *Store) DeviceIdentity() (Identity, error) {
 	shares, err := s.List()
 	if err != nil {
 		return Identity{}, err
 	}
+	path := IdentityPath(filepath.Dir(s.path))
 	if len(shares) > 0 {
-		return ExistingIdentity(IdentityPath(dir))
+		return ExistingIdentity(path)
 	}
-	return LoadIdentity(IdentityPath(dir))
+	return LoadIdentity(path)
 }
 
 // ExistingIdentity never replaces a lost device key with an unrelated one.

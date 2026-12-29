@@ -59,7 +59,7 @@ func NewAccountStatementSource(client *account.Client) *AccountStatementSource {
 // Desktop's saved account session from the OS credential store and using
 // dataDir/account-refresh.lock for cross-process refresh locking.
 func StatementSourceForDir(dataDir string) *AccountStatementSource {
-	client, _ := mygosecrets.Account(mygo.Secrets.Service(secretsServiceName()), runtime.GOOS, dataDir, false)
+	client, _ := mygosecrets.Account(mygo.Secrets.Service(secretsServiceName()), runtime.GOOS, dataDir, "")
 	return NewAccountStatementSource(client)
 }
 
@@ -266,7 +266,7 @@ func JoinGuest(ctx context.Context, dataDir, inviteText string, opts JoinOptions
 		}
 	}
 	store := guest.StoreForDir(dataDir)
-	identity, err := store.DeviceIdentity(dataDir)
+	identity, err := store.DeviceIdentity()
 	if err != nil {
 		return guest.Access{}, "", err
 	}

@@ -25,10 +25,10 @@ var Desktop = func() (d struct{ Name, Identifier string }) {
 
 // Account shares the service, credential format and cross-process lock. The
 // app supplies its own secrets module (including development and mobile IDs).
-func Account(mod mygo.SecretsModule, goos, dataDir string, offline bool) (*account.Client, *account.SecretsStore) {
+func Account(mod mygo.SecretsModule, goos, dataDir, defaultService string) (*account.Client, *account.SecretsStore) {
 	service := os.Getenv("HERDRUP_ACCOUNT_URL")
-	if service == "" && offline {
-		service = "http://127.0.0.1:1"
+	if service == "" {
+		service = defaultService
 	}
 	store := account.NewSecretsStore(Adapter{Mod: mod}, mygo.ErrSecretNotFound)
 	var opts []account.Option

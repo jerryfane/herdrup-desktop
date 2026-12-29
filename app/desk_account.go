@@ -41,7 +41,11 @@ var AccountChanged = mygo.NewEvent[AccountState]("account:changed")
 var publishAccount = func(s AccountState) { AccountChanged.Broadcast(s) }
 
 func newAccountClient(goos, dataDir string) (*account.Client, *account.SecretsStore) {
-	return mygosecrets.Account(mygo.Secrets, goos, dataDir, smokeEnabled() || refEnabled())
+	var service string
+	if smokeEnabled() || refEnabled() {
+		service = "http://127.0.0.1:1"
+	}
+	return mygosecrets.Account(mygo.Secrets, goos, dataDir, service)
 }
 
 func (d *Desk) accountState(problem string) AccountState {

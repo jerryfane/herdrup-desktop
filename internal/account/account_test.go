@@ -425,6 +425,64 @@ func TestUnreachableServiceIsAnErrorNotNoSignIn(t *testing.T) {
 	}
 }
 
+type slowRotationStore struct {
+	*memStore
+	started, resume chan struct{}
+	once            sync.Once
+}
+
+func (s *slowRotationStore) Set(v []byte) error {
+	s.once.Do(func() {
+		close(s.started)
+		<-s.resume
+	})
+	return s.memStore.Set(v)
+}
+
+// Release the first write only once the retry has selected its flight.
+type retryContext struct {
+	context.Context
+	resume chan struct{}
+	once   sync.Once
+}
+
+func (ctx *retryContext) Done() <-chan struct{} {
+	ctx.once.Do(func() { close(ctx.resume) })
+	return ctx.Context.Done()
+}
+
+func TestRefreshInvalidatedDuringStoreWrite(t *testing.T) {
+	_, c, store, now := signedIn(t)
+	WithRefreshLock(t.TempDir() + "/refresh.lock")(c)
+	slow := &slowRotationStore{memStore: store, started: make(chan struct{}), resume: make(chan struct{})}
+	c.store = slow
+	*now = now.Add(2 * time.Hour)
+	ctx := &retryContext{Context: t.Context(), resume: slow.resume}
+	defer ctx.Done()
+	first := make(chan error, 1)
+	go func() {
+		_, err := c.AccessToken(t.Context())
+		first <- err
+	}()
+	select {
+	case <-slow.started:
+	case err := <-first:
+		t.Fatalf("refresh ended before saving: %v", err)
+	}
+	issued, err := c.AccessToken(t.Context())
+	if err != nil || issued == "" {
+		t.Fatalf("using the first rotation: %v", err)
+	}
+	c.InvalidateAccessToken(issued)
+	next, err := c.AccessToken(ctx)
+	if err != nil || next == "" || next == issued {
+		t.Errorf("retry after 401 did not refresh: %v", err)
+	}
+	if err := <-first; err != nil {
+		t.Errorf("original caller: %v", err)
+	}
+}
+
 type interruptedReadStore struct {
 	*memStore
 	started, resume chan struct{}
