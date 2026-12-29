@@ -138,6 +138,7 @@ function face(view: AgentMessageView, name: string): HTMLElement {
  *  (`onRead` then). A message whose text the chat does not hold is read as soon as it is drawn. */
 function bubble(view: AgentMessageView, message: { id: string; from?: string; text?: string; truncated: boolean }, onRead?: () => void): HTMLElement {
  const box = el("div", "chat-agent-bubble"), body = el("div", "chat-agent-text");
+ box.dataset.part = `message:${message.id}`;
  const key = `message:${message.id || message.text}`;
  let busy = false, problem = "";
  const whole = (): string | undefined => {

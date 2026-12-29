@@ -6119,6 +6119,8 @@ class Detail {
    if (work.steps.length) details.append(renderStepList(runningIds));
    if (hasThoughts) {
     const text = work.thoughts.join("\n\n"), content = markdown(text);
+    // One part wherever it stands: the first step moves it into a disclosure of its own.
+    content.dataset.part = "thought";
     this.bindMessageMenu(content, text, true);
     if (work.steps.length) {
      const thought = el("details", "chat-thought"); thought.dataset.id = `t:${work.id}`;

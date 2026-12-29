@@ -2,13 +2,15 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, type AgentMessageView } from "../src/agentMessages";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
+import { disclosures, openDisclosures } from "../src/chatTail";
 import { groupTranscript, type AgentRow, type ChatRow, type Entry } from "../src/interactionModel";
 import type { GitmootMessage } from "../src/mygo";
 
 const doc = new FakeDocument();
-const saved = globalThis.document;
-beforeAll(() => { (globalThis as Record<string, unknown>).document = doc; });
-afterAll(() => { (globalThis as Record<string, unknown>).document = saved; });
+const G = globalThis as Record<string, unknown>, page: Record<string, unknown> = { document: doc, HTMLElement: FakeElement, HTMLDetailsElement: class {} };
+const saved = Object.fromEntries(Object.keys(page).map(name => [name, G[name]]));
+beforeAll(() => { Object.assign(G, page); });
+afterAll(() => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete G[name]; else G[name] = value; });
 
 const part = (id: string, from: string, text: string, kind = "message") => `message ${id} [${kind}] thread ${id} from ${from}; gitmoot message show ${id}: ${text}`;
 const note = (id: string, ...parts: string[]): Entry => ({ kind: "note", id, ts_ms: 1000, source: "gitmoot", body: `gitmoot reply event for org-reply:me: ${parts.join(". ")}` });
@@ -160,6 +162,33 @@ test("a note sent again keeps its bubble; its name line opens the new note at th
  expect(meta.text()).not.toBe(before);
  meta.click();
  expect(opened).toEqual([again]);
+});
+
+test("an opened block in a message stays the open one when an answer with a block joins above it", () => {
+ // markdown's ":::details": a disclosure without an id of its own.
+ const shown = view({ markdown: () => { const box = document.createElement("div"); box.append(document.createElement("details")); return box; } });
+ const arrived = note("n1", part("5", "ci", "One."), part("6", "isim", "Two.")), list = document.createElement("div");
+ const draw = (rows: ChatRow[], previous?: HTMLElement) => {
+  const open = openDisclosures(list), node = renderAgentMessages(rows[0] as AgentRow, shown, previous);
+  node.dataset.id = rows[0]!.id; list.replaceChildren(node);
+  for (const [key, d] of disclosures(node, rows[0]!.id)) d.open = open.has(key);
+  return (node as unknown as FakeElement).all().filter(n => n.tagName === "details");
+ };
+ const second = draw(rowsOf(arrived))[1]!;
+ second.open = true;
+ const answered = rowsOf(arrived, step("s1", { id: "9", to: "ci", reply_to: "5", text: "Three." }));
+ const kept = draw(answered, list.children[0] as HTMLElement);
+ expect([kept.map(d => d.open), kept[2] === second]).toEqual([[false, false, true], true]);
+ // Drawn anew, without the row it was: the same block.
+ expect(draw(answered).map(d => d.open)).toEqual([false, false, true]);
+});
+
+test("an opened block in a thought keeps its key when a step joins the row before it", () => {
+ const row = document.createElement("div"), thought = document.createElement("details"), block = document.createElement("details");
+ row.dataset.id = "w1"; thought.dataset.id = "t:w1"; thought.append(block); row.append(thought);
+ const key = () => disclosures(row, "w1").find(([, d]) => d === block)![0], before = key();
+ const added = document.createElement("details"); added.dataset.id = "s1"; row.insertBefore(added, thought);
+ expect(key()).toBe(before);
 });
 
 test("an open quiet fold stays open when an update joins it and when its first one is answered", () => {
