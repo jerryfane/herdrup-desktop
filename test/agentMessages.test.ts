@@ -223,6 +223,13 @@ test("an opened block in a message stays the open one when an answer with a bloc
  expect(draw(answered, true)).toEqual(["Two."]);
 });
 
+test("a message two notes name opens its block only where the reader opened it (#1612)", () => {
+ const { draw, block } = drawing(), rows = rowsOf(note("n1", part("5", "ci", "Same.")), note("n2", part("6", "isim", "Other."), part("5", "ci", "Same.")));
+ draw(rows);
+ block("Same.").open = true;
+ expect(draw(rows, true)).toEqual(["Same."]);
+});
+
 test("an opened block stays open when its message moves to another row (#1607)", () => {
  const { draw, block } = drawing(), one = note("n1", part("5", "ci", "One.", QUIET)), two = note("n2", part("6", "ci", "Two.", QUIET));
  const quiet = rowsOf(one, two), answered = rowsOf(one, two, step("s1", { id: "9", to: "ci", reply_to: "5", text: "Three." }));

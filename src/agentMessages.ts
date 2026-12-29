@@ -160,10 +160,10 @@ function face(view: AgentMessageView, name: string): HTMLElement {
 
 /** One bubble: folded with "Show more" when long or cut, read whole from the machine on demand
  *  (`onRead` then). A message whose text the chat does not hold is read as soon as it is drawn.
- *  `noteID` names the bubble of a message without a number. */
+ *  `noteID` is the note that brought it: two notes may name one message, and one need not number it. */
 function bubble(view: AgentMessageView, message: { id: string; from?: string; text?: string; truncated: boolean }, noteID = "", onRead?: () => void): HTMLElement {
  const box = el("div", "chat-agent-bubble"), mark = el("div", "chat-agent-mark"), body = el("div", "chat-agent-text");
- box.dataset.part = message.id ? `message:${message.id}` : `note:${noteID}`;
+ box.dataset.part = `message:${noteID}/${message.id}`;
  const key = `message:${message.id || message.text}`;
  let busy = false, problem = "";
  const whole = (): string | undefined => {
