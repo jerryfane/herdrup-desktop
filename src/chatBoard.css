@@ -56,12 +56,36 @@ button.chat-agent-meta { cursor: pointer; }
 .agent-detail .chat-job, .subagent-sheet .chat-job { gap: 7px; padding: 0; border: 0; background: none; }
 .chat-job > svg { flex: none; width: 15px; height: 15px; }
 .chat-job > .chat-quiet-chevron { margin: 0 3px 0 0; transform: rotate(-45deg); }
+/* What a running job reports: its name, then one line per report on a thin rail (owner 2026-12-29, his pick 3). */
+.chat-timeline { padding-bottom: 8px; color: var(--color-text-dim); font: 400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-timeline-head { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 6px; }
+.chat-timeline-head > b { min-width: 0; overflow: hidden; color: var(--color-text); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.chat-timeline-head > span { flex: none; }
+.chat-timeline-rail { margin: 0; padding: 0; list-style: none; }
+.chat-timeline-rail > li { position: relative; }
+:is(.agent-detail, .subagent-sheet) .chat-timeline-report, .chat-timeline-more > summary { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 28px; padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.chat-timeline-more > summary { width: fit-content; list-style: none; user-select: none; }
+.chat-timeline-more > summary::-webkit-details-marker { display: none; }
+:is(.agent-detail, .subagent-sheet) :is(.chat-timeline-report:hover, .is-latest > .chat-timeline-report), .chat-timeline-more > summary:hover { color: var(--color-text); }
+.chat-timeline-mark { flex: none; display: flex; align-items: center; justify-content: center; width: 15px; height: 15px; }
+.chat-timeline-mark > svg { width: 15px; height: 15px; }
+.chat-timeline-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--color-text-faint); }
+.chat-timeline-dot.is-running { width: var(--size-status-dot); height: var(--size-status-dot); background: var(--status-working); }
+/* One column for the times, as wide as the longest of them, so the reports start on one line. */
+.chat-timeline-time { flex: none; min-width: var(--timeline-time, 0); color: var(--color-text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-timeline-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* The rail runs from one mark to the next, through the folded reports too. */
+.chat-timeline-rail > li + li::before, .chat-timeline-more > .chat-timeline-rail > li:first-child::before { content: ""; position: absolute; left: 7px; top: -9px; width: 1px; height: 14px; background: var(--color-hairline); }
+@media (pointer: coarse) {
+ :is(.agent-detail, .subagent-sheet) .chat-timeline-report, .chat-timeline-more > summary { min-height: 36px; }
+ .chat-timeline-rail > li + li::before, .chat-timeline-more > .chat-timeline-rail > li:first-child::before { top: -13px; height: 22px; }
+}
 .chat-quiet-faces { display: flex; }
 .chat-quiet-faces > .chat-agent-face + .chat-agent-face { margin-left: -6px; }
 .chat-quiet-faces > .chat-agent-face { border-radius: 50%; box-shadow: 0 0 0 2px var(--color-ground-machine); background: var(--color-ground-machine); }
 .chat-quiet-chevron, .chat-status-chevron { flex: none; box-sizing: border-box; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transition: transform var(--motion-quick-duration) var(--motion-quick-ease); }
 .chat-quiet-chevron { margin: -4px 3px 0; transform: rotate(45deg); }
-.chat-fold[open]:not([data-closing]) > summary > .chat-quiet-chevron { margin-top: 3px; transform: rotate(-135deg); }
+:is(.chat-fold, .chat-timeline-more)[open]:not([data-closing]) > summary > .chat-quiet-chevron { margin-top: 3px; transform: rotate(-135deg); }
 
 /* The line lies over the chat's foot, right above the text box; the chat ends above it. */
 .interaction-body { --status-line: 0px; }

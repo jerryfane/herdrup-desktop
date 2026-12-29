@@ -9,10 +9,10 @@ import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
-import { agentMessageRows, agentRowSignature, isAgentRow, isOwnSent, type AgentMessageView } from "./agentMessages";
+import { agentRowSignature, isAgentRow, isOwnSent, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
-import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, groupTranscript, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
+import { ciCheckIsCold, ciCheckIsFinished, currentPlan, cursorExpired, mergeOlder, readLive, reviewIsFinished, rowShown, type ChatRow, type Entry, type PlanItem, type TranscriptCiCheck, type TranscriptPage, type TranscriptReview, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
 import { rowTime } from "./gramDates";
 import { activityMs, draftHasContent, draftMatches, draftRowTitle, draftStartable, foldShortcutLabel, inboxSelected, listedTopics, mayNavigate, messageTooLong, renameSavable, searchTopics, seededTopics, statusDot, statusText, topicSections, topicTitle, topicWorking, type TopicInfo } from "./topicsModel";
 import { createLabel, isTicked, keptUnticks, messagesText, ORGANISE_WAIT_MS, organiseNote, organiseOver, proposalsHeading, settlePlan, suggestionTitle, tickedCount } from "./topicSuggestionsModel";
@@ -26,7 +26,8 @@ import untickedIcon from "../third_party/phosphor/web/circle.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import { tooltip } from "./tooltip";
 import { setPillVisible } from "./motion";
-import { chatShowDetails, foldAgentMessages } from "./chatPreference";
+import { chatShowDetails } from "./chatPreference";
+import { transcriptRows } from "./jobTimeline";
 import { liveStepLabel, shouldHideWorkingFooter, unshownWorking } from "./activityWords";
 import { barButton, barCapsule } from "./bars";
 
@@ -1488,7 +1489,7 @@ class TopicChat {
   const now = new Date();
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
   const showDetails = chatShowDetails();
-  const rows = agentMessageRows(groupTranscript(this.entries, page?.working), foldAgentMessages());
+  const rows = transcriptRows(this.entries, page?.working);
   const freeWorking = unshownWorking(rows, working, page?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const nodes = rows.map(row => {

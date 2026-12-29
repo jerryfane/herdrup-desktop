@@ -11,7 +11,7 @@ import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./chatBoard.css";
-import { agentMascot, agentMessageRows, agentRowSignature, isAgentRow, isOwnSent, renderAgentMessages, rowsFrom, type AgentMessageView, type ChatHold } from "./agentMessages";
+import { agentMascot, agentRowSignature, isAgentRow, isOwnSent, renderAgentMessages, rowsFrom, type AgentMessageView, type ChatHold } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { avatarFace } from "./avatars";
 import { initialTile } from "./faces";
@@ -31,7 +31,7 @@ import { canListenInEnvironment } from "./browserSpeech";
 import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findPattern, markMatches, openToMatch } from "./chatFind";
-import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
+import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
@@ -53,6 +53,7 @@ import { animateHeight, easeOut, motionMode, motionSeconds, setPillVisible, SPEC
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, changeFoldAgentMessages, chatShowDetails, defaultChatMode, foldAgentMessages, keepChatToolsOpen, onChatShowDetailsChanged, onFoldAgentMessagesChanged, type ChatMode } from "./chatPreference";
 import { jobWords } from "./chatJob";
+import { jobMark, jobTimelines, renderJobTimeline, transcriptRows } from "./jobTimeline";
 import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps, unshownWorking } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
@@ -2557,7 +2558,7 @@ class Detail {
  private groupMoved(place: ChatPlace, viewTop: number): number | null {
   const noted = place.rows[0]!;
   if (!noted.work) return null;
-  const key = workGroupHolding(this.entries, noted.id);
+  const key = workGroupHolding(jobTimelines(this.entries, false).entries, noted.id);
   if (key === null) return null;
   for (const row of this.transcript.children as HTMLCollectionOf<HTMLElement>) {
    if (row.dataset.id === key) return row.getBoundingClientRect().top - viewTop - Math.max(noted.top, 0);
@@ -4730,7 +4731,7 @@ class Detail {
    return;
   }
   if (!afterRows.some(row => row.id === this.drawFrom)) {
-   const rekeyedWork = workGroupHolding(this.entries, this.drawFrom);
+   const rekeyedWork = workGroupHolding(jobTimelines(this.entries, false).entries, this.drawFrom);
    if (rekeyedWork !== null && afterRows.some(row => row.kind === "work" && row.id === rekeyedWork)) {
     this.drawFrom = rekeyedWork;
    } else {
@@ -4831,7 +4832,7 @@ class Detail {
  }
  /** The Inbox's rows: the transcript's, with the agent's topic suggestions (herdrup #788). */
  chatRows(entries = this.entries): (ChatRow | SuggestionRow)[] {
-  return inboxRows(agentMessageRows(groupTranscript(entries, this.chat?.working), foldAgentMessages()), this.listedSuggestions, this.settledSuggestions);
+  return inboxRows(transcriptRows(entries, this.chat?.working), this.listedSuggestions, this.settledSuggestions);
  }
  /** A suggestion's card or line, or the "<Title> starts here" mark (ChatTopicSuggestion.swift).
   *  Owner picks 2026-11-24: the card is Before's (1182f1e4) outlined card with the message count's
@@ -5004,7 +5005,7 @@ class Detail {
    // work group is keyed by its first thought or step, which an older page extending the run
    // replaces (so may the first message of an agents' row be, unless it is one note's); a day's mark
    // goes with the earliest prompt of its day, so it keeps none.
-   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || isAgentRow(row) && row.kind !== "messages" ? "loose" : "stable";
+   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || row.kind === "job" || isAgentRow(row) && row.kind !== "messages" ? "loose" : "stable";
    for (const [key, d] of disclosures(node, row.id)) d.open = opened.has(key);
    if (old && row.kind === "entry" && row.entry.kind === "reply") longer.push([old, node]);
    return node;
@@ -6000,7 +6001,7 @@ class Detail {
     const expanded = openDisclosures(messages);
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = agentMessageRows(groupTranscript(entries, page?.working), foldAgentMessages()).map(row => {
+    const nodes = transcriptRows(entries, page?.working).map(row => {
      const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
@@ -6082,7 +6083,7 @@ class Detail {
     const expanded = openDisclosures(messages);
     const subagentLive = !!page?.working && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = agentMessageRows(groupTranscript(entries, page?.working), foldAgentMessages()).map(row => {
+    const nodes = transcriptRows(entries, page?.working).map(row => {
      const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
@@ -6467,12 +6468,8 @@ class Detail {
   // The line does not say which job it was: its command heads what it wrote.
   const words = jobWords(entry), card = button("", () => this.openNote(entry, words.text, "Background job", entry.title ?? ""));
   card.className = "chat-message chat-job";
-  const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  mark.setAttribute("viewBox", "0 0 16 16"); mark.setAttribute("aria-hidden", "true");
-  for (const [name, value] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.5"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["d", { done: "M3.2 8.6l3 3 6.6-7", failed: "M4 4l8 8M12 4l-8 8", unknown: "M4 8h8" }[words.outcome]]] as const) path.setAttribute(name, value);
-  mark.append(path);
   const chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
-  card.append(mark, el("span", "", words.text));
+  card.append(jobMark(words.outcome), el("span", "", words.text));
   if (entry.ts_ms > 0) card.append(el("span", "", new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })));
   card.append(chevron); return card;
  }
@@ -6596,6 +6593,7 @@ class Detail {
  renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }, working?: TranscriptWorking | null, old?: HTMLElement | null): HTMLElement {
   if (row.kind === "day") return this.renderDay(row.ms);
   if (row.kind === "work") return this.renderWork(row, live, chatShowDetails(), working);
+  if (row.kind === "job") return renderJobTimeline(row, (entry, title) => this.openNote(entry, title, "Background job", entry.title ?? ""));
   if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded), old);
   return this.renderEntry(row.entry, unfolded, imageScope);
  }
