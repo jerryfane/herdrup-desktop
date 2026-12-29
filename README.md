@@ -205,7 +205,7 @@ The Windows app also ships through the Microsoft Store as an MSIX package. It is
 built with `-X main.distribution=store`: it never updates itself or reads GitHub's releases, and
 Settings, App updates says "Updates come from the Microsoft Store." The package declares the
 `herdrup://` protocol, so the Store's app doesn't register it itself. [`packaging/msix`](packaging/msix)
-stages exactly `herdrup.exe` and the offline speech engine that
+stages `herdrup.exe`, `herdrup-mcp.exe` and the offline speech engine that
 [`speech/resources.json`](speech/resources.json) lists (`herdrup-speech.exe`, `ggml-tiny.bin`,
 `whisper-LICENSE`, `speech-LICENSES`; `mygo.config.ts` ships the same list), logos made from
 `resources/icon.png`, and [`AppxManifest.xml`](packaging/msix/AppxManifest.xml), for x64, and
@@ -290,6 +290,11 @@ Open **Settings › MCP server** in Herdrup Desktop to copy the ready-to-use JSO
 ```
 
 Add that `herdrup` entry to your MCP client's config (for example `~/.claude.json` / `.mcp.json` for Claude Code, `~/.codex/config.toml` or MCP config for Codex, or `~/.omp/mcp.json` for omp).
+
+**Microsoft Store:** The package registers `herdrup-mcp.exe` as a Windows command.
+Use the path copied from Settings. It opens the helper with the same saved machines
+and shares as the Store app and stays the same across updates. If you previously
+copied a path inside the versioned installation folder, copy the configuration again.
 
 ### Guest-only setup (no SSH machines or desktop app required)
 
