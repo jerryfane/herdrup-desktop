@@ -62,6 +62,8 @@ test("only a wait for the job is left out: not what the agent thought, nor a wai
  expect(rows([report("a", 1, "built"), thought, wait("w", 3), report("b", 4, "done")]).map(row => row.id)).toEqual(["a", "t"]);
  expect(rows([report("a", 1, "built"), wait("w1", 2), report("b", 3, "passed"), end("z", 4), wait("w2", 5)]).map(row => row.id)).toEqual(["a", "w1"]);
  expect(rows([report("a", 1, "built"), { ...wait("w", 2), error: "lost" }]).map(row => row.id)).toEqual(["a", "w"]);
+ const service = (id: string, at: number, state: string): Entry => ({ kind: "note", id, ts_ms: at * MIN, source: "other", title: `Supervised process web ${state}.`, body: id });
+ expect(rows([service("a", 1, "is still running"), wait("w1", 2), service("b", 3, "has since ended"), wait("w2", 4)]).map(row => row.id)).toEqual(["a", "w1"]);
 });
 
 test("a plan the agent updates does not end a timeline", () => {
