@@ -7,7 +7,7 @@ import { Desk, events } from "./mygo";
 import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./mygo";
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
-import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd } from "./chatMotion";
+import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
 import { agentMessageRows, agentRowSignature, isAgentRow, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
@@ -1202,7 +1202,7 @@ class TopicChat {
   if (this.gliding || box.scrollHeight - box.clientHeight - box.scrollTop <= 0.5) return;
   let set = box.scrollTop;
   glideToEnd(box, arrivalGlide(), {
-   left: () => this.disposed || Math.abs(box.scrollTop - set) > 2,
+   left: () => this.disposed || movedByReader(box, set),
    write: top => { box.scrollTop = top; set = box.scrollTop; },
    frame: id => { this.gliding = id; },
    over: () => this.updateJump(),

@@ -15,6 +15,11 @@ export const chatMoves = (): boolean => motionMode() === "full" && motionSeconds
 /** The glide that takes a chat at its end along with what arrives, as sending a prompt does. */
 export const arrivalGlide = () => ({ seconds: SPEC.bubble.duration / 1000, curve: cubicBezier(...SPEC.bubble.bezier) });
 
+/** Whether a chat stands where the reader took it: neither where the app last put it nor, once
+ *  its content or view shrank under that, at the end the browser then moved it to. */
+export const movedByReader = (box: HTMLElement, put: number): boolean =>
+ Math.abs(box.scrollTop - Math.min(put, Math.max(0, box.scrollHeight - box.clientHeight))) > 1;
+
 /** Glides a chat to its end and says whether it landed. The end is read every frame, so what
  *  arrives meanwhile extends the glide; `left` (the reader scrolled, however they did it) ends it
  *  where they are. `frame` gets the running frame's id, 0 once it is over. */

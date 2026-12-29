@@ -169,7 +169,7 @@ export interface AgentMessageView {
  /** Opens the note's sheet: every message whole, with its number and thread. */
  open(entry: Entry, trigger: HTMLElement): void;
  /** A bubble or a fold the reader opened or closed begins to change its size, and has it (`over`). */
- resizing?(over: boolean): void;
+ resizing?(over: boolean, opening: boolean): void;
  /** A message was read whole, which may tell a sender its note does not name. */
  named?(): void;
 }
@@ -226,16 +226,18 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
  };
  /** Draws what the reader asked for, the bubble growing or shrinking to it. */
  const resize = () => {
-  if (!chatMoves() || !box.isConnected) { draw(); fadeIn(body); return; }
+  if (!box.isConnected) { draw(); return; }
+  const opening = view.unfolded.has(key);
+  view.resizing?.(false, opening);
+  if (!chatMoves()) { draw(); fadeIn(body); view.resizing?.(true, opening); return; }
   const from = box.getBoundingClientRect(), before = [...body.childNodes], wasFolded = box.dataset.folded;
-  view.resizing?.(false);
   draw();
   const to = box.getBoundingClientRect();
-  if (to.height >= from.height) { stopResize = resizeBubble(box, from, to, () => view.resizing?.(true)); fadeIn(toggle); return; }
+  if (to.height >= from.height) { stopResize = resizeBubble(box, from, to, () => view.resizing?.(true, opening)); fadeIn(toggle); return; }
   // Folding, the whole text stays until the bubble has its small size.
   const after = [...body.childNodes], folded = box.dataset.folded;
   body.replaceChildren(...before); box.dataset.folded = wasFolded;
-  stopResize = resizeBubble(box, from, to, () => { body.replaceChildren(...after); box.dataset.folded = folded; fadeIn(toggle); view.resizing?.(true); });
+  stopResize = resizeBubble(box, from, to, () => { body.replaceChildren(...after); box.dataset.folded = folded; fadeIn(toggle); view.resizing?.(true, opening); });
  };
  const read = (asked = false) => {
   if (busy || !view.load || !message.id) return;
@@ -291,19 +293,20 @@ function agentFold(view: AgentMessageView, className: string): Fold {
  root.addEventListener("toggle", () => rememberFold(view, fold));
  let stopResize: (() => void) | undefined;
  summary.onclick = event => {
-  // Without motion the browser opens and closes it.
-  if (!chatMoves() || !root.isConnected) return;
+  if (!root.isConnected) return;
   event.preventDefault();
-  const opening = !isOpen(root), from = root.getBoundingClientRect();
+  const opening = !isOpen(root);
+  view.resizing?.(false, opening);
+  if (!chatMoves()) { root.open = opening; view.resizing?.(true, opening); return; }
+  const from = root.getBoundingClientRect();
   stopResize?.();
-  view.resizing?.(false);
   root.open = opening;
   const to = root.getBoundingClientRect();
   // Closing, the messages stay until the fold has its small size.
   root.open = true;
   if (opening) delete root.dataset.closing; else root.dataset.closing = "";
   rememberFold(view, fold);
-  stopResize = resizeBubble(root, from, to, () => { stopResize = undefined; delete root.dataset.closing; root.open = opening; view.resizing?.(true); });
+  stopResize = resizeBubble(root, from, to, () => { stopResize = undefined; delete root.dataset.closing; root.open = opening; view.resizing?.(true, opening); });
  };
  return fold;
 }

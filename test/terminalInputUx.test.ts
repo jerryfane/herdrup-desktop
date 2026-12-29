@@ -2064,6 +2064,7 @@ test("P1 #1006: inline Press Enter on a ready terminal stream uses fenced stream
 test("P1 #1007: pending Press Enter cancels on web-owner Refresh so replacement typing delivers before held Enter ACK", async () => {
  stored.set("chat.ompOpensIn", "chat");
  const received: string[] = [];
+ const firstStreamReady = Promise.withResolvers<void>();
  const enterArrived = Promise.withResolvers<void>();
  const holdEnterAck = Promise.withResolvers<void>();
  const secondStreamStarted = Promise.withResolvers<void>();
@@ -2140,7 +2141,7 @@ test("P1 #1007: pending Press Enter cancels on web-owner Refresh so replacement 
    "Desk.GuestChatAvailable": () => ({ available: true, ownerOrigin: true }),
    "Desk.OpenAgentView": (t: unknown, tok: unknown) => desk.openAgentView(t as AgentTarget, String(tok)),
    "Desk.CloseAgentView": (tok: unknown) => desk.closeAgentView(String(tok)),
-   "Desk.StartTerminal": (tok: unknown, sid: unknown) => desk.startTerminal(String(tok), String(sid)),
+   "Desk.StartTerminal": async (tok: unknown, sid: unknown) => { await desk.startTerminal(String(tok), String(sid)); firstStreamReady.resolve(); },
    "Desk.StopTerminal": (tok: unknown, sid: unknown) => desk.stopTerminal(String(tok), String(sid)),
    "Desk.TerminalSize": (tok: unknown, sid: unknown, c: unknown, r: unknown) => desk.terminalSize(String(tok), String(sid), Number(c), Number(r)),
    "Desk.TerminalInput": (tok: unknown, sid: unknown, text: unknown) => desk.terminalInput(String(tok), String(sid), String(text)),
@@ -2155,6 +2156,8 @@ test("P1 #1007: pending Press Enter cancels on web-owner Refresh so replacement 
 
   // 1) Mount Terminal (stream 1), then switch to Chat.
   doc.body.all().find(n => n.tagName === "button" && n.textContent === "Terminal")!.click();
+  // Only an open stream's Enter is cancelled by Refresh.
+  await firstStreamReady.promise;
   await settle();
   expect(mountedTerms).toHaveLength(1);
   const term = mountedTerms[0]!;

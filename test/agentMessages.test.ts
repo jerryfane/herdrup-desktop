@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { agentMascot, agentMessageRows, foldedText, groupWords, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
 import { jobWords } from "../src/chatJob";
-import { arrivedRows } from "../src/chatMotion";
+import { arrivedRows, movedByReader } from "../src/chatMotion";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
 import { disclosures, drawnRows, openDisclosures } from "../src/chatTail";
 import { groupTranscript, type AgentRow, type ChatRow, type Entry, type GroupRow } from "../src/interactionModel";
@@ -339,4 +339,9 @@ test("the status line names the current step, a question, a failed check, or wha
  expect(chatStatusLine(facts({ checks: [{ ...check("running"), failed: 2, running: 3 }, check("bogus")] }))).toEqual({ dot: "working", text: "1 check running", count: "1 check failed" });
  expect(chatStatusLine(facts({ plan: [plan[0]!] }))).toEqual({ dot: "done", text: "All done", count: "1 of 1" });
  expect(chatStatusLine(facts({ working: false, checks: [check("passed")] }))).toEqual({ dot: "idle", text: "1 check", count: "" });
+});
+
+test("a chat that got shorter under its place was not moved by the reader; one standing elsewhere was", () => {
+ const box = (scrollTop: number, scrollHeight: number) => ({ scrollTop, scrollHeight, clientHeight: 100 }) as HTMLElement;
+ expect([movedByReader(box(500, 600), 500), movedByReader(box(440, 540), 500), movedByReader(box(440, 600), 500), movedByReader(box(400, 540), 500)]).toEqual([false, false, true, true]);
 });

@@ -32,7 +32,7 @@ import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
-import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd } from "./chatMotion";
+import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -454,6 +454,9 @@ const STREAM_RECONNECT_WINDOW_MS = 30_000;
 const STREAM_RECONNECT_DELAYS_MS = [0, 500, 1_000, 2_000, 4_000] as const;
 /** Maximum automatic stream reconnects per window when herdr ends a stream. */
 const STREAM_RECONNECT_MAX_ATTEMPTS = STREAM_RECONNECT_DELAYS_MS.length;
+/** How much taller a folded message may be than before it was opened, in px: its short text ends
+ *  at a word, the cut one it replaces up to two lines earlier. */
+const FOLD_SLACK = 48;
 /** Bounded buffer for keystrokes typed while the terminal is opening or reconnecting. */
 const MAX_PENDING_TERMINAL_INPUT_BYTES = 4 * 1024;
 /** How long a transient non-sticky terminal input warning stays visible before auto-clearing. */
@@ -2596,8 +2599,7 @@ class Detail {
   *  event is weighed: a press, drag or key that scrolls nothing moves no reader. The browser's own
   *  scroll anchoring is off on the chat (interaction.css), so only the app anchors it. */
  private readerScrolled(): boolean {
-  const s = this.chatScroll, authored = this.chatAuthored;
-  return authored === null || Math.abs(s.scrollTop - Math.min(authored, Math.max(0, s.scrollHeight - s.clientHeight))) > 1;
+  return this.chatAuthored === null || movedByReader(this.chatScroll, this.chatAuthored);
  }
  /** The chat follows its tail again only at it. */
  private followReader() {
@@ -2663,11 +2665,22 @@ class Detail {
   }
   this.updateChatJump();
  }
+ /** Whether the chat followed its end when the reader last began to open or fold a message
+  *  (`now`), or did before they opened one (`before`). Their own scrolling clears both. */
+ private heldAtEnd = { now: false, before: false };
  /** The reader opens or folds a message: the chat holds still, so the text grows down from where
-  *  they read; once it has its size (`over`) the chat follows its end again only if it is there. */
- private holdChat(over: boolean) {
-  if (over) this.followReader();
-  else { this.stopChatGlide(); this.chatFollowing = false; this.noteChatPlace(); }
+  *  they read. Once it has its size (`over`) the chat follows its end again if it is there. After
+  *  a fold it also does if it followed until then, whatever came in meanwhile, or if the message
+  *  was opened from the end and only its short text's extra line keeps the end out of view. */
+ private holdChat(over: boolean, opening: boolean) {
+  const held = this.heldAtEnd, s = this.chatScroll;
+  if (!over) {
+   this.stopChatGlide();
+   held.now = this.chatFollowing; held.before ||= held.now;
+   this.chatFollowing = false; this.noteChatPlace();
+  } else if (!opening && (held.now || held.before && s.scrollHeight - s.scrollTop - s.clientHeight <= FOLD_SLACK)) {
+   this.chatFollowing = true; this.followChat(true);
+  } else this.followReader();
   this.updateChatJump();
  }
  /** The chat jump button's tap (ChatView.swift:636-639), ChatScrollPosition.animateToLatest
@@ -4014,6 +4027,7 @@ class Detail {
    if (moved) {
     // Keys and the scrollbar send no wheel or press: their scroll ends a glide here.
     this.stopChatGlide();
+    this.heldAtEnd = { now: false, before: false };
     this.jumpSettling = false;
     this.lastJumpedMineId = null;
     this.noteReaderScroll();
@@ -6490,7 +6504,7 @@ class Detail {
    markdown: text => markdown(text),
    unfolded,
    open: (entry, trigger) => this.openGitmootNote(entry, trigger),
-   ...(unfolded === this.unfoldedRelays ? { resizing: (over: boolean) => this.holdChat(over) } : {}),
+   ...(unfolded === this.unfoldedRelays ? { resizing: (over: boolean, opening: boolean) => this.holdChat(over, opening) } : {}),
   };
  }
  openGitmootNote(entry: Entry, trigger?: HTMLElement | null) {
