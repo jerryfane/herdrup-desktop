@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import { Desk } from "./mygo";
 import { selfCopyingCodeBlock } from "./codeBlock";
 import { prepareMarkdownTables } from "./markdownTable";
-import { MESSAGE_SANITIZE_CONFIG, TASK_BOXES } from "./messageSanitize";
+import { MESSAGE_SANITIZE_CONFIG, TASK_BOXES, taskBox } from "./messageSanitize";
 import { accessibilityLabel, diagramKind, sanitizeSVG, svgVariables } from "./svgDiagram";
 import { chatMathExtension } from "./chatMath";
 import type * as MathRender from "./chatMathRender";
@@ -310,7 +310,7 @@ export function readableMarkdown(text: string): HTMLElement {
      const list = document.createElement("span");
      token.items.forEach((item: { task: boolean; checked?: boolean; tokens: Token[] }, index: number) => {
       if (index) list.append("\n");
-      const marker = item.task ? item.checked ? "☑ " : "☐ " : token.ordered ? `${Number(token.start) + index}. ` : "• ";
+      const marker = item.task ? taskBox(item.checked) : token.ordered ? `${Number(token.start) + index}. ` : "• ";
       list.append("    ".repeat(depth) + marker, blocks(item.tokens, depth + 1, "\n"));
      });
      block = list; break;

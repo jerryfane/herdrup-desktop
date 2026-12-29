@@ -44,8 +44,8 @@ test("a folded message reads as one paragraph of what is drawn, cut between word
  expect(start(`<ol start="0"><li>a</li><li>b</li></ol>`).text).toBe("0. a 1. b");
  expect(start(`<p>Run:</p><div class="gcode"><div class="gcode-head"><span class="gcode-lang">bash</span></div><pre>cd app\nbun test</pre></div>`).text).toBe("Run: cd app bun test");
  // A formula reads the same before and after it is typeset.
- const tex = String.raw`\frac{a}{b}`, formula = (inside: string) => start(`<p>Speedup is <span class="chat-math" data-tex="${tex}">${inside}</span> now.</p>`).text;
- expect([formula(`$${tex}$`), formula(`<span class="katex-html"><span>b</span><span>a</span></span>`)]).toEqual([`Speedup is ${tex} now.`, `Speedup is ${tex} now.`]);
+ const tex = String.raw`\frac{a}{b}`, formula = (inside: string) => start(`<p>Speedup is <span class="chat-math" data-tex="${tex}">${inside}</span>, now.</p>`).text;
+ expect([formula(`$${tex}$`), formula(`<span class="katex-html"><svg></svg><span>b</span><span>a</span><svg></svg></span>`)]).toEqual([`Speedup is ${tex}, now.`, `Speedup is ${tex}, now.`]);
  const long = start(`<p>${words}</p>`);
  expect([long.folded, long.text.endsWith("word…"), long.text.length < 125]).toEqual([true, true, true]);
  expect(start(`<p>${"x".repeat(150)}</p>`).folded).toBe(false);
