@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/fakeherdr"
 	"golang.org/x/crypto/ssh"
 )
@@ -330,6 +331,9 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("fakeherdr listening on %s; client key %s", addr, *clientKey)
+	if err := os.WriteFile(*clientKey+".pin", []byte(bridge.Fingerprint(hostKey.PublicKey())), 0600); err != nil {
+		log.Fatal(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if *agentsFile != "" {

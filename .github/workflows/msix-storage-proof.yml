@@ -1,0 +1,114 @@
+name: Windows 11 packaged storage proof
+on:
+  push:
+    branches: [proof/1172-store-launcher]
+permissions:
+  contents: read
+jobs:
+  storage:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Package the desktop writer with the current x64 MCP binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go build -tags msixprobe -ldflags '-X main.distribution=store' -o herdrup.exe ./app
+          go build -o packer.exe ./packaging/msix
+          go build -o herdrup-mcp.exe ./cmd/herdrup-mcp
+          go build -o fixture.exe ./cmd/fakeherdr
+          $makeappx = .\packer.exe tool makeappx
+          $src = "$env:RUNNER_TEMP\release.msix"
+          Invoke-WebRequest 'https://github.com/jerryfane/herdrup-desktop/releases/download/v0.1.2-preview.37/herdrup-0.1.2-preview.37-store.msix' -OutFile $src
+          if ((Get-FileHash $src).Hash -ne '79e16a9c6d4287f221c53ef51ef2a37452fd3dab94d37dc47a06ba7db98a6c2b') { throw 'release digest mismatch' }
+          & $makeappx unpack /p $src /d payload
+          Copy-Item herdrup.exe payload\herdrup.exe -Force
+          Copy-Item herdrup-mcp.exe payload\herdrup-mcp.exe -Force
+          .\packer.exe pack -from payload -stage stage -name HerdrupCI -publisher CN=HerdrupCI -publisher-display-name HerdrupCI -out probe.msix
+      - name: Compare desktop and MCP views of the same saved machine
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:HERDRUP_DATA_DIR -or (Test-Path "$env:APPDATA\herdrup")) { throw 'not a clean runner' }
+          $signtool = .\packer.exe tool signtool
+          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=HerdrupCI' -KeyUsage DigitalSignature `
+            -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1) `
+            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          & $signtool sign /fd SHA256 /sha1 $cert.Thumbprint probe.msix
+          if ($LASTEXITCODE) { throw 'signing failed' }
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
+          Import-Certificate -FilePath "$env:RUNNER_TEMP\test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          Add-AppxPackage -Path (Resolve-Path probe.msix).Path
+          $pkg = Get-AppxPackage -Name HerdrupCI
+          if (!$pkg) { throw 'package not installed' }
+          $aliases = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          $exe = Join-Path $aliases "$($pkg.PackageFamilyName)\herdrup-mcp.exe"
+          function Check-List($path, $dataDir) {
+            # Windows PowerShell can prepend a BOM even on redirected stdin.
+            $requestFile = "$env:RUNNER_TEMP\request.json"
+            $responseFile = "$env:RUNNER_TEMP\response.json"
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}' | Set-Content -Encoding Ascii $requestFile
+            $flags = if ($dataDir) { '--data-dir "' + $dataDir + '"' } else { '' }
+            $exePath = (Resolve-Path $path).Path
+            $command = "@`"$exePath`" $flags < `"$requestFile`" > `"$responseFile`""
+            $command | Set-Content -Encoding Ascii .\read-list.cmd
+            & .\read-list.cmd
+            if ($LASTEXITCODE -ne 0) { throw "MCP failed: $LASTEXITCODE" }
+            $reply = Get-Content -Raw $responseFile
+            $rpc = $reply | ConvertFrom-Json
+            if ($rpc.id -ne 1 -or $rpc.error -or $rpc.result.isError) { throw "list_agents failed: $reply" }
+            $list = $rpc.result.content[0].text | ConvertFrom-Json
+            if ($null -eq $list.agents) { throw 'invalid list result' }
+            if ($list.errors.Count -eq 1 -and $list.errors[0].target -eq 'msixprobe@127.0.0.1:1') { return $true }
+            if (!$list.errors.Count -and $list.agents.Count -gt 0 -and $list.agents.name -contains 'api-review' -and $list.agents.name -contains 'docs') {
+              Write-Host "Fixture returned $($list.agents.Count) agents, including api-review and docs"
+              return 'fixture'
+            }
+            if ($list.errors.Count -or $list.agents.Count) { throw "unexpected target: $reply" }
+            return $false
+          }
+          try {
+            $control = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\isolated"
+            '{"machines":[{"user":"msixprobe","host":"127.0.0.1","port":1}]}' | Set-Content -Encoding Ascii "$control\machines.json"
+            if (!(Check-List '.\payload\herdrup-mcp.exe' $control.FullName)) { throw 'positive control failed' }
+            if (Check-List '.\payload\herdrup-mcp.exe') { throw 'empty default control failed' }
+            Write-Host 'Controls: explicit synthetic target found, default list empty'
+            $receipt = "$env:PUBLIC\herdrup-msix-result.txt"
+            if (Test-Path $receipt) { throw 'existing receipt' }
+            $fixture = Start-Process .\fixture.exe -ArgumentList "-client-key `"$env:USERPROFILE\fixture.key`" -current" -PassThru
+            $until = (Get-Date).AddSeconds(30)
+            while (!(Test-Path "$env:USERPROFILE\fixture.key.pin") -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+            if ($fixture.HasExited -or !(Test-Path "$env:USERPROFILE\fixture.key.pin")) { throw 'fixture failed' }
+            Start-Process 'herdrup://ci-check'
+            $until = (Get-Date).AddSeconds(45)
+            while (!(Test-Path $receipt) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
+            $result = Get-Content -Raw $receipt
+            if ($result -ne 'ok') { throw "desktop: $result" }
+            $outside = Test-Path "$env:APPDATA\herdrup\machines.json"
+            $lock = (Test-Path "$env:APPDATA\herdrup\account-refresh.lock") -and ((Get-Content -Raw "$env:APPDATA\herdrup\account-refresh.lock") -eq 'synthetic-msix-marker')
+            Write-Host "Desktop readback OK; shell sees machines=$outside and marker=$lock"
+            if ($outside -or $lock) { throw 'unexpected unvirtualized data' }
+            $cmd = (Get-Content -Raw "$env:PUBLIC\herdrup-msix-config.json" | ConvertFrom-Json).mcpServers.herdrup.command
+            $binary = Get-Content -Raw "$env:PUBLIC\herdrup-msix-path.txt"
+            if ($cmd -ne $exe -or $cmd -ne $binary) { throw "not the package-specific command: $cmd" }
+            Write-Host 'Both Settings copy values match the package family alias'
+            foreach ($target in @($cmd, "$aliases\herdrup-mcp.exe")) {
+              if ((Check-List $target) -ne 'fixture') { throw 'packaged command missed agents' }
+            }
+            if (Check-List '.\payload\herdrup-mcp.exe') { throw 'unpackaged helper saw isolated data' }
+            Write-Host 'Outside process still sees no machines'
+          } finally {
+            if ($fixture -and !$fixture.HasExited) { Stop-Process -Id $fixture.Id }
+            Remove-AppxPackage -Package $pkg.PackageFullName
+          }
