@@ -30,7 +30,7 @@ import { initReplyListenerSettings, replyListener } from "./replyListener";
 import { canListenInEnvironment } from "./browserSpeech";
 import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
-import { findText } from "./chatFind";
+import { findText, openToMatch } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
@@ -2133,10 +2133,10 @@ class Detail {
   if (count) this.findIndex = (this.findIndex + step + count) % count;
   this.findMatches.forEach((marks, index) => marks.forEach(mark => mark.classList.toggle("current", index === this.findIndex)));
   this.findCount.textContent = query ? count ? `${this.findIndex + 1} of ${count}` : "No matches" : "";
-  const match = this.findMatches[this.findIndex]?.[0];
+  const match = this.findMatches[this.findIndex];
   if (match && this.findOpen && reveal) {
-   for (let ancestor = match.parentElement; ancestor && ancestor !== this.transcript; ancestor = ancestor.parentElement) if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
-   this.scrollChat(() => match.scrollIntoView({ block: "center" }));
+   if (!openToMatch(match, this.transcript)) { this.updateFind(true, this.findIndex); return; }
+   this.scrollChat(() => match[0]!.scrollIntoView({ block: "center" }));
   }
  }
  private async syncPromptHistoryControl() {
