@@ -92,6 +92,9 @@ export const SPEC = {
   // The status board growing out of its line, its sections after it; and going back.
   boardOpen: { duration: 380, ease: "cubic-bezier(0.2, 0.8, 0.2, 1)", stagger: 35 },
   boardClose: { duration: 180, ease: "cubic-bezier(0.4, 0, 0.2, 1)" },
+  // An agent's message opening to its whole text ("Show more"), and folding again.
+  unfold: { duration: 340, ease: "cubic-bezier(0.32, 0.72, 0, 1)" },
+  fold: { duration: 220, ease: "cubic-bezier(0.4, 0, 0.2, 1)" },
   // The bubble's receipt changing.
   receipt: { duration: 150 },
   chevron: { duration: 200, ease: "ease-in-out" },

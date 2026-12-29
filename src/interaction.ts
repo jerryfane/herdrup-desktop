@@ -11,7 +11,7 @@ import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./chatBoard.css";
-import { agentMascot, agentMessageRows, agentRowSignature, renderAgentMessages, type AgentMessageView } from "./agentMessages";
+import { agentMascot, agentMessageRows, agentRowSignature, renderAgentMessages, rowsFrom, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { avatarFace } from "./avatars";
 import { initialTile } from "./faces";
@@ -32,7 +32,7 @@ import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
-import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows } from "./chatMotion";
+import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
@@ -49,7 +49,7 @@ import { forgetScreens, recallScreen, rememberScreen } from "./terminalMemory";
 import { drawnStart, firstDrawnIndex, pendingCardShown, revealedAbove, revealedFrom, slidWindow, TOP_SLOP, topAction, windowStarting, type OlderLoad } from "./chatWindow";
 import { recordOwnerSend } from "./starPrompt";
 import { HISTORY_ROWS, prependTerminalHistory, writeResetHistory } from "./terminalHistory";
-import { animateHeight, cubicBezier, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
+import { animateHeight, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, chatShowDetails, defaultChatMode, keepChatToolsOpen, onChatShowDetailsChanged, type ChatMode } from "./chatPreference";
 import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps, unshownWorking } from "./activityWords";
@@ -2653,10 +2653,19 @@ class Detail {
   this.updateChatJump();
   onLand?.();
  }
- followChat() {
+ /** `arrived`: what the chat follows to just came in, so it glides there, as with a prompt sent. */
+ followChat(arrived = false) {
   if (this.chatFollowing && !this.chatGlide && !this.findOpen && this.mode === "chat") {
+   if (arrived && chatMoves()) { this.glideChatToLatest(arrivalGlide(), { keepNav: true }); return; }
    this.scrollChat(this.chatScroll.scrollHeight);
   }
+  this.updateChatJump();
+ }
+ /** The reader opens or folds a message: the chat holds still, so the text grows down from where
+  *  they read; once it has its size (`over`) the chat follows its end again only if it is there. */
+ private holdChat(over: boolean) {
+  if (over) this.followReader();
+  else { this.stopChatGlide(); this.chatFollowing = false; this.noteChatPlace(); }
   this.updateChatJump();
  }
  /** The chat jump button's tap (ChatView.swift:636-639), ChatScrollPosition.animateToLatest
@@ -2670,17 +2679,19 @@ class Detail {
   if (!options?.keepNav) this.beginChatNav();
   this.stopChatGlide(); this.chatFollowing = true; this.lastJumpedMineId = null; this.jumpSettling = false;
   if (!seconds || Math.abs(bottom() - scroll.scrollTop) <= 0.5) { this.followChat(); return; }
-  if (bottom() - scroll.scrollTop > 2 * scroll.clientHeight) this.scrollChat(bottom() - scroll.clientHeight);
-  const from = scroll.scrollTop, start = performance.now();
-  const step = (now: number) => {
-   if (this.findOpen || this.mode !== "chat") { this.stopChatGlide(); return; }
-   const progress = Math.min(1, (now - start) / (seconds * 1000));
-   // The tail is read every frame, so output arriving mid-glide extends the glide.
-   this.scrollChat(from + (bottom() - from) * curve(progress));
-   if (progress < 1) this.chatGlide = requestAnimationFrame(step);
-   else { this.chatGlide = 0; this.followChat(); }
-  };
-  this.chatGlide = requestAnimationFrame(step);
+  // Written even where it stands, so the glide starts from the app's own offset: any other is the
+  // reader's from here on, and ends it.
+  this.scrollChat(bottom() - scroll.scrollTop > 2 * scroll.clientHeight ? bottom() - scroll.clientHeight : scroll.scrollTop);
+  const hidden = () => this.findOpen || this.mode !== "chat";
+  glideToEnd(scroll, { seconds, curve }, {
+   left: () => hidden() || this.readerScrolled(),
+   write: top => this.scrollChat(top),
+   frame: id => { this.chatGlide = id; },
+   over: landed => {
+    if (landed) this.followChat();
+    else if (!hidden()) { this.followReader(); this.updateChatJump(); }
+   },
+  });
   this.updateChatJump();
  }
  stopChatGlide() { cancelAnimationFrame(this.chatGlide); this.chatGlide = 0; }
@@ -3999,6 +4010,8 @@ class Detail {
    if (this.jumpingToRow) return;
    const moved = this.readerScrolled();
    if (moved) {
+    // Keys and the scrollbar send no wheel or press: their scroll ends a glide here.
+    this.stopChatGlide();
     this.jumpSettling = false;
     this.lastJumpedMineId = null;
     this.noteReaderScroll();
@@ -4920,7 +4933,7 @@ class Detail {
    const newCard = newRow.querySelector<HTMLElement>(".ask-form");
    if (newCard) askSteps.push({ card: newCard, prevHeight: oldCard ? oldCard.getBoundingClientRect().height : null, state });
   };
-  const drawn = rows.slice(start);
+  const drawn = rowsFrom(rows, start);
   const freeWorking = unshownWorking(drawn, live, this.chat?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const nodes = drawn.map(row => {
@@ -5070,9 +5083,7 @@ class Detail {
   // window revealed or paged above) leave it where it was (keepChatPlace).
   this.watchChatRows();
   if (!options?.skipKeepPlace) this.keepChatPlace();
-  // At its end, the chat glides along with what came in, as it does with a prompt sent.
-  if (follow && existingById.size && chatMoves() && this.chatFollowing && !this.chatGlide && !this.findOpen && this.mode === "chat") this.glideChatToLatest(arrivalGlide(), { keepNav: true });
-  else if (follow) this.followChat();
+  if (follow) this.followChat(existingById.size > 0);
   if (this.findOpen && this.mode === "chat") { const index = this.findIndex; this.updateFind(true, index, false); }
   if (!options?.skipKeepPlace) this.noteChatPlace();
   this.refreshQuestion?.();
@@ -6463,6 +6474,7 @@ class Detail {
    markdown: text => markdown(text),
    unfolded,
    open: (entry, trigger) => this.openGitmootNote(entry, trigger),
+   ...(unfolded === this.unfoldedRelays ? { resizing: (over: boolean) => this.holdChat(over) } : {}),
   };
  }
  openGitmootNote(entry: Entry, trigger?: HTMLElement | null) {
@@ -6760,7 +6772,7 @@ class Detail {
   if (outgoing && !staged) {
    this.outgoing = [...this.outgoing, outgoing];
    this.drawChat(false);
-   if (mode === "full") this.glideChatToLatest({ seconds: SPEC.bubble.duration / 1000, curve: cubicBezier(...SPEC.bubble.bezier) });
+   if (mode === "full") this.glideChatToLatest(arrivalGlide());
    else { this.chatFollowing = true; this.followChat(); }
   }
   this.sending = true; this.dictation.button.disabled = true; this.send.disabled = true; this.attach.disabled = true; this.prompts.button.disabled = true; this.renderAttachments();

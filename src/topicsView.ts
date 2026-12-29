@@ -7,7 +7,7 @@ import { Desk, events } from "./mygo";
 import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./mygo";
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
-import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows } from "./chatMotion";
+import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
 import { agentMessageRows, agentRowSignature, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
@@ -1197,20 +1197,16 @@ class TopicChat {
   return !!this.gliding || this.messages.scrollHeight - this.messages.scrollTop - this.messages.clientHeight <= 8;
  }
  /** Takes the reader along to what just came in; their own scrolling ends it. */
- private glideToEnd() {
-  if (this.gliding) return;
-  const box = this.messages, { seconds, curve } = arrivalGlide();
-  const from = box.scrollTop, start = performance.now();
-  let set = from;
-  const step = (now: number) => {
-   this.gliding = 0;
-   if (this.disposed || Math.abs(box.scrollTop - set) > 2) { this.updateJump(); return; }
-   const progress = Math.min(1, (now - start) / (seconds * 1000));
-   box.scrollTop = from + (box.scrollHeight - box.clientHeight - from) * curve(progress);
-   set = box.scrollTop;
-   if (progress < 1) this.gliding = requestAnimationFrame(step); else this.updateJump();
-  };
-  this.gliding = requestAnimationFrame(step);
+ private glideToLatest() {
+  const box = this.messages;
+  if (this.gliding || box.scrollHeight - box.clientHeight - box.scrollTop <= 0.5) return;
+  let set = box.scrollTop;
+  glideToEnd(box, arrivalGlide(), {
+   left: () => this.disposed || Math.abs(box.scrollTop - set) > 2,
+   write: top => { box.scrollTop = top; set = box.scrollTop; },
+   frame: id => { this.gliding = id; },
+   over: () => this.updateJump(),
+  });
  }
 
  private updateJump() {
@@ -1540,7 +1536,7 @@ class TopicChat {
   placeRows(this.messages, [this.earlier, ...nodes]);
   enterRows(arrived);
   for (const [old, now] of longer) enterAddedText(old, now);
-  if (follow && kept.size && chatMoves()) this.glideToEnd();
+  if (follow && kept.size && chatMoves()) this.glideToLatest();
   else if (follow) this.messages.scrollTop = this.messages.scrollHeight;
   this.updateJump();
  }

@@ -791,7 +791,9 @@ export interface SentMessage {
 export interface SentRow { kind: "sent"; id: string; items: (SentMessage & { ts_ms: number })[] }
 /** One message in a Gitmoot note. `from` is absent when the note does not say who wrote it, `text`
  *  when it names only the number. */
-export interface IncomingMessage { id: string; from?: string; text?: string; truncated: boolean; quiet: boolean }
+export interface IncomingMessage { id: string; from?: string; text?: string; truncated: boolean; quiet: boolean;
+ /** All the message says is this mark, in words ("Accepted the task"), and it asks for nothing. */
+ update?: string }
 /** Messages by one sender in a row; the answers belong to the last of them. */
 export interface Exchange { from?: string; messages: IncomingMessage[]; answers: SentRow["items"] }
 /** The rows agentMessages.ts makes and draws. */
