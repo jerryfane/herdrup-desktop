@@ -1368,8 +1368,10 @@ export interface MCPAgentTarget {
 }
 
 /**
- * MCPConfig describes the bundled herdrup-mcp binary and the ready-to-copy
- * MCP client configuration snippet shown in Settings -> MCP.
+ * MCPConfig holds the command and JSON that Settings can copy. A development
+ * build can name the expected path even if BinaryPresent is false. When the
+ * Store alias is unavailable, both strings are empty: a direct path would
+ * start the helper outside the package, so Settings disables both actions.
  */
 export interface MCPConfig {
   binaryPath: string;
