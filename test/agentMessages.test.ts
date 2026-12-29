@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
-import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, withoutMark, type AgentMessageView } from "../src/agentMessages";
+import { agentMascot, agentMessageRows, foldedText, renderAgentMessages, rowsFrom, withoutMark, type AgentMessageView } from "../src/agentMessages";
 import { arrivedRows } from "../src/chatMotion";
 import { chatStatusLine, type ChatStatusFacts } from "../src/chatStatus";
 import { disclosures, drawnRows, openDisclosures } from "../src/chatTail";
@@ -109,6 +109,12 @@ test("a task's mark is told in words: alone it is a quiet update, with a text it
  const quiet = renderAgentMessages(rows[0] as AgentRow, view()), done = renderAgentMessages(rows[3] as AgentRow, view());
  expect((quiet as unknown as FakeElement).text()).toContain("isim accepted the task");
  expect([find(done, "chat-agent-mark")[0]!.text(), find(done, "chat-agent-text")[0]!.text()]).toEqual(["Finished the task", "Both runs are green."]);
+ // A mark that asks for something is never folded away (#1615).
+ const asks = rowsOf(note("n3", part("3", "isim", "[org:escalate to=me from=isim]")));
+ expect(asks.map(row => row.kind)).toEqual(["messages"]);
+ expect(find(renderAgentMessages(asks[0] as AgentRow, view()), "chat-agent-mark")[0]!.text()).toBe("Needs a decision");
+ // A quiet message that only happens to say the same words is no mark.
+ expect((renderAgentMessages(rowsOf(note("n4", part("4", "isim", "New task", QUIET)))[0] as AgentRow, view()) as unknown as FakeElement).text()).toContain("1 quiet update");
  // Only a mark at the start is one; a text that names a mark stays whole.
  expect(withoutMark("See [org:directive-ack id=7 by=isim] above")).toEqual({ text: "See [org:directive-ack id=7 by=isim] above" });
  expect(withoutMark("[org:something-new to=me] Hello")).toEqual({ text: "Hello" });
@@ -121,6 +127,23 @@ test("only a sender writing on right after keeps one name for both messages", ()
  expect(goesOn(one, at(note("n2", part("2", "isim", "Two.")), 1))).toEqual([false, true]);
  expect(goesOn(one, at(note("n2", part("2", "ci", "Two.")), 1))).toEqual([false, false]);
  expect(goesOn(one, at(note("n2", part("2", "isim", "Two.")), 9))).toEqual([false, false]);
+ // A long run names its sender again every five minutes, and at the top of what is drawn (#1614).
+ const run = rowsOf(one, ...[3, 6, 9].map((minute, i) => at(note(`n${i + 2}`, part(`${i + 2}`, "isim", "More.")), minute)));
+ const names = (rows: ChatRow[]) => rows.map(row => row.kind === "messages" && !row.goesOn);
+ expect(names(run)).toEqual([true, false, true, false]);
+ expect(names(rowsFrom(run, 1))).toEqual([true, true, false]);
+});
+
+test("only a message that is new moves, not one that gets a line of its own (#1616)", () => {
+ const moved: string[] = [], animate = FakeElement.prototype.animate;
+ FakeElement.prototype.animate = function (this: FakeElement) { moved.push(this.text()); return animate.call(this); };
+ try {
+  const two = note("n1", part("5", "ci", "One."), part("6", "ci", "Two.")), shown = view();
+  const node = renderAgentMessages(rowsOf(two)[0] as AgentRow, shown);
+  renderAgentMessages(rowsOf(two, step("s1", { id: "9", to: "ci", reply_to: "5", text: "Three." }))[0] as AgentRow, shown, node);
+  expect(moved.filter(text => text.includes("Two."))).toEqual([]);
+  expect(moved.filter(text => text.includes("Three."))).toHaveLength(1);
+ } finally { FakeElement.prototype.animate = animate; }
 });
 
 test("only rows after the last one that stood have just arrived", () => {

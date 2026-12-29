@@ -15,6 +15,21 @@ export const chatMoves = (): boolean => motionMode() === "full" && motionSeconds
 /** The glide that takes a chat at its end along with what arrives, as sending a prompt does. */
 export const arrivalGlide = () => ({ seconds: SPEC.bubble.duration / 1000, curve: cubicBezier(...SPEC.bubble.bezier) });
 
+/** Glides a chat to its end and says whether it landed. The end is read every frame, so what
+ *  arrives meanwhile extends the glide; `left` (the reader scrolled, however they did it) ends it
+ *  where they are. `frame` gets the running frame's id, 0 once it is over. */
+export function glideToEnd(box: HTMLElement, { seconds, curve }: { seconds: number; curve: (x: number) => number },
+ on: { left(): boolean; write(top: number): void; frame(id: number): void; over(landed: boolean): void }) {
+ const from = box.scrollTop, start = performance.now();
+ const step = (now: number) => {
+  if (on.left()) { on.frame(0); on.over(false); return; }
+  const progress = Math.min(1, (now - start) / (seconds * 1000));
+  on.write(from + (box.scrollHeight - box.clientHeight - from) * curve(progress));
+  if (progress < 1) on.frame(requestAnimationFrame(step)); else { on.frame(0); on.over(true); }
+ };
+ on.frame(requestAnimationFrame(step));
+}
+
 /** The rows of `rows` that came in after the last one that stood before. None when no row stood:
  *  a chat just opened, or its window replaced. */
 export function arrivedRows(before: ReadonlyMap<string, unknown>, rows: readonly HTMLElement[]): HTMLElement[] {
@@ -28,13 +43,29 @@ function enter(node: HTMLElement, from: Keyframe, order: number) {
   { duration: SPEC.arrive.duration, easing: SPEC.arrive.ease, delay: Math.min(order, STAGGERED) * SPEC.arrive.stagger, fill: "backwards" });
 }
 
-/** An agent's message: its picture pops, its bubble grows from the corner next to it. */
+/** An agent's message: its picture pops, its bubble grows from the corner next to it. A bubble
+ *  joining a line that stood comes alone. */
 export function enterMessage(line: HTMLElement, order = 0) {
  if (motionMode() === "still") return;
- for (const part of line.children) {
+ for (const part of line.classList.contains("chat-agent-bubble") ? [line] : line.children) {
   if (!(part instanceof HTMLElement)) continue;
   enter(part, { transform: part.classList.contains("chat-agent-face") ? "scale(0.5)" : "translateY(12px) scale(0.96)" }, order);
  }
+}
+
+/** Takes a bubble from one size to another; what is past its edge meanwhile is cut off. Returns
+ *  what ends it early, leaving the bubble the size it has by itself. */
+export function resizeBubble(box: HTMLElement, from: DOMRect, to: DOMRect, over?: () => void): () => void {
+ const { duration, ease } = to.height >= from.height ? SPEC.unfold : SPEC.fold;
+ const size = (rect: DOMRect) => ({ width: `${rect.width}px`, height: `${rect.height}px` });
+ const move = box.animate([size(from), size(to)], { duration, easing: ease });
+ box.style.overflow = "hidden";
+ move.onfinish = () => { box.style.overflow = ""; over?.(); };
+ return () => { move.onfinish = null; move.cancel(); box.style.overflow = ""; };
+}
+/** Fades in what a bubble shows once it has its new size. */
+export function fadeIn(node: HTMLElement) {
+ if (motionMode() !== "still") node.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: SPEC.fade.duration });
 }
 
 /** Rows that just came in, one after the other. A prompt has its own motion (sending). */
