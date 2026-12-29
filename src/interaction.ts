@@ -2121,6 +2121,8 @@ class Detail {
   const marks = this.findMatches[this.findIndex];
   if (marks && this.findOpen && reveal) {
    const match = openToMatch(marks, this.transcript);
+   // The opened message was drawn anew, from more of its text: its matches are marked again.
+   if (!match.isConnected) { this.updateFind(true, this.findIndex); return; }
    this.scrollChat(() => match.scrollIntoView({ block: "center" }));
   }
  }

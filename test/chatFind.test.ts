@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import katex from "katex";
-import { findPattern, findText, foldedStart, openToMatch, shownInShort } from "../src/chatFind";
+import { betweenBlocks, findPattern, findText, foldedStart, openToMatch, shownInShort } from "../src/chatFind";
 
 // Bun has no DOM: a row is parsed from HTML into the few node fields findText reads (nodeType,
 // tagName, data, childNodes, matches, an attribute). KaTeX's markup has no void elements but
@@ -46,6 +46,14 @@ test("a folded message reads as one paragraph of what is drawn, cut between word
  // A formula reads the same before and after it is typeset.
  const tex = String.raw`\frac{a}{b}`, formula = (inside: string) => start(`<p>Speedup is <span class="chat-math" data-tex="${tex}">${inside}</span>, now.</p>`).text;
  expect([formula(`$${tex}$`), formula(`<span class="katex-html"><svg></svg><span>b</span><span>a</span><svg></svg></span>`)]).toEqual([`Speedup is ${tex}, now.`, `Speedup is ${tex}, now.`]);
+ // One without any text, such as a lone rule, keeps its list mark (#1656).
+ expect(start(`<ul><li>a</li><li><span class="chat-math" data-tex="\\rule{1em}{1em}"><span class="katex-html"><span></span></span></span></li></ul>`).text).toBe(String.raw`- a - \rule{1em}{1em}`);
+ // A diagram says its source once it is drawn too, not the style sheet in it, and folds alike.
+ const flow = `graph TD\nA[Start] -- ${"word ".repeat(40)}-- B[End]`;
+ const code = start(`<p>Plan</p><div class="chat-code"><div class="gcode-head">mermaid</div><pre>${flow}</pre></div><p>Done</p>`);
+ const drawn = start(`<p>Plan</p><div class="chat-diagram" data-source="${flow}"><svg><style>#d1 { fill: red }</style><g><text><tspan>Start</tspan></text></g></svg></div><p>Done</p>`);
+ expect([drawn.text, drawn.folded]).toEqual([code.text, true]);
+ expect(drawn.text.startsWith("Plan graph TD A[Start] -- word")).toBe(true);
  const long = start(`<p>${words}</p>`);
  expect([long.folded, long.text.endsWith("word…"), long.text.length < 125]).toEqual([true, true, true]);
  expect(start(`<p>${"x".repeat(150)}</p>`).folded).toBe(false);
@@ -88,5 +96,15 @@ test("Find searches a formula's visible glyphs, not KaTeX's hidden MathML copy o
  expect(text.match(/b/g)).toHaveLength(1);
  expect(text.startsWith("Area ") && text.endsWith(" today")).toBe(true);
  // Each node's range is where its text sits in the searched text.
- for (const { node, start, end } of nodes) expect(text.slice(start, end)).toBe((node as unknown as Parsed).data);
+ for (const { node, start, end } of nodes) expect(text.slice(start, end)).toBe(node ? (node as unknown as Parsed).data : "");
+ // A drawing's words: a mark in one takes the word out of the drawing.
+ expect(findText(parse(`<div class="chat-diagram"><svg><style>#d1 { fill: red }</style><text>Start</text></svg></div>`) as unknown as Node).text).toBe("");
+});
+
+test("the space between two cells or list items gets no mark of its own (#1695)", () => {
+ const beside = (tagName: string) => ({ nodeType: 1, tagName });
+ const space = (data: string, previousSibling: unknown, nextSibling: unknown) => betweenBlocks({ data, previousSibling, nextSibling } as unknown as Text);
+ expect([space("\n", beside("TD"), beside("TD")), space("\n", null, beside("LI")), space("\n", beside("P"), null)]).toEqual([true, true, true]);
+ // Between two bold words the space is part of the line, and a cell's text is text.
+ expect([space(" ", beside("B"), beside("I")), space("green", beside("TD"), null)]).toEqual([false, false]);
 });

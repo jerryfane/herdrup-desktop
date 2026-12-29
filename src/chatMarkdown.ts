@@ -207,7 +207,7 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
   }
   if (kind !== "mermaid") continue;
   void mermaid().then(m => m.render(`chat-diagram-${++diagramID}`, source)).then(({ svg }) => {
-   const diagram = document.createElement("div"); diagram.className = "chat-diagram";
+   const diagram = document.createElement("div"); diagram.className = "chat-diagram"; diagram.dataset.source = source;
    diagram.innerHTML = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
    // The sanitizer keeps no foreignObject. Some diagrams (journey) draw an SVG-text copy of
    // each such label; one whose dropped label text appears nowhere else lost it: keep the
