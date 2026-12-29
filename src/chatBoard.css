@@ -57,7 +57,7 @@ button.chat-agent-meta { cursor: pointer; }
 .chat-job > svg { flex: none; width: 15px; height: 15px; }
 .chat-job > .chat-quiet-chevron { margin: 0 3px 0 0; transform: rotate(-45deg); }
 /* What a running job reports: its name, then one line per report on a thin rail (owner 2026-12-29, his pick 3). */
-.chat-timeline { padding-bottom: 8px; color: var(--color-text-dim); font: 400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-timeline { color: var(--color-text-dim); font: 400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .chat-timeline-head { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 6px; }
 .chat-timeline-head > b { min-width: 0; overflow: hidden; color: var(--color-text); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
 .chat-timeline-head > span { flex: none; }

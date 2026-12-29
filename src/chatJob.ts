@@ -29,11 +29,17 @@ function endInText(part: string): JobEnd | null {
 
 const timedOut = (line: string): boolean => /^\[(?:command )?timed out after .*\]$/i.test(line);
 
-/** How the job or jobs of an `async_result` note ended. `outcome` is "unknown" when nothing says
+/** The end of a supervised process, which omp tells in the title of a note of its own. */
+export function serviceEnd(entry: Entry): { name: string; end: JobEnd | null } | null {
+ const [, name, verb, code] = /^Supervised process (\S+) (exited|failed)\b(?: with exit code (-?\d+))?/.exec(entry.title ?? "") ?? [];
+ return name ? { name, end: verb === "failed" || (code && Number(code) !== 0) ? "failed" : code ? "completed" : null } : null;
+}
+
+/** How the job or jobs of an `async_result` note, or a supervised process, ended. `outcome` is "unknown" when nothing says
  *  how one of them did, unless another is known to have failed. `ending` is the word for it. */
 export function jobWords(entry: Entry): { text: string; ending: string; outcome: "done" | "failed" | "unknown" } {
  const many = Number(/^(\d+) background jobs\b/i.exec(entry.title ?? "")?.[1] ?? 1);
- const statuses = entry.job_statuses ?? [];
+ const service = serviceEnd(entry), statuses = service ? [service.end] : entry.job_statuses ?? [];
  const parts = many > 1 ? (entry.body ?? "").split(/^── Job [^\n]*$/m).slice(1) : [entry.body ?? ""];
  const ends: readonly (string | null)[] = statuses.length === many ? statuses : parts.length <= many ? parts.map(endInText) : [];
  const count = (end: JobEnd): number => ends.filter(e => e === end).length;
