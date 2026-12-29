@@ -85,10 +85,17 @@ export class ChatTail {
 }
 
 /** A transcript row's disclosures the chat opens again after a draw, itself first when it is one,
- *  in document order. A quiet fold is not among them: it remembers itself (agentMessages.ts). */
-export function disclosures(node: HTMLElement): HTMLDetailsElement[] {
- const inner = [...node.querySelectorAll<HTMLDetailsElement>("details")].filter(d => !d.classList.contains("chat-quiet"));
- return node instanceof HTMLDetailsElement ? [node, ...inner] : inner;
+ *  each with the key it is remembered by: its own id, else its row and place in that row. One
+ *  marked `data-self-kept` remembers itself and is not among them. */
+export function disclosures(node: HTMLElement, rowID: string): [key: string, disclosure: HTMLDetailsElement][] {
+ const inner = [...node.querySelectorAll<HTMLDetailsElement>("details")].filter(d => d.dataset.selfKept === undefined);
+ return (node instanceof HTMLDetailsElement ? [node, ...inner] : inner).map((d, i) => [d.dataset.id ?? `${rowID}#${i}`, d]);
+}
+/** The keys of the disclosures open in the rows a transcript shows now. */
+export function openDisclosures(container: HTMLElement): Set<string> {
+ const open = new Set<string>();
+ for (const [id, row] of drawnRows(container)) for (const [key, d] of disclosures(row, id)) if (d.open) open.add(key);
+ return open;
 }
 /** The rows a transcript shows now, by their id. */
 export function drawnRows(container: HTMLElement): Map<string, HTMLElement> {

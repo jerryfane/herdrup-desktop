@@ -25,6 +25,11 @@ const SINGLE_BODY = [
 ].join("\n");
 
 describe("parseGitmootNote", () => {
+ test("the note's sender names its only message where the message itself does not, never one of several", () => {
+  const one = "message 5 [message] thread 5; gitmoot message show 5: Built.";
+  expect(parseGitmootNote({ title: "Gitmoot", from: "ci", body: one }).messages.map(m => m.from)).toEqual(["ci"]);
+  expect(parseGitmootNote({ title: "Gitmoot", from: "ci", body: `${one} message 6 [message] from isim: Seen.` }).messages.map(m => m.from)).toEqual([undefined, "isim"]);
+ });
  test("parses real multi-message wake body with org-reply recipient and trailing IDs", () => {
   const parsed = parseGitmootNote({
    title: "Gitmoot wake",

@@ -475,6 +475,37 @@ test("a read with nothing new keeps the drawn sheet, and a refusal for good stop
  }
 });
 
+test("an open quiet fold opens no other disclosure when the sheet is drawn again", async () => {
+ const running: TranscriptReview = {
+  run_id: "run-7", repo: "jerryfane/herdr", pull_request: 7, status: "running", location: "remote",
+  requested_ms: Date.now() - 10_000, has_transcript: true,
+ };
+ let reads = 0;
+ const quiet = { kind: "note", id: "n1", ts_ms: 1000, source: "gitmoot", body: "gitmoot reply event for org-reply:me: message 5 [message, no answer needed] thread 5 from ci; gitmoot message show 5: Built." };
+ const { root } = await mountChatWithReviews([running], () => {
+  reads++;
+  return JSON.stringify({ after: `c${reads}`, session_id: "run-7", entries: reads === 1 ? [quiet] : [{ kind: "reply", id: "r1", ts_ms: 2000, text: "Done.", final: true }] });
+ });
+ const timers = holdTimers();
+ try {
+  timers.held.length = 0;
+  root.all().find(n => n.classList.contains("chat-review-row"))!.click();
+  await settle();
+  const fold = reviewSheet()!.all().find(n => n.classList.contains("chat-quiet"))!;
+  fold.open = true; fold.dispatchEvent(new Event("toggle"));
+  // What markdown's ":::details" draws: a disclosure without an id of its own.
+  const closed = doc.createElement("details");
+  fold.all().find(n => n.classList.contains("chat-agent-text"))!.append(closed);
+  timers.held.find(t => t.ms === 1500)!.run();
+  await settle();
+  expect([reads, fold.isConnected, fold.open, closed.open]).toEqual([2, true, true, false]);
+  reviewSheet()!.close();
+ } finally {
+  timers.restore();
+  pageMod.closeInteraction();
+ }
+});
+
 test("a background read keeps Earlier attached, enabled and focused, and an Earlier press waits for it", async () => {
  const running: TranscriptReview = {
   run_id: "run-5", repo: "jerryfane/herdr", pull_request: 5, status: "running", location: "remote",

@@ -150,6 +150,18 @@ test("a reply arriving keeps the row, its bubbles and the reader's focus", () =>
  (node as unknown as FakeElement).remove();
 });
 
+test("a note sent again keeps its bubble; its name line opens the new note at the new time", () => {
+ const opened: Entry[] = [], shown = view({ open: entry => { opened.push(entry); } });
+ const first = note("n1", part("1", "isim", "Ping.")), again: Entry = { ...note("n1", part("1", "isim", "Ping."), part("2", "isim", "Pong.")), ts_ms: 3_600_000 };
+ const node = renderAgentMessages(rowsOf(first)[0] as AgentRow, shown);
+ const meta = find(node, "chat-agent-meta")[0]!, before = meta.text(), kept = find(node, "chat-agent-bubble")[0]!;
+ renderAgentMessages(rowsOf(again)[0] as AgentRow, shown, node);
+ expect([find(node, "chat-agent-meta")[0] === meta, find(node, "chat-agent-bubble")[0] === kept, find(node, "chat-agent-bubble").length]).toEqual([true, true, 2]);
+ expect(meta.text()).not.toBe(before);
+ meta.click();
+ expect(opened).toEqual([again]);
+});
+
 test("an open quiet fold stays open when an update joins it and when its first one is answered", () => {
  const one = note("n1", part("5", "ci", "Built.", QUIET)), two = note("n2", part("6", "ci", "Shipped.", QUIET)), three = note("n3", part("7", "ci", "Live.", QUIET));
  const shown = view(), node = renderAgentMessages(rowsOf(one, two)[0] as AgentRow, shown);

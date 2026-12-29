@@ -7,7 +7,7 @@ import { Desk, events } from "./mygo";
 import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./mygo";
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
-import { ChatTail, disclosures, drawnRows, placeRows } from "./chatTail";
+import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
 import { agentMessageRows, agentRowSignature, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
@@ -1465,7 +1465,7 @@ class TopicChat {
  private draw(follow: boolean) {
   this.stale = false;
   const page = this.page;
-  const expanded = new Set([...this.messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
+  const expanded = openDisclosures(this.messages);
   // An unchanged row stays attached, as the Inbox's do (interaction.ts drawChat): a handover's
   // Show less keeps its focus across polls. A day separator whose label moved on (rowShown) is
   // drawn again.
@@ -1484,7 +1484,7 @@ class TopicChat {
    if (old?.dataset.signature === signature) return old;
    const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id, rowWorking, old);
    node.dataset.id = row.id; node.dataset.signature = signature;
-   disclosures(node).forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
+   for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
    return node;
   });
   // The Inbox's bubble (its files folded under it, its receipt), kept attached while it waits.

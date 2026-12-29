@@ -186,15 +186,15 @@ function sent(view: AgentMessageView, item: SentRow["items"][number], under: boo
  return row;
 }
 
-interface Line { root: HTMLElement; stack: HTMLElement; meta: HTMLElement; name(): void }
+interface Line { root: HTMLElement; stack: HTMLElement; meta: HTMLElement; name(): void; note(entry: Entry): void }
 /** What another agent wrote, under its name and picture. A sender the note does not name is told
- *  by the message itself once it is read. */
-function incomingLine(view: AgentMessageView, entry: Entry, message: IncomingMessage): Line {
+ *  by the message itself once it is read. `note` gives it the note as it is now. */
+function incomingLine(view: AgentMessageView, message: IncomingMessage): Line {
  const root = el("div", "chat-agent"), stack = el("div", "chat-agent-stack");
- const meta = el("button", "chat-agent-meta"), title = el("b"), box = el("span", "chat-agent-face");
+ const meta = el("button", "chat-agent-meta"), title = el("b"), time = el("span"), box = el("span", "chat-agent-face");
  meta.type = "button"; meta.title = "Opens the whole messages"; box.setAttribute("aria-hidden", "true");
- meta.append(title, ` ${clock(entry.ts_ms)}`);
- meta.onclick = () => view.open(entry, meta);
+ meta.append(title, time);
+ const note = (entry: Entry) => { time.textContent = ` ${clock(entry.ts_ms)}`; meta.onclick = () => view.open(entry, meta); };
  const name = () => {
   const shown = shownName(message.from ?? (view.loaded(message.id)?.from || UNKNOWN_SENDER));
   if (title.textContent === shown) return;
@@ -202,7 +202,7 @@ function incomingLine(view: AgentMessageView, entry: Entry, message: IncomingMes
  };
  name();
  stack.append(meta); root.append(box, stack);
- return { root, stack, meta, name };
+ return { root, stack, meta, name, note };
 }
 
 interface Fold { root: HTMLDetailsElement; summary: HTMLElement; keys: string[] }
@@ -210,6 +210,7 @@ interface Fold { root: HTMLDetailsElement; summary: HTMLElement; keys: string[] 
  *  reader left it when a message joins it, leaves it or comes before its first. */
 function quietFold(view: AgentMessageView): Fold {
  const fold: Fold = { root: el("details", "chat-quiet"), summary: el("summary"), keys: [] };
+ fold.root.dataset.selfKept = "";
  fold.root.append(fold.summary);
  fold.root.addEventListener("toggle", () => rememberFold(view, fold));
  return fold;
@@ -237,7 +238,8 @@ export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previ
   parts.set(key, node); return node;
  };
  const line = (entry: Entry, messages: readonly IncomingMessage[]) => {
-  const first = messages[0]!, drawnLine = part("line", [entry.id, first], () => incomingLine(view, entry, first));
+  const first = messages[0]!, drawnLine = part("line", [entry.id, first], () => incomingLine(view, first));
+  drawnLine.note(entry);
   placeRows(drawnLine.stack, [drawnLine.meta, ...messages.map(message => part("bubble", [entry.id, message], () => bubble(view, message, drawnLine.name)))]);
   return drawnLine.root;
  };
