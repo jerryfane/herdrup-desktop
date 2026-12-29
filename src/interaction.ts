@@ -4648,7 +4648,7 @@ class Detail {
   this.chatFollowing = false;
   // Every row drawn before may have a new key (rowHolding); the window's top was found again.
   const rows = this.chatRows();
-  this.drawFrom = revealedAbove(rows, drawn) ?? revealedAbove(rows, rows.filter(row => row.id === this.drawFrom)) ?? this.drawFrom;
+  this.drawFrom = revealedAbove(rows, drawn) ?? revealedFrom(rows, drawnStart(rows, this.drawFrom));
   this.drawChat(false);
   // A page that leaves the top in view offers the next one (checkTop never fetches it itself).
   requestAnimationFrame(() => this.checkTop());

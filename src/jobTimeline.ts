@@ -91,9 +91,11 @@ export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
    const begun: JobRow[] = [];
    for (const report of reports) {
     const job = open.get(report.label);
-    if (job?.last.command === report.command) { job.row.reports.push(report.entry); job.last = report; holders.set(report.entry.id, job.row.id); continue; }
+    // A supervised process has no ending note of its own: its last report says it.
+    const endMs = report.ended ? entry.ts_ms : undefined;
+    if (job?.last.command === report.command) { job.row.reports.push(report.entry); job.row.endMs = endMs; job.last = report; holders.set(report.entry.id, job.row.id); continue; }
     const step = startedBy(entries, at, report.entry, report.command);
-    const row: JobRow = { kind: "job", id: report.entry.id, name: step?.intent?.trim() || report.label, reports: [report.entry], startMs: step?.ts_ms ?? 0, running: false };
+    const row: JobRow = { kind: "job", id: report.entry.id, name: step?.intent?.trim() || report.label, reports: [report.entry], startMs: step?.ts_ms ?? 0, endMs, running: false };
     begun.push(row); holders.set(row.id, row.id); open.set(report.label, { row, last: report });
    }
    if (begun.length) rows.set(entry.id, begun); else held.add(entry);
