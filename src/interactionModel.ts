@@ -8,6 +8,9 @@ export interface Entry {
  source?: string; from?: string;
  /** Gitmoot message IDs referenced by a note (herdr #943; absent on older servers). */
  message_ids?: string[];
+ /** How each background job of an `async_result` note ended, in its order: "completed", "failed"
+  *  or "cancelled" (herdr #1248; absent on older servers and when omp did not say). */
+ job_statuses?: string[];
  /** The Gitmoot messages a step sent, told by its receipt (owner only; absent on older servers). */
  messages_sent?: SentMessage[];
  /** A relay's way (chatRelay.ts): "to_topic" into the topic whose page shows it, "to_inbox" from

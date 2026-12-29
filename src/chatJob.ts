@@ -2,29 +2,37 @@
 // what it wrote, the chat's line only how it ended.
 import type { Entry } from "./interactionModel";
 
-/** The server keeps this much of a note's text and marks what it cut with "…" at the end
- *  (herdr NOTE_BODY_MAX_CHARS). */
-const NOTE_LIMIT = 4000;
+type JobEnd = "completed" | "failed" | "cancelled";
 
-/** How one job ended by its part of the note: a command left running says "exit <code>" on its
- *  first own line, any other that failed "[exit code <code>]" on its last. Null where that end
- *  was cut off. */
-function succeeded(part: string, cut: boolean): boolean | null {
- const text = part.replace(/^\s*Resume your work[^\n]*/, "").trim();
- const code = /^exit (\d+)(?:\n|$)/.exec(text)?.[1] ?? /\n?\[exit code (\d+)\]$/.exec(text)?.[1];
- return code !== undefined ? Number(code) === 0 : cut ? null : true;
+/** How one job ended by its part of the note's text, for a server that does not say
+ *  (`job_statuses`). omp closes a job's text with lines in brackets, a failed command's code or
+ *  its timeout among them; a command left running says "exit <code>" on its first line. Null where
+ *  no such line tells, which is not a success: most texts just end. */
+function endInText(part: string): JobEnd | null {
+ const lines = part.replace(/^\s*Resume your work[^\n]*/, "").trim().split("\n").map(line => line.trim());
+ for (let i = lines.length - 1; i >= 0; i--) {
+  const line = lines[i]!, code = /^\[exit code (\d+)\]$/.exec(line)?.[1];
+  if (code !== undefined) return Number(code) === 0 ? "completed" : "failed";
+  if (timedOut(line)) return "failed";
+  if (line && !/^\[.*\]$/.test(line)) break;
+ }
+ const first = lines[0]!, code = /^exit (\d+)$/.exec(first)?.[1];
+ if (code !== undefined) return Number(code) === 0 ? "completed" : "failed";
+ return timedOut(first) ? "failed" : null;
 }
 
-/** How the job or jobs of an `async_result` note ended. `outcome` is "unknown" when the note was
- *  cut before it says, unless a job in it is known to have failed. */
+const timedOut = (line: string): boolean => /^\[(?:command )?timed out after .*\]$/i.test(line);
+
+/** How the job or jobs of an `async_result` note ended. `outcome` is "unknown" when nothing says
+ *  how one of them did, unless another is known to have failed. */
 export function jobWords(entry: Entry): { text: string; outcome: "done" | "failed" | "unknown" } {
- const body = entry.body ?? "", cut = body.length >= NOTE_LIMIT && body.endsWith("…");
  const many = Number(/^(\d+) background jobs\b/i.exec(entry.title ?? "")?.[1] ?? 1);
- const parts = many > 1 ? body.split(/^── Job [^\n]*$/m).slice(1) : [body];
- const ends = parts.map((part, i) => succeeded(part, cut && i === parts.length - 1));
- const failures = ends.filter(end => end === false).length;
- const known = parts.length >= many && !ends.includes(null);
- const outcome = failures ? "failed" : known ? "done" : "unknown", verb = known ? "finished" : "ended";
- if (many > 1) return { text: `${many} background jobs ${verb}${failures ? `, ${failures} failed` : ""}`, outcome };
- return { text: `Background job ${failures ? "failed" : verb}`, outcome };
+ const statuses = entry.job_statuses ?? [];
+ const parts = many > 1 ? (entry.body ?? "").split(/^── Job [^\n]*$/m).slice(1) : [entry.body ?? ""];
+ const ends: readonly (string | null)[] = statuses.length === many ? statuses : parts.length <= many ? parts.map(endInText) : [];
+ const count = (end: JobEnd): number => ends.filter(e => e === end).length;
+ const failed = count("failed"), stopped = count("cancelled"), known = count("completed") + failed + stopped === many;
+ const outcome = failed ? "failed" : known && !stopped ? "done" : "unknown", verb = known ? "finished" : "ended";
+ if (many > 1) return { text: `${many} background jobs ${verb}${failed ? `, ${failed} failed` : ""}${stopped ? `, ${stopped} stopped` : ""}`, outcome };
+ return { text: `Background job ${failed ? "failed" : stopped ? "stopped" : verb}`, outcome };
 }
