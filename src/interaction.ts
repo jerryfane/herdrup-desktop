@@ -32,7 +32,7 @@ import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
-import { ChatTail, disclosures, drawnRows, placeRows, workingDots } from "./chatTail";
+import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
@@ -153,10 +153,6 @@ function screenText(term: Terminal): string {
  const buffer = term.buffer.active, lines: string[] = [];
  for (let y = buffer.viewportY; y < buffer.viewportY + term.rows; y++) lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
  return lines.join("\n");
-}
-/** A disclosure's remembered identity: its own id, else its row and place in that row. */
-function disclosureKey(d: HTMLDetailsElement, rowID: string, index: number): string {
- return d.dataset.id ?? `${rowID}#${index}`;
 }
 let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
@@ -4886,7 +4882,7 @@ class Detail {
   for (const node of this.transcript.children) {
    if (!(node instanceof HTMLElement) || !node.dataset.id) continue;
    existingById.set(node.dataset.id, node);
-   disclosures(node).forEach((d, i) => { const key = disclosureKey(d, node.dataset.id!, i); if (d.open) this.openRows.add(key); else this.openRows.delete(key); });
+   for (const [key, d] of disclosures(node, node.dataset.id)) if (d.open) this.openRows.add(key); else this.openRows.delete(key);
   }
   const opened = this.openRows;
   const rows = this.chatRows();
@@ -4970,7 +4966,7 @@ class Detail {
    // replaces (so may a sent or a quiet row's first message be); a day's mark goes with the
    // earliest prompt of its day, so it keeps none.
    if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || row.kind === "sent" || row.kind === "quiet" ? "loose" : "stable";
-   disclosures(node).forEach((d, i) => { d.open = opened.has(disclosureKey(d, row.id, i)); });
+   for (const [key, d] of disclosures(node, row.id)) d.open = opened.has(key);
    return node;
   });
   this.renderEarlier();
@@ -5957,13 +5953,13 @@ class Detail {
     notice.textContent = "";
     // A poll with nothing new keeps the drawn sheet: its focus, selection and open rows.
     if (!older && prior && !next.entries.length && !next.origin_updates?.length && !next.resent?.length && shown(page) === priorShown) return;
-    const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
+    const expanded = openDisclosures(messages);
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const drawn = drawnRows(messages);
     const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
      const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
-     disclosures(node).forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
+     for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
      return node;
     });
     const plan = currentPlan(page, entries);
@@ -6039,13 +6035,13 @@ class Detail {
     entries = mergeTranscript(entries, next.entries, { older, resent: next.resent });
     if (!older) entries = applyOriginUpdates(entries, next.origin_updates);
     if (older) before = next.before; else page = next;
-    const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
+    const expanded = openDisclosures(messages);
     const subagentLive = !!page?.working && !this.guestPaused;
     const drawn = drawnRows(messages);
     const nodes = agentMessageRows(groupTranscript(entries, page?.working)).map(row => {
      const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
-     disclosures(node).forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
+     for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
      return node;
     });
     const plan = currentPlan(page, entries);

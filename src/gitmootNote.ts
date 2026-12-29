@@ -142,12 +142,11 @@ export function parseGitmootNote(entry: {
  for (const id of headerIDs) pushID(id);
  for (const id of footerIDs) pushID(id);
 
- const messages: ParsedGitmootMessage[] = orderedIDs.map(id => byID.get(id) ?? {
-  id,
-  kind: "message",
-  // The note's own sender is one name: it says who wrote the only message, not which of several.
-  ...(orderedIDs.length === 1 && entry.from?.trim() ? { from: entry.from.trim() } : {}),
-  excerpt: "",
+ // The note's own sender is one name: it says who wrote the only message, not which of several.
+ const only = orderedIDs.length === 1 ? entry.from?.trim() : undefined;
+ const messages = orderedIDs.map((id): ParsedGitmootMessage => {
+  const message = byID.get(id) ?? { id, kind: "message", excerpt: "" };
+  return only && !message.from ? { ...message, from: only } : message;
  });
 
  if (messages.length === 0) {
