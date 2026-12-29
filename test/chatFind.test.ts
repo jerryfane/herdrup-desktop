@@ -3,21 +3,22 @@ import katex from "katex";
 import { findPattern, findText, foldedStart, openToMatch, shownInShort } from "../src/chatFind";
 
 // Bun has no DOM: a row is parsed from HTML into the few node fields findText reads (nodeType,
-// tagName, data, childNodes, matches with class selectors). KaTeX's markup has no void elements but
+// tagName, data, childNodes, matches, an attribute). KaTeX's markup has no void elements but
 // self-closed SVG ones, and its text needs no entity decoding here.
-type Parsed = { nodeType: 1 | 3; tagName: string; data: string; className: string; childNodes: Parsed[]; matches(selector: string): boolean };
+type Parsed = { nodeType: 1 | 3; tagName: string; data: string; start: number; childNodes: Parsed[]; matches(selector: string): boolean; getAttribute(name: string): string | null };
 function parse(html: string): Parsed {
- const node = (nodeType: 1 | 3, className = "", data = "", tagName = "div"): Parsed => ({
-  nodeType, tagName, data, className, childNodes: [],
-  matches: selector => selector.split(",").some(s => className.split(" ").includes(s.trim().slice(1))),
- });
+ const node = (nodeType: 1 | 3, attributes = "", data = "", tagName = "div"): Parsed => {
+  const getAttribute = (name: string) => new RegExp(`${name}="([^"]*)"`).exec(attributes)?.[1] ?? null, names = (getAttribute("class") ?? "").split(" ");
+  return { nodeType, tagName, data, start: Number(getAttribute("start") ?? 1), childNodes: [], getAttribute,
+   matches: selector => selector.split(", ").some(s => s.startsWith(".") ? names.includes(s.slice(1)) : s === tagName) };
+ };
  const root = node(1), open = [root];
  for (const [, close, tag, attributes, text] of html.matchAll(/<(\/?)([a-z]+\d?)([^>]*)>|([^<]+)/g)) {
   const parent = open.at(-1)!;
   if (text !== undefined) parent.childNodes.push(node(3, "", text));
   else if (close) open.pop();
   else {
-   const element = node(1, /class="([^"]*)"/.exec(attributes!)?.[1] ?? "", "", tag);
+   const element = node(1, attributes, "", tag);
    parent.childNodes.push(element);
    if (!attributes!.endsWith("/")) open.push(element);
   }
@@ -40,17 +41,23 @@ test("a folded message reads as one paragraph of what is drawn, cut between word
  const start = (html: string) => foldedStart(parse(html) as unknown as Node);
  expect(start(`<p>One <strong>bold</strong>\nword.</p><ul>\n<li>two</li>\n<li><p>three</p></li></ul><ol><li>four</li><li>five<br/>six</li></ol><pre><button>Copy</button><code>x  = 1</code></pre>`).text)
   .toBe("One bold word. - two - three 1. four 2. five six x = 1");
+ expect(start(`<ol start="0"><li>a</li><li>b</li></ol>`).text).toBe("0. a 1. b");
+ expect(start(`<p>Run:</p><div class="gcode"><div class="gcode-head"><span class="gcode-lang">bash</span></div><pre>cd app\nbun test</pre></div>`).text).toBe("Run: cd app bun test");
+ // A formula reads the same before and after it is typeset.
+ const tex = String.raw`\frac{a}{b}`, formula = (inside: string) => start(`<p>Speedup is <span class="chat-math" data-tex="${tex}">${inside}</span> now.</p>`).text;
+ expect([formula(`$${tex}$`), formula(`<span class="katex-html"><span>b</span><span>a</span></span>`)]).toEqual([`Speedup is ${tex} now.`, `Speedup is ${tex} now.`]);
  const long = start(`<p>${words}</p>`);
  expect([long.folded, long.text.endsWith("word…"), long.text.length < 125]).toEqual([true, true, true]);
  expect(start(`<p>${"x".repeat(150)}</p>`).folded).toBe(false);
 });
 
 test("the short text shows a match only where it is the same one (#1645)", () => {
- /** What the short text marks for each match of `query` in the message, with the word before it; null where it marks none. */
- const shown = (query: string, html: string) => {
-  const whole = parse(html) as unknown as Node, { text } = findText(whole), start = foldedStart(whole);
+ /** What the short text marks for each match of `query` in the message, with the word before it; null where it marks none.
+  *  `above` is what the row says before the message. */
+ const shown = (query: string, html: string, above = "") => {
+  const whole = parse(html) as unknown as Node, text = above + findText(whole).text, start = foldedStart(whole);
   const hits = [...text.matchAll(findPattern(query))].map(hit => ({ start: hit.index!, end: hit.index! + hit[0].length, marks: [] as HTMLElement[] }));
-  const found = shownInShort(text, start.text, start, 0, hits);
+  const found = shownInShort(text, start.text, start, above.length, hits);
   return hits.map(hit => { const same = found.find(one => one.marks === hit.marks); return same ? `${start.text.slice(0, same.start)}[${start.text.slice(same.start, same.end)}]`.split(" ").slice(-2).join(" ") : null; });
  };
  const link = `<p>Merged <a>#1646</a> into main. ${words}When done, approve 1646 here.</p>`;
@@ -60,6 +67,8 @@ test("the short text shows a match only where it is the same one (#1645)", () =>
  expect(shown("two", `<ul><li>one</li><li>two</li></ul><p>${words}two</p>`)).toEqual(["- [two]", null]);
  // Cut in the middle of the match.
  expect(shown("word now", `<p>${"word ".repeat(24)}now ${words}</p>`)).toEqual([null]);
+ // A match that starts above the message, right where a character of the short text without a place would sit.
+ expect([shown("em", `<p>Merged the pull request. ${words}</p>`, "Show more"), shown("m", `<p>now ${words}</p>`, "5:04 PM")]).toEqual([[null], [null]]);
  // Drawn anew since the short text was made.
  expect(shownInShort("a b", "old text", foldedStart(parse("<p>a b</p>") as unknown as Node), 0, [{ start: 0, end: 1, marks: [] }])).toEqual([]);
 });

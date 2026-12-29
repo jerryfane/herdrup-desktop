@@ -7,13 +7,16 @@
  *  message's short text: the whole one follows it, hidden (agentMessages.ts). */
 const UNSEARCHED = ".chat-running-steps, .katex-mathml, .chat-agent-preview";
 
+/** Labels around a message's text that a folded one leaves out: buttons, a code block's language. */
+const LABELS = "button, .gcode-head";
+
 /** Elements that go on in the same line of text. Any other starts a line of its own. */
 const INLINE = /^(a|abbr|b|cite|code|del|em|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|u|var)$/i;
 
 /** A text node of the row and where its text sits in the row's searched text. `before` is what a
- *  reader sees before it that is no text: a new line (a space) or a list item's mark. `control` is
- *  a button's label. */
-type FindTextNode = { node: Text; start: number; end: number; before: string; control: boolean };
+ *  reader sees before it that is no text: a new line (a space) or a list item's mark.
+ *  `short` is what a folded message says in its place, where that is not its text. */
+type FindTextNode = { node: Text; start: number; end: number; before: string; short?: string };
 
 /** A folded text ends near FOLD_AT, about two lines; a text only a little longer shows whole. */
 const FOLD_AT = 120, FOLD_SLACK = 40;
@@ -26,13 +29,13 @@ export function foldedStart(whole: Node): { text: string; folded: boolean; at: n
  const at: number[] = [];
  const add = (part: string, from: number) => { text += part; for (let i = 0; i < part.length; i++) at.push(from < 0 ? -1 : from + i); };
  for (const part of findText(whole).nodes) {
-  if (part.control) continue;
-  if (part.before.trim()) between = ` ${part.before}`; else between ||= part.before;
-  for (let i = 0; i < part.node.data.length; i++) {
-   const char = part.node.data[i]!;
+  if (part.before.trim()) between = `${between.trimEnd()} ${part.before.trimStart()}`; else between ||= part.before;
+  const says = part.short ?? part.node.data;
+  for (let i = 0; i < says.length; i++) {
+   const char = says[i]!;
    if (/\s/.test(char)) { between ||= " "; continue; }
    add(text ? between : between.trimStart(), -1); between = "";
-   add(char, part.start + i);
+   add(char, part.short === undefined ? part.start + i : -1);
    if (text.length <= FOLD_AT + FOLD_SLACK) continue;
    const space = text.lastIndexOf(" ", FOLD_AT);
    const start = text.slice(0, space > FOLD_AT / 2 ? space : FOLD_AT).replace(/[\s,;:.–-]+$/, "");
@@ -75,10 +78,11 @@ export function markMatches(row: Element, pattern: RegExp): HTMLElement[][] {
 
 /** Where a folded message's `short` text shows the row's matches. `start` is the text it was made
  *  of, `from` where that message starts in the row's `text`. None when the message was drawn anew
- *  since (typeset math): its short text says something else then. */
+ *  since and its short text says something else. */
 export function shownInShort(text: string, short: string, start: ReturnType<typeof foldedStart>, from: number, hits: readonly FindHit[]): FindHit[] {
  if (short !== start.text) return [];
- const places = new Map(start.at.map((at, place) => [from + at, place]));
+ const places = new Map<number, number>();
+ start.at.forEach((at, place) => { if (at >= 0) places.set(from + at, place); });
  return hits.flatMap(hit => {
   let first = hit.start, last = hit.end - 1;
   while (first < last && /\s/.test(text[first]!)) first++;
@@ -108,17 +112,20 @@ function markText(nodes: readonly FindTextNode[], hits: readonly FindHit[]) {
 export function findText(row: Node): { text: string; nodes: FindTextNode[] } {
  const nodes: FindTextNode[] = [];
  let text = "", before = "";
- const walk = (parent: Node, control: boolean) => {
+ const walk = (parent: Node, label: boolean) => {
   let item = 0;
   for (const node of parent.childNodes) {
    if (node.nodeType === 3) {
     const start = text.length; text += (node as Text).data;
-    nodes.push({ node: node as Text, start, end: text.length, before, control }); before = "";
+    nodes.push({ node: node as Text, start, end: text.length, before, short: label ? "" : undefined }); before = "";
    } else if (node.nodeType === 1 && !(node as Element).matches(UNSEARCHED)) {
-    const tag = (node as Element).tagName, line = !INLINE.test(tag);
-    if (/^li$/i.test(tag)) before = /^ol$/i.test((parent as Element).tagName) ? `${((parent as HTMLOListElement).start || 1) + item++}. ` : "- ";
+    const element = node as Element, tag = element.tagName, line = !INLINE.test(tag);
+    if (/^li$/i.test(tag)) before = /^ol$/i.test((parent as Element).tagName) ? `${(parent as HTMLOListElement).start + item++}. ` : "- ";
     else if (line) before ||= " ";
-    walk(node, control || /^button$/i.test(tag));
+    const from = nodes.length;
+    walk(element, label || element.matches(LABELS));
+    // A formula says its source: its glyphs are placed by CSS and read in another order.
+    if (element.matches(".chat-math")) nodes.slice(from).forEach((part, i) => { part.short = i ? "" : element.getAttribute("data-tex")!; });
     if (line) before ||= " ";
    }
   }

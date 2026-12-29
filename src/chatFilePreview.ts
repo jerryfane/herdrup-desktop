@@ -5,7 +5,7 @@ import { errorText } from "./errors";
 import { highlighted, selfCopyingCodeBlock } from "./codeBlock";
 import { codeLanguage } from "./codeHighlighter";
 import { prepareMarkdownTables } from "./markdownTable";
-import { MESSAGE_SANITIZE_CONFIG } from "./messageSanitize";
+import { MESSAGE_SANITIZE_CONFIG, TASK_BOXES } from "./messageSanitize";
 import type { PreviewFile } from "./chatToolsModel";
 import { previewContentKind } from "./chatToolsModel";
 import { attachImageZoom } from "./imageZoom";
@@ -20,7 +20,7 @@ export function mediaErrorMessage(code: number | undefined): string {
 }
 
 // A fresh parser: Chat's reply-image and directive extensions don't belong in a file.
-const previewMarkdown = new Marked({ gfm: true });
+const previewMarkdown = new Marked({ gfm: true }, TASK_BOXES);
 const policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 
 export const STATIC_HTML_SCRIPTS_NOTICE =
