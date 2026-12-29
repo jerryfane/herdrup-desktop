@@ -135,10 +135,11 @@ function face(view: AgentMessageView, name: string): HTMLElement {
 }
 
 /** One bubble: folded with "Show more" when long or cut, read whole from the machine on demand
- *  (`onRead` then). A message whose text the chat does not hold is read as soon as it is drawn. */
-function bubble(view: AgentMessageView, message: { id: string; from?: string; text?: string; truncated: boolean }, onRead?: () => void): HTMLElement {
+ *  (`onRead` then). A message whose text the chat does not hold is read as soon as it is drawn.
+ *  `noteID` names the bubble of a message without a number. */
+function bubble(view: AgentMessageView, message: { id: string; from?: string; text?: string; truncated: boolean }, noteID = "", onRead?: () => void): HTMLElement {
  const box = el("div", "chat-agent-bubble"), body = el("div", "chat-agent-text");
- box.dataset.part = `message:${message.id}`;
+ box.dataset.part = message.id ? `message:${message.id}` : `note:${noteID}`;
  const key = `message:${message.id || message.text}`;
  let busy = false, problem = "";
  const whole = (): string | undefined => {
@@ -241,7 +242,7 @@ export function renderAgentMessages(row: AgentRow, view: AgentMessageView, previ
  const line = (entry: Entry, messages: readonly IncomingMessage[]) => {
   const first = messages[0]!, drawnLine = part("line", [entry.id, first], () => incomingLine(view, first));
   drawnLine.note(entry);
-  placeRows(drawnLine.stack, [drawnLine.meta, ...messages.map(message => part("bubble", [entry.id, message], () => bubble(view, message, drawnLine.name)))]);
+  placeRows(drawnLine.stack, [drawnLine.meta, ...messages.map(message => part("bubble", [entry.id, message], () => bubble(view, message, entry.id, drawnLine.name)))]);
   return drawnLine.root;
  };
  const own = (item: SentRow["items"][number], under: boolean) => part("sent", [under, item], () => sent(view, item, under));

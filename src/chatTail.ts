@@ -86,9 +86,9 @@ export class ChatTail {
 
 /** A transcript row's disclosures the chat opens again after a draw, itself first when it is one,
  *  each with the key it is remembered by: its own id, else its place among those without one in
- *  the part of the row it belongs to (the nearest `data-id` or `data-part` around it), so what
- *  joins the row elsewhere does not change it. One marked `data-self-kept` remembers itself and
- *  is not among them. */
+ *  the part it belongs to (the nearest `data-id` or `data-part` around it, unique in the chat),
+ *  so it stays the same when something joins the row or the part moves to another row. One marked
+ *  `data-self-kept` remembers itself and is not among them. */
 export function disclosures(node: HTMLElement, rowID: string): [key: string, disclosure: HTMLDetailsElement][] {
  const inner = [...node.querySelectorAll<HTMLDetailsElement>("details")].filter(d => d.dataset.selfKept === undefined);
  const places = new Map<string, number>();
@@ -96,7 +96,7 @@ export function disclosures(node: HTMLElement, rowID: string): [key: string, dis
   if (d.dataset.id !== undefined) return [d.dataset.id, d];
   let around = d === node ? null : d.parentElement;
   while (around && around !== node && around.dataset.id === undefined && around.dataset.part === undefined) around = around.parentElement;
-  const part = around && around !== node ? `${rowID}/${around.dataset.id ?? around.dataset.part}` : rowID;
+  const part = (around && around !== node ? around.dataset.id ?? around.dataset.part : undefined) ?? rowID;
   const place = places.get(part) ?? 0;
   places.set(part, place + 1);
   return [`${part}#${place}`, d];
