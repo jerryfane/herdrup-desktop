@@ -6,8 +6,9 @@ type JobEnd = "completed" | "failed" | "cancelled";
 
 /** How one job ended by its part of the note's text, for a server that does not say
  *  (`job_statuses`). omp closes a job's text with lines in brackets, a failed command's code or
- *  its timeout among them; a command left running says "exit <code>" on its first line. Null where
- *  no such line tells, which is not a success: most texts just end. */
+ *  its timeout among them; a command left running says it on its first line ("exit 1", "timed out
+ *  after 6s", "killed by TERM", "cancelled"). Null where no such line tells, which is not a
+ *  success: most texts just end. */
 function endInText(part: string): JobEnd | null {
  const lines = part.replace(/^\s*Resume your work[^\n]*/, "").trim().split("\n").map(line => line.trim());
  for (let i = lines.length - 1; i >= 0; i--) {
@@ -18,7 +19,8 @@ function endInText(part: string): JobEnd | null {
  }
  const first = lines[0]!, code = /^exit (\d+)$/.exec(first)?.[1];
  if (code !== undefined) return Number(code) === 0 ? "completed" : "failed";
- return timedOut(first) ? "failed" : null;
+ if (first === "cancelled") return "cancelled";
+ return timedOut(first) || /^(?:timed out after [\d.]+ ?\w*|killed by [A-Z]+\d*)$/.test(first) ? "failed" : null;
 }
 
 const timedOut = (line: string): boolean => /^\[(?:command )?timed out after .*\]$/i.test(line);
@@ -32,7 +34,7 @@ export function jobWords(entry: Entry): { text: string; outcome: "done" | "faile
  const ends: readonly (string | null)[] = statuses.length === many ? statuses : parts.length <= many ? parts.map(endInText) : [];
  const count = (end: JobEnd): number => ends.filter(e => e === end).length;
  const failed = count("failed"), stopped = count("cancelled"), known = count("completed") + failed + stopped === many;
- const outcome = failed ? "failed" : known && !stopped ? "done" : "unknown", verb = known ? "finished" : "ended";
+ const done = known && !stopped, outcome = failed ? "failed" : done ? "done" : "unknown", verb = done ? "finished" : "ended";
  if (many > 1) return { text: `${many} background jobs ${verb}${failed ? `, ${failed} failed` : ""}${stopped ? `, ${stopped} stopped` : ""}`, outcome };
  return { text: `Background job ${failed ? "failed" : stopped ? "stopped" : verb}`, outcome };
 }

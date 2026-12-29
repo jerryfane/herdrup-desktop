@@ -342,6 +342,9 @@ test("a background job's line says how it ended, and claims nothing its note doe
  // A command left running says its code first.
  expect(job(one, `${lead}exit 0\nexit 1`)).toEqual(["Background job finished", "done"]);
  expect(job(one, `${lead}exit 101\nerror`)).toEqual(["Background job failed", "failed"]);
+ for (const end of ["timed out after 6s", "timed out after 1800s", "killed by TERM", "killed by KILL"]) expect(job(one, `${lead}${end}\nhalf\nOutput: local://1.log`)).toEqual(["Background job failed", "failed"]);
+ expect(job(one, `${lead}cancelled\nOutput: proc://a/streams/0`)).toEqual(["Background job stopped", "unknown"]);
+ expect(job(one, `${lead}timed out after 3 tries, giving up\nOutput: local://1.log`)).toEqual(["Background job ended", "unknown"]);
  // Any other says it in the lines in brackets that close it, and only when it failed.
  expect(job(one, `${lead}cancelled\n\n\n[took 82.10s]\n[ended by exit/errexit]\n[next call: cwd → /root]\n\n[exit code 101]`)).toEqual(["Background job failed", "failed"]);
  expect(job(one, `${lead}exit 0\nprinted by the command\n\n[exit code 1]`)).toEqual(["Background job failed", "failed"]);
@@ -362,7 +365,8 @@ test("a background job's line says how it ended, and claims nothing its note doe
  expect(job(one, `${lead}cancelled`, ["cancelled"])).toEqual(["Background job stopped", "unknown"]);
  expect(job(one, `${lead}exit 0`, ["paused"])).toEqual(["Background job ended", "unknown"]);
  expect(job(two, `── Job a (x)\nok\n\n── Job b (y)\nok`, ["completed", "completed"])).toEqual(["2 background jobs finished", "done"]);
- expect(job(two, `── Job a (x)\nok\n\n── Job b (y)\nok`, ["cancelled", "failed"])).toEqual(["2 background jobs finished, 1 failed, 1 stopped", "failed"]);
+ expect(job(two, `── Job a (x)\nok\n\n── Job b (y)\nok`, ["cancelled", "failed"])).toEqual(["2 background jobs ended, 1 failed, 1 stopped", "failed"]);
+ expect(job(two, `── Job a (x)\nok\n\n── Job b (y)\nok`, ["cancelled", "cancelled"])).toEqual(["2 background jobs ended, 2 stopped", "unknown"]);
  expect(job(two, `── Job a (x)\nexit 0\n\n── Job b (y)\nexit 1`, ["completed"])).toEqual(["2 background jobs finished, 1 failed", "failed"]);
  // The server cut the end off.
  expect(job(one, long)).toEqual(["Background job ended", "unknown"]);
