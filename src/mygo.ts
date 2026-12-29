@@ -1859,6 +1859,8 @@ export interface PaneMenuOptions {
   inChat?: boolean;
   /** ShowDetails is the current device-wide chat detail preference when InChat is true. */
   showDetails?: boolean;
+  /** FoldAgentMessages is whether chats show agents' messages as one line, when InChat is true. */
+  foldAgentMessages?: boolean;
 }
 
 /**

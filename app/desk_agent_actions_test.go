@@ -162,9 +162,9 @@ func TestPaneMenu(t *testing.T) {
 		{"guest muted", PaneMenuOptions{PaneID: "p"}, false, false, true,
 			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Unmute notifications"}},
 		{"chat simple view", PaneMenuOptions{PaneID: "p", InChat: true, ShowDetails: false}, false, false, false,
-			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Show details", "—", "Mute notifications"}},
-		{"chat show details", PaneMenuOptions{PaneID: "p", InChat: true, ShowDetails: true}, false, false, false,
-			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Hide details", "—", "Mute notifications"}},
+			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Show details", "Fold agent messages", "—", "Mute notifications"}},
+		{"chat show details", PaneMenuOptions{PaneID: "p", InChat: true, ShowDetails: true, FoldAgentMessages: true}, false, false, false,
+			[]string{"Copy screen", "Copy recent output", "[Copy selection]", "—", "[Text size]", "Increase", "Decrease", "Reset", "—", "Hide details", "Show agent messages in full", "—", "Mute notifications"}},
 	} {
 		if got := menuLabels(paneMenu(tc.o, tc.owner, tc.canEditAvatar, tc.muted)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %q\nwant %q", tc.name, got, tc.want)

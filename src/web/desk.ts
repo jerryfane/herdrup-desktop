@@ -324,6 +324,7 @@ export function webPaneMenu(o: PaneMenuOptions, muted: boolean | null, owner = {
   entries.push(
    { label: "", separator: true },
    { label: o.showDetails ? "Hide details" : "Show details", action: "toggle-details" },
+   { label: o.foldAgentMessages ? "Show agent messages in full" : "Fold agent messages", action: "toggle-agent-messages" },
   );
  }
  if (muted === null) return entries;
