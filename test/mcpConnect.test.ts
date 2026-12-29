@@ -200,6 +200,38 @@ test("McpSettings gates remote section on mcp_connections + signed-in and suppor
   expect(remote.hidden).toBe(false);
 });
 
+test("McpSettings stops copying a missing Store launcher and recovers when it returns", async () => {
+  installFakeDom();
+  const binaryPath = String.raw`C:\Users\Test User\AppData\Local\Microsoft\WindowsApps\HerdrupCI_test\herdrup-mcp.exe`;
+  const configJson = JSON.stringify({ mcpServers: { herdrup: { command: binaryPath } } });
+  let available = true;
+  const copied: string[] = [];
+  const settings = new McpSettings(() => {}, {
+    mcpConfig: async () => available
+      ? { binaryPath, binaryPresent: true, configJson }
+      : { binaryPath: "", binaryPresent: false, configJson: "" },
+    accountState: async () => ({ signedIn: false }),
+    mcpConnectionsOffered: async () => false,
+    mcpConnectionsList: async () => [],
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: async () => {},
+    copyText: async text => { copied.push(text); },
+  });
+  const root = settings.root as unknown as FakeElement;
+  await settings.refresh();
+  const buttons = findAll(root, el => el.textContent === "Copy MCP config" || el.textContent === "Copy binary path");
+  available = false;
+  await settings.refresh();
+  expect(allText(root)).toContain("App execution aliases");
+  expect(allText(root)).not.toContain("herdrup-mcp.exe");
+  for (const button of buttons) button.click();
+  expect(copied).toEqual([]);
+  available = true;
+  await settings.refresh();
+  for (const button of buttons) button.click();
+  expect(copied).toEqual([configJson, binaryPath]);
+});
+
 test("McpSettings on Android (localOffered=false) hides local config/binary and skips mcpConfig()", async () => {
   installFakeDom();
   let mcpConfigCalls = 0;

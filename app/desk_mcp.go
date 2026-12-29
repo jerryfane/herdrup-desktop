@@ -67,13 +67,18 @@ func formatMCPConfigJSON(binaryPath string) string {
 	return string(raw)
 }
 
-// MCPConfig returns the absolute path of the bundled herdrup-mcp binary and a
-// ready-to-copy MCP JSON snippet for Claude Code, Codex, omp, or other MCP
-// clients.
-func (d *Desk) MCPConfig() MCPConfig {
+func bundledMCPBinary() (string, bool) {
 	resourcesDir, _ := mygo.App.Path(mygo.PathResources)
 	exePath, _ := os.Executable()
-	binPath, present := resolveMCPBinaryPath(resourcesDir, exePath, runtime.GOOS)
+	return resolveMCPBinaryPath(resourcesDir, exePath, runtime.GOOS)
+}
+
+// MCPConfig returns the launcher and ready-to-copy JSON for local MCP clients.
+func (d *Desk) MCPConfig() MCPConfig {
+	binPath, present := mcpLauncher()
+	if binPath == "" {
+		return MCPConfig{}
+	}
 	return MCPConfig{
 		BinaryPath:    binPath,
 		BinaryPresent: present,
