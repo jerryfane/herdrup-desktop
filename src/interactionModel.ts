@@ -805,8 +805,12 @@ export type AgentRow = SentRow | { kind: "messages"; id: string; entry: Entry; e
  | GroupRow;
 /** A run of agents' messages the chat shows as one line until it is opened. */
 export interface GroupRow { kind: "group"; id: string; rows: Exclude<AgentRow, GroupRow>[] }
-/** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own. */
-export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow;
+/** What a background job reported while it ran, oldest first, and the note that tells its end once
+ *  there is one. `startMs` is 0 where the chat does not hold the step that started it. */
+export interface JobRow { kind: "job"; id: string; name: string; reports: Entry[]; end?: Entry; startMs: number; running: boolean }
+/** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own,
+ *  transcriptRows (jobTimeline.ts) the jobs'. */
+export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow | JobRow;
 
 /** ChatDay.needsSeparator (herdrup 9845ecf ChatView.swift 1948-1955): before the first prompt,
  *  a prompt on a new local day, or one an hour or more after the previous prompt. */
@@ -888,7 +892,7 @@ const ROW_KINDS: ReadonlySet<string> = new Set(["user", "relay", "reply", "note"
 /** How groupTranscript takes an entry: a thought or a step joins the run of work it is in
  *  ("work"); an empty reply or a kind it draws nothing for leaves that run open ("skip"); any
  *  other closes it ("row"). */
-function runPart(entry: Entry): "work" | "skip" | "row" {
+export function runPart(entry: Entry): "work" | "skip" | "row" {
  if (entry.kind === "thinking" || entry.kind === "step") return "work";
  if (entry.kind === "reply" && !(entry.text ?? "").trim()) return "skip";
  return ROW_KINDS.has(entry.kind) ? "row" : "skip";
