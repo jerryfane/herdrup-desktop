@@ -195,7 +195,7 @@ async function main() {
     // loader.js's JS origin allowlist rejects the disallowed parent origin too.
     const csp = headersSpec.headers["Content-Security-Policy"]
       .replaceAll("https://sandbox.herdrup.app", sandboxOrigin)
-      .replace("https://herdrup.app https://guest.herdrup.app", `${hostOrigin} ${evilHostOrigin}`);
+      .replace(/frame-ancestors [^;]*/, `frame-ancestors ${hostOrigin} ${evilHostOrigin}`);
     const hdrs = {
       ...headersSpec.headers,
       "Content-Security-Policy": csp,

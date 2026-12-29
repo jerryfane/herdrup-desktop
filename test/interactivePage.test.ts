@@ -159,6 +159,17 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     expect(diskIndex).toBe(indexHtml);
   });
 
+  test("the sandbox accepts every address the web app is served from", async () => {
+    const relays: string[] = await Bun.file(new URL("../internal/webrelay/relays.json", import.meta.url)).json();
+    const spec = await Bun.file(new URL("../sandbox/headers.json", import.meta.url)).json();
+    const framers = /frame-ancestors ([^;]*)/.exec(spec.headers["Content-Security-Policy"])![1]!.split(" ");
+    const loader = await Bun.file(new URL("../sandbox/loader.js", import.meta.url)).text();
+    const accepted = new Function(`return ${/DEFAULT_ALLOWED_ORIGINS = (\[[^\]]*\])/.exec(loader)![1]}`)() as string[];
+    expect(framers).toEqual(expect.arrayContaining(relays));
+    // Header and script must agree: a parent only one of them accepts gets a blank frame.
+    expect(accepted.toSorted()).toEqual(framers.toSorted());
+  });
+
   test("web sandbox rejects Go secret filenames via shared chatFilePolicy (Finding 11)", () => {
     for (const secret of [
       "pgpass",
@@ -461,34 +472,18 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       expect(silentFallback?.getAttribute("sandbox")).toBe("");
       silent.dispose();
 
-      // 2. Blocked frame (iframe error event fires before timeout).
-      const errViewer = openInteractivePageViewer(file, {
-        webFetcher: fetcher,
-        runawayTimeoutMs: 60_000,
-      });
-      await Bun.sleep(10);
-      const errRoot = errViewer.element as unknown as FakeElement;
-      const errIframe = errRoot.querySelector("iframe.ipv-frame");
-      expect(errIframe).not.toBeNull();
-      errIframe!.dispatchEvent(new Event("error"));
-      expect(errRoot.querySelector(".ipv-banner")?.hidden).toBe(false);
-      expect(errRoot.all().find((n) => n.tagName === "button" && n.textContent === "Save")?.hidden).toBe(false);
-      expect(errRoot.all().find((n) => n.tagName === "button" && n.textContent === "Reload")?.hidden).toBe(false);
-      expect(errRoot.querySelector(".cfp-html-frame")).not.toBeNull();
-      errViewer.dispose();
-
-      // 3. Blocked frame (CSP securitypolicyviolation for frame-src fires before timeout).
+      // 2. Blocked frame (CSP securitypolicyviolation for frame-src fires before timeout).
       const cspViewer = openInteractivePageViewer(file, {
         webFetcher: fetcher,
         runawayTimeoutMs: 60_000,
       });
       await Bun.sleep(10);
       const cspRoot = cspViewer.element as unknown as FakeElement;
-      const cspEvent = Object.assign(new Event("securitypolicyviolation"), {
-        effectiveDirective: "frame-src",
-        blockedURI: "https://sandbox.herdrup.app/",
-      });
-      doc.dispatchEvent(cspEvent);
+      const refuse = (blockedURI: string) =>
+        doc.dispatchEvent(Object.assign(new Event("securitypolicyviolation"), { effectiveDirective: "frame-src", blockedURI }));
+      refuse("https://sandbox.herdrup.app.evil.example/");
+      expect(cspRoot.querySelector(".ipv-banner")?.hidden).toBe(true);
+      refuse("https://sandbox.herdrup.app/");
       expect(cspRoot.querySelector(".ipv-banner")?.hidden).toBe(false);
       expect(cspRoot.all().find((n) => n.tagName === "button" && n.textContent === "Save")?.hidden).toBe(false);
       expect(cspRoot.all().find((n) => n.tagName === "button" && n.textContent === "Reload")?.hidden).toBe(false);

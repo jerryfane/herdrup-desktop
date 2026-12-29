@@ -169,9 +169,8 @@ export function openInteractivePageViewer(
     showBanner(message, { showSave: true });
     if (lastBundleHtml !== null) {
       try {
-        const fallback = buildStaticHtmlPreview(lastBundleHtml);
-        staticFallbackEl = fallback.element;
-        viewport.append(fallback.element);
+        staticFallbackEl = buildStaticHtmlPreview(lastBundleHtml);
+        viewport.append(staticFallbackEl);
       } catch {
         // Static preview is best-effort; Reload and Save remain visible in the banner.
       }

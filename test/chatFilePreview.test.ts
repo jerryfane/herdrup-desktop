@@ -119,12 +119,12 @@ test("static HTML preview shows a scripts-off notice for script-only pages and n
   const { ChatFilePreview } = await import("../src/chatFilePreview");
   const preview = new ChatFilePreview();
 
-  // Script-only page (only empty container + style + script): shows the short line, no blank iframe.
+  // Page drawn by script: a line says so above the page, which still shows its static part.
   const scriptOnly = "<!doctype html><html><body><style>.x{color:red}</style><div id=\"app\"></div><script>app.textContent=\"Hi\";</script></body></html>";
   preview.show("chart.html", file(scriptOnly));
   const notice = (preview.element as unknown as FakeElement).querySelector(".cfp-html-notice");
-  expect(notice?.textContent).toContain("needs scripts");
-  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-frame")).toBeNull();
+  expect(notice?.textContent).toContain("scripts, which are off here");
+  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-frame")).not.toBeNull();
 
   // Ordinary static page: renders iframe, does not show the scripts-off notice.
   const staticOnly = "<!doctype html><html><body><h1>Order summary</h1><p>Twelve boxes shipped.</p></body></html>";
@@ -132,10 +132,10 @@ test("static HTML preview shows a scripts-off notice for script-only pages and n
   expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-notice")).toBeNull();
   expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-frame")).not.toBeNull();
 
-  // Static page that also includes a script: visible content remains, so no scripts-off notice.
+  // Static page that also includes a script: the line never takes the page's place.
   const staticWithScript = "<!doctype html><html><body><h1>Order summary</h1><script>console.log(1);</script></body></html>";
   preview.show("hybrid.html", file(staticWithScript));
-  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-notice")).toBeNull();
+  expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-notice")).not.toBeNull();
   expect((preview.element as unknown as FakeElement).querySelector(".cfp-html-frame")).not.toBeNull();
 
   preview.dispose();

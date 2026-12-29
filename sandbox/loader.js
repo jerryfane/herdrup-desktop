@@ -4,6 +4,7 @@
   var DEFAULT_ALLOWED_ORIGINS = [
     "https://herdrup.app",
     "https://guest.herdrup.app",
+    "https://guest.herdrup.themartian.app",
   ];
 
   // Section 9.1: shared environment guard loaded from ./guard.js (synced from

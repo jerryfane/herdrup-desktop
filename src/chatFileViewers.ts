@@ -1101,7 +1101,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
+function createTextViewer(file: ChatFile): ChatFileViewer {
   const root = el("div", "cf-viewer cf-viewer--text");
   const listeners = new Set<() => void>();
   const notify = () => { for (const cb of listeners) cb(); };
@@ -1129,7 +1129,7 @@ function createTextOrPageViewer(file: ChatFile): ChatFileViewer {
       loadedBytes = loaded.bytes;
       preview.show(file.path, {
         name: file.title || file.path.slice(file.path.lastIndexOf("/") + 1),
-        mime: file.kind === "page" ? "text/html" : loaded.mime || file.mime || "text/plain",
+        mime: loaded.mime || file.mime || "text/plain",
         size: loaded.size,
         dataBase64: toBase64(loaded.bytes),
       });
@@ -1318,7 +1318,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
         webFetcher,
       });
     }
-    case "text": return createTextOrPageViewer(file);
+    case "text": return createTextViewer(file);
     case "archive": return createArchiveViewer(file);
     default: return createFallbackViewer(file);
   }
