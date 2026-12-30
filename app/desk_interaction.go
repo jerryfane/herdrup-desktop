@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/url"
 	"path"
 	"slices"
@@ -575,7 +576,7 @@ const (
 	maxRemotePaneRows              = 500
 	ordinaryHistoryMaxLines        = uint32(1000)
 	ordinaryHistoryRecentCursor    = "ordinary:recent"
-	ordinaryHistoryTruncatedCursor = "ordinary:truncated"
+	ordinaryHistoryTruncatedPrefix = "ordinary:truncated:"
 	ordinaryHistoryLimitMessage    = "This version of herdr only provides the last 1,000 lines."
 )
 
@@ -773,7 +774,9 @@ func outsideOrdinaryHistory(scroll herdrapi.PaneScrollInfo) bool {
 // Stock herdr omits empty trailing rows from both ANSI reads. The start of
 // the live screen is therefore between (limit - height) and (returned - 1),
 // capped by the actual scrollback depth. Subtract the host offset to locate
-// the viewed screen. Only consider that narrow band, never a later copy.
+// the viewed screen. Only consider that narrow band, never a later copy. The
+// screen can begin at or before the first returned row: then nothing earlier
+// is known, and a copy further down must not stand in for it.
 func extractOrdinaryScrollback(recentText, visibleText string, scroll herdrapi.PaneScrollInfo) (string, int) {
 	const limit = int(ordinaryHistoryMaxLines)
 	if outsideOrdinaryHistory(scroll) || scroll.ViewportRows == 0 || scroll.ViewportRows > uint64(limit) {
@@ -798,13 +801,24 @@ func extractOrdinaryScrollback(recentText, visibleText string, scroll herdrapi.P
 		first = min(first, len(recent))
 		last = first
 	}
-	for start := max(first, 1); start <= last; start++ {
+	for start := max(first, 1-height); start <= last; start++ {
 		end := min(start+height, len(recent))
-		if equalLineSlice(trimTrailingBlankLines(recent[start:end]), visible) {
-			return strings.Join(recent[:start], "\r\n") + "\x1b[0m\r\n", start
+		above := min(max(-start, 0), len(visible))
+		if !equalLineSlice(trimTrailingBlankLines(recent[max(start, 0):end]), visible[above:]) {
+			continue
 		}
+		if start <= 0 {
+			return "", 0
+		}
+		return strings.Join(recent[:start], "\r\n") + "\x1b[0m\r\n", start
 	}
 	return "", 0
+}
+
+// ordinaryTruncatedCursor marks a page that reached the server's line limit,
+// with the host position it was read at: only a move from there can show more.
+func ordinaryTruncatedCursor(scroll herdrapi.PaneScrollInfo) string {
+	return fmt.Sprintf("%s%d:%d:%d", ordinaryHistoryTruncatedPrefix, scroll.MaxOffsetFromBottom, scroll.OffsetFromBottom, scroll.ViewportRows)
 }
 
 // fetchRemotePaneGrid queries the remote pane's real grid size and scrollback
@@ -1316,7 +1330,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 						if pollInitHistory == "" {
 							pollInitCursor = ordinaryHistoryRecentCursor
 						} else if recentRes.Read.Truncated {
-							pollInitCursor = ordinaryHistoryTruncatedCursor
+							pollInitCursor = ordinaryTruncatedCursor(pollScroll)
 						}
 					} else {
 						pollInitCursor = ordinaryHistoryRecentCursor
@@ -1634,9 +1648,8 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 	v.mu.Lock()
 	polled := v.pollVisible != nil
 	visibleText := v.pollLastText
-	scroll := v.pollScroll
 	v.mu.Unlock()
-	if polled && (cursor == ordinaryHistoryRecentCursor || cursor == ordinaryHistoryTruncatedCursor) {
+	if polled && (cursor == ordinaryHistoryRecentCursor || strings.HasPrefix(cursor, ordinaryHistoryTruncatedPrefix)) {
 		ctx, cancel := viewRequest(ctx, v.ctx)
 		defer cancel()
 		// Stock revision is always zero. Moving between identical screens
@@ -1646,7 +1659,7 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 			return TerminalHistoryPage{}, err
 		}
 		current := paneScrollInfo(&list, target)
-		if outsideOrdinaryHistory(current) || (cursor == ordinaryHistoryTruncatedCursor && current == scroll) {
+		if outsideOrdinaryHistory(current) || cursor == ordinaryTruncatedCursor(current) {
 			return TerminalHistoryPage{Unavailable: ordinaryHistoryLimitMessage}, nil
 		}
 		format := herdrapi.ReadFormatAnsi
@@ -1674,7 +1687,7 @@ func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (Termi
 		}
 		var nextCursor *string
 		if recentRes.Read.Truncated {
-			c := ordinaryHistoryTruncatedCursor
+			c := ordinaryTruncatedCursor(current)
 			nextCursor = &c
 		}
 		page := herdrapi.ResponseResultPaneHistory{

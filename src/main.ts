@@ -1088,11 +1088,21 @@ function adoptBoard(b: BoardUpdate | null) {
   }
   boardShown(b.session);
   board = b;
-  if (!idleToggled) open.idle = oneIdleAgent(b.board);
+  if (!idleToggled) {
+    const holdsOpenAgent = inIdle(selectedAgent, b);
+    open.idle = oneIdleAgent(b.board) || (open.idle && holdsOpenAgent);
+    // Showing the open agent counts as chosen, like opening it from here: it never closes over it.
+    if (open.idle && holdsOpenAgent) idleToggled = true;
+  }
   expireSwitchToast();
   interactionBoard(b);
   const scope = { machineID: b.machineID, session: nextSession };
   void refreshTerminals(scope).then(list => { if (list) restorePlainTerminal(scope, list); });
+}
+/** Whether `target` is one of the agents the board has in its Idle section. */
+function inIdle(target: typeof selectedAgent, b: BoardUpdate): boolean {
+  return !!target && target.machineID === b.machineID && target.session === (b.session === "default" ? "" : b.session)
+    && b.board.sections.some(s => s.key === "idle" && s.rows.some(r => r.id === target.paneID));
 }
 /** A plain terminal suspended by a dropped connection opens again on the first terminal list asked
  *  for with a board after the connection returned. Not on a list change: the list can be the same. */
@@ -1461,10 +1471,7 @@ async function init(rendered: () => void) {
     if (target === null && pendingAgent?.reconnect) pendingAgent = null;
     // Opening an agent from the shown Idle row counts as choosing it open, so it stays open
     // when that agent later works and rests again alongside another (#1521).
-    if (target && open.idle && board && target.machineID === board.machineID && target.session === (board.session === "default" ? "" : board.session)
-      && board.board.sections.some(s => s.key === "idle" && s.rows.some(r => r.id === target.paneID))) {
-      setOpen("idle", true);
-    }
+    if (open.idle && board && inIdle(target, board)) setOpen("idle", true);
     selectedAgent = target; refreshRowSelection();
     // The guest home's row shows the open agent selected, as the roster's does; the phone
     // layout returns to the list when the agent's page closes.

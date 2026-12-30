@@ -76,7 +76,9 @@ function bareDetail(step: Entry): string {
  *  a backslash before the "&" is one that `command` ends in, or the line only mentions the command. */
 function inBackground(whole: string, command: string): RegExp {
  const close = [`"`, `'`, "\\"].filter(mark => /(?:\\n|[\s;)&\\"'])*$/.exec(command)![0].replaceAll("\\n", "").includes(mark)).join("").replace("\\", "\\\\");
- return new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}(?:\\\\n|\\\\\\n|[\\s;)${close}])*&(?![&>])`);
+ // Each character matches in one way only, or a run of continued lines takes for ever.
+ const continued = close.includes("\\") ? "" : "\\\\\\n|";
+ return new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}(?:\\\\n|${continued}[\\s;)${close}])*&(?![&>])`);
 }
 const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
@@ -85,7 +87,7 @@ const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
  *  with this command (`claimed`) or one that fits as well began within RIVAL_MS before it.
  *  The start time comes from it too, so the label is better than a guess: of 282 real jobs 192 get
  *  their name, 5 another's, 85 the label. */
-function startedBy(entries: readonly Entry[], at: number, first: Entry, label: string, command: string, claimed: ReadonlyMap<string, string>): Entry | null {
+function startedBy(entries: readonly Entry[], at: number, first: Entry, label: string, command: string, claimed: Claims): Entry | null {
  const oldest = entries[0]!.id, known = starts.get(first);
  if (known?.oldest === oldest) return known.step;
  const trimmed = (text: string) => bare(text).replace(/^\(+/, "").replace(/[)&]+$/, "");
@@ -100,15 +102,21 @@ function startedBy(entries: readonly Entry[], at: number, first: Entry, label: s
   if (bareDetail(entry).includes(whole) && (!background || trimmed(entry.detail) === whole || background.test(entry.detail))) wholes.push(entry);
  }
  // A step that started another job may have started this one too, or not: no guess at an older one.
- const newest = wholes[0] && (claimed.get(claim(wholes[0], command)) ?? label) === label ? wholes[0] : undefined;
+ const taken = wholes[0] && claimed.get(wholes[0].id)?.some(job => job.label !== label && sameCommand(job.command, command));
+ const newest = taken ? undefined : wholes[0];
  const rival = newest && wholes.some(entry => entry.intent!.trim() !== newest.intent!.trim() && newest.ts_ms - entry.ts_ms < RIVAL_MS);
  const step = !newest || rival ? null : newest;
  starts.set(first, { oldest, step });
  return step;
 }
 
-/** One step can start several jobs, each with a command of its own. */
-const claim = (step: Entry, command: string) => `${step.id}\n${command}`;
+/** The jobs a step started, by its id: it can start several, each with a command of its own. */
+type Claims = Map<string, { label: string; command: string }[]>;
+/** Where a title cuts a command depends on the job's label, so only what both hold is compared. */
+function sameCommand(a: string, b: string): boolean {
+ const starts = (long: string, cut: string) => cut.includes("…") && long.startsWith(cut.split("…")[0]!);
+ return a === b || starts(a, b) || starts(b, a);
+}
 
 export interface JobTimelines {
  /** The timelines by the note with their first report, whose place in the chat they take. */
@@ -122,7 +130,7 @@ export interface JobTimelines {
  *  begins a new one below it. Work, a plan and other agents' messages in between do not end it. */
 export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
  const rows = new Map<string, JobRow[]>(), holders = new Map<string, string>(), held = new Set<Entry>();
- const open = new Map<string, { row: JobRow; last: Report }>(), claimed = new Map<string, string>();
+ const open = new Map<string, { row: JobRow; last: Report }>(), claimed: Claims = new Map();
  /** The step of each job that has not ended: no later step can have started it. */
  const started = new Map<string, { command: string; step: Entry | null }>();
  entries.forEach((entry, at) => {
@@ -137,7 +145,7 @@ export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
     if (report.ended) started.delete(report.label);
     if (job?.last.command === report.command) { job.row.reports.push(report.entry); job.row.endMs = endMs; job.last = report; holders.set(report.entry.id, job.row.id); continue; }
     const step = known?.command === report.command ? known.step : startedBy(entries, at, report.entry, report.label, report.command, claimed);
-    if (step) claimed.set(claim(step, report.command), report.label);
+    if (step) claimed.set(step.id, [...claimed.get(step.id) ?? [], { label: report.label, command: report.command }]);
     if (!report.ended) started.set(report.label, { command: report.command, step });
     const row: JobRow = { kind: "job", id: report.entry.id, name: step?.intent?.trim() || report.label, reports: [report.entry], startMs: step?.ts_ms ?? 0, endMs, running: false };
     begun.push(row); holders.set(row.id, row.id); open.set(report.label, { row, last: report });

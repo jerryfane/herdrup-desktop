@@ -77,6 +77,7 @@ test.each([
   "idle-one-closed",
   "idle-one-works-and-rests",
   "idle-one-notification-works-and-rests",
+  "idle-one-opened-while-working",
 ])("a single idle agent's row: %s", scenario => {
   runShellScenario(scenario);
 });

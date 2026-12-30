@@ -767,6 +767,23 @@ func TestOrdinaryHistoryFollowsShortLiveTail(t *testing.T) {
 	}
 }
 
+// A repeating screen the host shows from before the first returned row: a later
+// copy of it must not make a row of the screen itself look like earlier output.
+func TestOrdinaryHistoryLeavesOutAScreenThatBeginsBeforeTheWindow(t *testing.T) {
+	line := func(n int) string { return []string{"a", "b", "c"}[(n+30)%3] }
+	rows := func(from, to int) string {
+		out := []string{}
+		for n := from; n < to; n++ {
+			out = append(out, line(n))
+		}
+		return strings.Join(out, "\r\n")
+	}
+	scroll := herdrapi.PaneScrollInfo{MaxOffsetFromBottom: 1362, OffsetFromBottom: 980, ViewportRows: 40}
+	if history, n := extractOrdinaryScrollback(rows(0, 1000), rows(-20, 20), scroll); n != 0 {
+		t.Fatalf("attached %d rows of the shown screen as earlier output: %q", n, history)
+	}
+}
+
 func TestOrdinaryHistoryKeepsOutputBeforeOmittedBlanks(t *testing.T) {
 	scroll := herdrapi.PaneScrollInfo{MaxOffsetFromBottom: 1381, ViewportRows: 40}
 	recent := strings.Repeat("earlier\r\n", 938) + "last retained"
@@ -1099,9 +1116,14 @@ func TestOrdinaryHerdrScrollbackInitialAndOnDemandWithoutHostScroll(t *testing.T
 	offset = 700
 	mu.Unlock()
 	older, err := d.TerminalHistory(context.Background(), "tok-hist1", *offer)
-	d.StopTerminal("tok-hist1", "same-screen")
-	if err != nil || older.Page == nil || older.Page.Rows != 260 {
+	if err != nil || older.Page == nil || older.Page.Rows != 260 || older.Page.Cursor == nil {
 		t.Fatalf("history at the new host position: %+v, %v", older, err)
+	}
+	// Asked again from there, the same page must not come back once more.
+	again, err := d.TerminalHistory(context.Background(), "tok-hist1", *older.Page.Cursor)
+	d.StopTerminal("tok-hist1", "same-screen")
+	if err != nil || again.Page != nil || !strings.Contains(again.Unavailable, "1,000") {
+		t.Fatalf("history past the limit at the new position: %+v, %v", again, err)
 	}
 
 	// clear -x leaves the 40-row viewport empty. Stock herdr omits

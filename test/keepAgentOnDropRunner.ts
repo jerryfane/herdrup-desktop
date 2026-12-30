@@ -588,6 +588,7 @@ if (scenario === "drop-reconnect-chat") {
   || scenario === "idle-one-closed"
   || scenario === "idle-one-works-and-rests"
   || scenario === "idle-one-notification-works-and-rests"
+  || scenario === "idle-one-opened-while-working"
 ) {
   const press = async (id: string) => { doc.getElementById(id)!.dispatchEvent(new Event("click", { bubbles: true })); await settle(80); };
   const show = async (two: boolean) => { emit("board:changed", makeIdleBoard(two)); await settle(80); };
@@ -599,6 +600,12 @@ if (scenario === "drop-reconnect-chat") {
     await press("roster-row-i1");
     await show(true);
     assert.ok(listed(), "the open agent stays listed when a second one starts");
+  } else if (scenario === "idle-one-opened-while-working") {
+    await showWorking();
+    await press("roster-row-i1");
+    await show(false);
+    await show(true);
+    assert.ok(listed(), "an agent opened while it worked stays listed when a second one rests");
   } else if (scenario === "idle-one-left") {
     await show(true);
     assert.ok(!listed(), "nobody opened it: two idle agents start closed");

@@ -526,21 +526,21 @@ export class SiteHistory {
   /** A frame inside the page finished loading `rawPath`, which may have no helper of its own. */
   onNestedPath(rawPath: string): boolean {
     const clean = stripHash(normalizeSitePath(rawPath));
+    // The same file can have loaded in an earlier visit too: the report is about the newest load.
+    let newest = 0;
     for (const [loadId, path] of this.candidates) {
-      if (path === clean) return this.onNestedLoad(loadId);
+      if (path === clean) newest = Math.max(newest, loadId);
     }
     for (const [loadId, response] of this.finishedResponses) {
-      if (response.path === clean) return this.onNestedLoad(loadId);
+      if (response.path === clean) newest = Math.max(newest, loadId);
     }
     for (let i = this.index; i >= 0; i--) {
       const entry = this.entries[i]!;
       if (entry.loadId === null) break;
       if (this.confirmedTopLoads.has(entry.loadId) || this.leftLoads.has(entry.loadId)) break;
-      if (entry.kind === "doc" && stripHash(entry.path) === clean) {
-        return this.onNestedLoad(entry.loadId);
-      }
+      if (entry.kind === "doc" && stripHash(entry.path) === clean) newest = Math.max(newest, entry.loadId);
     }
-    return false;
+    return newest > 0 && this.onNestedLoad(newest);
   }
 
   /** Records an in-document SPA transition reported by the top-frame helper. */
@@ -604,6 +604,16 @@ export class SiteHistory {
     return removed;
   }
 
+  /** A corrected visit can turn out to be the page before or after it: a reload is one Back stop. */
+  private joinSamePath(visit: HistoryEntry): void {
+    const at = this.entries.indexOf(visit);
+    for (const older of [at, at - 1]) {
+      if (older < 0 || older >= this.index || this.entries[older]!.path !== this.entries[older + 1]!.path) continue;
+      this.entries.splice(older, 1);
+      this.index--;
+    }
+  }
+
   /** Ignores or removes a loadId reported as belonging to a nested iframe. */
   onNestedLoad(loadId: number): boolean {
     if (!this.plausibleHelperLoad(loadId)) return false;
@@ -636,6 +646,7 @@ export class SiteHistory {
         visit.loadId = replacement;
         visit.path = this.finishedResponses.get(replacement)!.path;
         if (this.activeLoadId === loadId) this.activeLoadId = replacement;
+        this.joinSamePath(visit);
       }
     }
     const changed = replacement !== 0 || this.removeCommittedLoad(loadId);

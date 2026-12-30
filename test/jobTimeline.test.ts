@@ -145,6 +145,11 @@ test("a job never takes another command's name", () => {
  const script = step("s2", 20, "Second run", "cd /work\n(bun run test) &\necho started");
  expect(names([all, script, uncut("a", 21, "bun run test", "job-1")])).toEqual(["Second run"]);
  expect(names([all, uncut("a", 2, "bun run test", "job-1"), script, uncut("b", 21, "bun run test", "job-2")])).toEqual(["Running all tests", "Second run"]);
+ // A title cuts a long command where the job's label leaves it room: the same command all the same.
+ const many = `bun run test ${"--only one/two.test.ts ".repeat(8)}`, cut = (id: string, at: number, label: string, room: number): Entry => ({ kind: "note", id, ts_ms: at * MIN, source: "other", title: `Background job ${label} (${many.slice(0, room)}…`, body: "x" });
+ expect(names([step("s1", 1, "First run", many), cut("a", 2, "job-9", 90), step("s2", 20, "", many), cut("b", 21, "job-10", 89)])).toEqual(["First run", "job-10"]);
+ // A command that ends in a backslash, on many continued lines, is read at once.
+ expect(names([step("s1", 1, "Listing", `find . -exec ls {} \\;${"\\\n".repeat(60)}echo done`), uncut("a", 2, "find . -exec ls {} \\;", "job-1")])).toEqual(["job-1"]);
  // The only step that fits started another job: no guess.
  expect(names([all, uncut("a", 2, "bun run test", "job-1"), uncut("b", 21, "bun run test", "job-2")])).toEqual(["Running all tests", "job-2"]);
  // Started again long after: the newest start, and each job keeps the step that started it.
