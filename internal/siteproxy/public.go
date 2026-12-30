@@ -1,7 +1,9 @@
 package siteproxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -39,12 +41,8 @@ func (m *Manager) OpenPublicTab(origin string, opts TabOptions) (TabHandle, erro
 		ResponseHeaderTimeout: 20 * time.Second, IdleConnTimeout: idleTimeout,
 		MaxConnsPerHost: maxConcurrentConns, ForceAttemptHTTP2: true,
 	}
-	opts.UpstreamHost, opts.SiteID = origin, origin
-	proxy, err := newTabProxy(nil, transport, opts)
-	if err != nil {
-		return TabHandle{}, err
-	}
-	return m.register(proxy), nil
+	opts.UpstreamHost, opts.SiteID, opts.cookieHost, opts.InjectPicker = origin, origin, strings.ToLower(u.Hostname()), true
+	return m.OpenTab(&publicSite{origin: origin, transport: transport}, opts)
 }
 
 var specialNetworks = [...]netip.Prefix{
@@ -70,82 +68,144 @@ func publicIP(addr netip.Addr) bool {
 	return true
 }
 
-// Use RoundTrip, not Client.Do: a redirect must not change the tab's origin
-// or forward its cookies. Return only content headers, never origin-wide
+// publicSite is the Backend of one public website. The TabProxy treats it like
+// any other site: what a preview may not do is refused or filtered here.
+type publicSite struct {
+	origin    string
+	transport *http.Transport
+}
+
+const publicSiteCSP = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+
+var errPublicSite = errors.New("siteproxy: a public website has no ports")
+
+func (s *publicSite) ListSites(context.Context, string) (ListResult, error) {
+	return ListResult{}, errPublicSite
+}
+
+func (s *publicSite) OpenPort(context.Context, string, uint16) (OpenPortResult, error) {
+	return OpenPortResult{}, errPublicSite
+}
+
+func (s *publicSite) OpenWS(context.Context, WSOpenParams) (WSTunnel, error) {
+	return nil, &WireError{Code: "site_ws_unsupported", Message: "Website previews do not support WebSockets."}
+}
+
+func (s *publicSite) CloseSite(context.Context, string, string) (CloseResult, error) {
+	s.transport.CloseIdleConnections()
+	return CloseResult{}, nil
+}
+
+// HTTPStream uses RoundTrip, not Client.Do: a redirect must not change the tab's
+// origin or forward its cookies. It returns only content headers, never origin-wide
 // policies, browser credentials, or permission to install service workers.
-func (p *TabProxy) servePublic(ctx context.Context, w http.ResponseWriter, r *http.Request, headers []SiteHeader, reportDoc func() uint64) {
-	fail := func(message string, code int) {
-		reportDoc()
-		http.Error(w, message, code)
+func (s *publicSite) HTTPStream(ctx context.Context, params HTTPStreamParams) (HTTPStream, error) {
+	if params.Method != http.MethodGet && params.Method != http.MethodHead && params.Method != http.MethodPost {
+		return refusePublic("Unsupported website request.", http.StatusMethodNotAllowed, nil), nil
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
-		fail("Unsupported website request.", http.StatusMethodNotAllowed)
-		return
+	var body io.Reader
+	if params.BodyBase64 != nil {
+		raw, err := base64.StdEncoding.DecodeString(*params.BodyBase64)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(raw)
 	}
-	if r.ContentLength < 0 || r.ContentLength > maxProxyRequestBody {
-		fail("Upload too large.", http.StatusRequestEntityTooLarge)
-		return
+	upstream, err := http.NewRequestWithContext(ctx, params.Method, s.origin+params.Path, body)
+	if err != nil || upstream.URL.Scheme+"://"+upstream.URL.Host != s.origin || upstream.URL.User != nil {
+		return refusePublic("Invalid website address.", http.StatusBadRequest, nil), nil
 	}
-	if r.Header.Get("Service-Worker") != "" || r.Header.Get("Sec-Fetch-Dest") == "serviceworker" {
-		fail("Service workers are unavailable in previews.", http.StatusForbidden)
-		return
-	}
-	upstream, err := http.NewRequestWithContext(ctx, r.Method, p.upstreamOrigin+r.URL.RequestURI(), r.Body)
-	if err != nil || upstream.URL.Scheme+"://"+upstream.URL.Host != p.upstreamOrigin || upstream.URL.User != nil {
-		fail("Invalid website address.", http.StatusBadRequest)
-		return
-	}
-	upstream.ContentLength = r.ContentLength
-	for _, h := range headers {
+	for _, h := range params.Headers {
 		switch h.Name {
+		case "service-worker":
+			return refusePublic("Service workers are unavailable in previews.", http.StatusForbidden, nil), nil
 		case "accept", "accept-language", "content-type", "range", "origin", "referer", "user-agent", "cookie":
 			upstream.Header.Add(h.Name, h.Value)
 		}
 	}
-	resp, err := p.public.RoundTrip(upstream)
+	resp, err := s.transport.RoundTrip(upstream)
 	if err != nil {
-		if ctx.Err() == nil {
-			fail("Couldn't load this website. Check the address or open it in a separate window.", http.StatusBadGateway)
+		if ctx.Err() != nil {
+			return nil, err
 		}
-		return
+		return refusePublic("Couldn't load this website. Check the address or open it in a separate window.", http.StatusBadGateway, nil), nil
 	}
-	defer resp.Body.Close()
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), payment=()")
-	w.Header().Add("Content-Security-Policy", "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
-	p.jar.storeFromHeaders(r.URL.Path, resp.Header.Values("Set-Cookie"), time.Now())
+	cookies := resp.Header.Values("Set-Cookie")
+	headers := []SiteHeader{
+		{Name: "Cache-Control", Value: "no-store"},
+		{Name: "Referrer-Policy", Value: "no-referrer"},
+		{Name: "Permissions-Policy", Value: "camera=(), microphone=(), geolocation=(), display-capture=(), payment=()"},
+		{Name: "Content-Security-Policy", Value: publicSiteCSP},
+	}
+	headers = appendSiteHeaders(headers, "Set-Cookie", cookies)
 	if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		_ = resp.Body.Close()
 		next, err := upstream.URL.Parse(loc)
-		if err != nil || next.User != nil || next.Scheme+"://"+next.Host != p.upstreamOrigin || strings.HasPrefix(next.Path, "//") || strings.Contains(next.Path, `\`) {
-			fail("This site redirects to another website. Open it in a separate window to continue.", http.StatusConflict)
-			return
+		if err != nil || next.User != nil || next.Scheme+"://"+next.Host != s.origin || strings.HasPrefix(next.Path, "//") || strings.Contains(next.Path, `\`) {
+			return refusePublic("This site redirects to another website. Open it in a separate window to continue.", http.StatusConflict, cookies), nil
 		}
 		next.Scheme, next.Host = "", ""
 		if next.Path == "" {
 			next.Path = "/"
 		}
-		w.Header().Set("Location", next.String())
-		w.WriteHeader(resp.StatusCode)
-		return
+		headers = append(headers, SiteHeader{Name: "Location", Value: next.String()})
+		return &publicStream{status: resp.StatusCode, headers: headers, body: http.NoBody}, nil
 	}
-	if isDocumentLoadRequest(r) {
-		if resp.Header.Get("X-Frame-Options") != "" || strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Content-Security-Policy"), ";")), "frame-ancestors") {
-			fail("This website restricts embedded previews. Open it in a separate window to continue.", http.StatusForbidden)
-			return
-		}
+	if params.Document && (resp.Header.Get("X-Frame-Options") != "" || strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Content-Security-Policy"), ";")), "frame-ancestors")) {
+		_ = resp.Body.Close()
+		return refusePublic("This website restricts embedded previews. Open it in a separate window to continue.", http.StatusForbidden, cookies), nil
 	}
 	for _, key := range []string{"Content-Type", "Content-Disposition", "Content-Language", "Content-Range", "Accept-Ranges", "X-Content-Type-Options", "Content-Security-Policy"} {
-		for _, value := range resp.Header.Values(key) {
-			w.Header().Add(key, value)
-		}
+		headers = appendSiteHeaders(headers, key, resp.Header.Values(key))
 	}
-	if !isAttachmentDisposition(w.Header().Get("Content-Disposition")) && isCommittingDocStatus(resp.StatusCode, w.Header()) {
-		if id := reportDoc(); id != 0 && isHTMLContentType(resp.Header.Get("Content-Type")) {
-			p.writeHTMLWithHelper(w, resp.Body, resp.StatusCode, "", id)
-			return
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	return &publicStream{status: resp.StatusCode, headers: headers, body: resp.Body}, nil
 }
+
+func appendSiteHeaders(headers []SiteHeader, name string, values []string) []SiteHeader {
+	for _, value := range values {
+		headers = append(headers, SiteHeader{Name: name, Value: value})
+	}
+	return headers
+}
+
+// refusePublic answers with a line of text instead of the site. Cookies the site
+// set with the refused response are kept.
+func refusePublic(message string, status int, cookies []string) *publicStream {
+	headers := []SiteHeader{
+		{Name: "Content-Type", Value: "text/plain; charset=utf-8"},
+		{Name: "X-Content-Type-Options", Value: "nosniff"},
+	}
+	return &publicStream{status: status, headers: appendSiteHeaders(headers, "Set-Cookie", cookies), body: io.NopCloser(strings.NewReader(message + "\n"))}
+}
+
+type publicStream struct {
+	status  int
+	headers []SiteHeader
+	body    io.ReadCloser
+	buf     []byte
+}
+
+func (s *publicStream) Opened() HTTPStreamOpened {
+	return HTTPStreamOpened{Status: s.status, Headers: s.headers}
+}
+
+// NextFrame needs no context: the body ends with the one its request was made with.
+func (s *publicStream) NextFrame(context.Context) (HTTPStreamFrame, error) {
+	if s.buf == nil {
+		s.buf = make([]byte, 32<<10)
+	}
+	for {
+		n, err := s.body.Read(s.buf)
+		if n > 0 {
+			return HTTPStreamFrame{Type: "chunk", DataBase64: base64.StdEncoding.EncodeToString(s.buf[:n])}, nil
+		}
+		if errors.Is(err, io.EOF) {
+			return HTTPStreamFrame{Type: "end"}, nil
+		}
+		if err != nil {
+			return HTTPStreamFrame{}, err
+		}
+	}
+}
+
+func (s *publicStream) Close() error { return s.body.Close() }

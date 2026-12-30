@@ -71,6 +71,21 @@ func TestPublicPanelNavigation(t *testing.T) {
 			w.Header().Set("Content-Disposition", download)
 			w.Header().Set("Content-Type", "text/csv")
 			_, _ = io.WriteString(w, "a,b")
+		case "/page":
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Security-Policy", "script-src 'self'")
+			w.Header().Set("Strict-Transport-Security", "max-age=1")
+			_, _ = io.WriteString(w, "<!doctype html><head></head><body>hello</body>")
+		case "/framed":
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Set-Cookie", "seen=1; Path=/framed")
+			_, _ = io.WriteString(w, "secret")
+		case "/away":
+			w.Header().Set("Location", "https://other.test/")
+			w.WriteHeader(http.StatusFound)
+		case "/echo":
+			body, _ := io.ReadAll(r.Body)
+			_, _ = fmt.Fprintf(w, "%s %s %q", r.Method, body, r.Header.Get("X-Private"))
 		case "/login":
 			w.Header().Add("Set-Cookie", "pref=one; Domain=.example.test; Path=/")
 			w.Header().Add("Set-Cookie", "mode=two; Domain=app.example.test; Path=/")
@@ -86,20 +101,27 @@ func TestPublicPanelNavigation(t *testing.T) {
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}}
-	p, err := newTabProxy(nil, transport, TabOptions{PaneID: "test", SiteID: origin, UpstreamHost: origin, AppOrigin: "mygo://app"})
+	docs := 0
+	p, err := NewTabProxy(&publicSite{origin: origin, transport: transport}, TabOptions{
+		PaneID: "test", SiteID: origin, UpstreamHost: origin, AppOrigin: "mygo://app", InjectPicker: true,
+		cookieHost: "app.example.test", OnNavigate: func(string, string, uint64) { docs++ },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	docs := 0
-	get := func(path string) *httptest.ResponseRecorder {
+	do := func(method, path, body string, headers ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, p.origin+path, strings.NewReader(body))
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Set("Sec-Fetch-Dest", "iframe")
+		for i := 0; i < len(headers); i += 2 {
+			r.Header.Set(headers[i], headers[i+1])
+		}
 		w := httptest.NewRecorder()
-		p.servePublic(t.Context(), w, httptest.NewRequest(http.MethodGet, path, nil), nil, func() uint64 {
-			docs++
-			return uint64(docs)
-		})
+		p.ServeHTTP(w, r)
 		return w
 	}
+	get := func(path string) *httptest.ResponseRecorder { return do(http.MethodGet, path, "") }
 	for path, want := range map[string]string{"/login": "/?ok=1", "/logout": "/"} {
 		if got := get(path).Header().Get("Location"); got != want {
 			t.Errorf("%s redirected to %q, want %q", path, got, want)
@@ -111,5 +133,52 @@ func TestPublicPanelNavigation(t *testing.T) {
 	w := get("/download")
 	if w.Header().Get("Content-Disposition") != download || w.Body.String() != "a,b" || docs != 0 {
 		t.Errorf("download lost its filename or changed history: %v, %d document loads", w.Header(), docs)
+	}
+
+	w = get("/page")
+	csp := strings.Join(w.Header().Values("Content-Security-Policy"), " | ")
+	if docs != 1 || !strings.Contains(w.Body.String(), "__herdrupHelperInstalled") || !strings.Contains(w.Body.String(), "hello") {
+		t.Errorf("page without its helper or history: %d document loads, %q", docs, w.Body.String())
+	}
+	if !strings.Contains(csp, "frame-ancestors mygo://app") || !strings.Contains(csp, publicSiteCSP) || !strings.Contains(csp, "script-src 'self' 'nonce-") {
+		t.Errorf("page policy is %q", csp)
+	}
+	if h := w.Header(); h.Get("Cache-Control") != "no-store" || h.Get("Referrer-Policy") != "no-referrer" || h.Get("Permissions-Policy") == "" || h.Get("Strict-Transport-Security") != "" {
+		t.Errorf("page headers are %v", h)
+	}
+
+	docs = 0
+	for _, c := range []struct {
+		method, path, text string
+		status             int
+	}{
+		{http.MethodGet, "/framed", "This website restricts embedded previews.", http.StatusForbidden},
+		{http.MethodGet, "/away", "This site redirects to another website.", http.StatusConflict},
+		{http.MethodPut, "/echo", "Unsupported website request.", http.StatusMethodNotAllowed},
+	} {
+		before := docs
+		w := do(c.method, c.path, "")
+		if w.Code != c.status || !strings.HasPrefix(w.Body.String(), c.text) || w.Header().Get("Location") != "" || docs != before+1 {
+			t.Errorf("%s %s answered %d %q with %d document loads", c.method, c.path, w.Code, w.Body.String(), docs-before)
+		}
+	}
+	if got := p.jar.cookieHeader("/framed", time.Now()); !strings.Contains(got, "seen=1") {
+		t.Errorf("a refused page lost its cookie: %q", got)
+	}
+	if w := do(http.MethodGet, "/framed", "", "Sec-Fetch-Dest", "image"); w.Code != http.StatusOK || w.Body.String() != "secret" {
+		t.Errorf("a picture was refused as a page: %d %q", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodGet, "/echo", "", "Service-Worker", "script", "Sec-Fetch-Dest", "serviceworker"); w.Code != http.StatusForbidden || !strings.HasPrefix(w.Body.String(), "Service workers") {
+		t.Errorf("service worker answered %d %q", w.Code, w.Body.String())
+	}
+	if w := do(http.MethodPost, "/echo", "a=1", "X-Private", "1"); w.Body.String() != `POST a=1 ""` {
+		t.Errorf("form arrived as %q", w.Body.String())
+	}
+	if w := do(http.MethodGet, "/", "", "Connection", "Upgrade", "Upgrade", "websocket", "Origin", p.origin); w.Code != http.StatusForbidden || !strings.HasPrefix(w.Body.String(), "Website previews do not support WebSockets.") {
+		t.Errorf("websocket answered %d %q", w.Code, w.Body.String())
+	}
+	server.Close()
+	if w := get("/page"); w.Code != http.StatusBadGateway || !strings.HasPrefix(w.Body.String(), "Couldn't load this website.") {
+		t.Errorf("an unreachable site answered %d %q", w.Code, w.Body.String())
 	}
 }

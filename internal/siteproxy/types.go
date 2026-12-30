@@ -50,6 +50,8 @@ type HTTPStreamParams struct {
 	BodyBase64   *string      `json:"body_base64,omitempty"`
 	MaxBodyBytes *int64       `json:"max_body_bytes,omitempty"`
 	Download     bool         `json:"download,omitempty"`
+	// Document says that the response replaces the page. Not part of the request to herdr.
+	Document bool `json:"-"`
 }
 
 // HTTPStreamOpened is the initial header ack for site.http.stream.
