@@ -1193,7 +1193,7 @@ test("a running site's card shows that site again after another port was typed i
  const root = document.createElement("div");
  (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
  const opened: string[] = [];
- let report: ((host: string | null, port?: number) => void) | undefined;
+ let report: ((host: string | null, port?: number, siteId?: string) => void) | undefined;
  const tools = new ChatTools({
   changed() {},
   siteSupported: async () => true,
@@ -1224,6 +1224,15 @@ test("a running site's card shows that site again after another port was typed i
  report!(null, 9000);
  await press();
  expect(opened).toEqual(["s1", "s1"]);
+ // A tab an agent opened knows its site by id only.
+ const agentOpens = () => tools.openBrowser({ siteId: "s2" });
+ agentOpens();
+ report!(null, 4000, "s2");
+ agentOpens();
+ expect(opened).toEqual(["s1", "s1", "s2"]);
+ report!(null, 9000, "s3");
+ agentOpens();
+ expect(opened).toEqual(["s1", "s1", "s2", "s2"]);
  tools.dispose();
 });
 

@@ -18,7 +18,8 @@ type storedCookie struct {
 	httpOnly  bool
 	hasExpiry bool
 	expiresAt time.Time
-	seq       uint64
+	created   uint64 // when it was first set; a refresh keeps it (RFC 6265 section 5.3)
+	written   uint64 // when it was last set
 }
 
 // tabCookieJar is an in-memory per-tab cookie jar for upstream agent servers.
@@ -132,6 +133,10 @@ func (j *tabCookieJar) storeCookieLocked(reqPath string, c *http.Cookie, fromScr
 	}
 
 	j.seq++
+	created := j.seq
+	if old, ok := j.cookies[key]; ok && (!old.hasExpiry || old.expiresAt.After(now)) {
+		created = old.created
+	}
 	j.cookies[key] = storedCookie{
 		name:      c.Name,
 		value:     c.Value,
@@ -139,7 +144,8 @@ func (j *tabCookieJar) storeCookieLocked(reqPath string, c *http.Cookie, fromScr
 		httpOnly:  !fromScript && c.HttpOnly,
 		hasExpiry: hasExpiry,
 		expiresAt: expiresAt,
-		seq:       j.seq,
+		created:   created,
+		written:   j.seq,
 	}
 }
 
@@ -183,7 +189,7 @@ func (j *tabCookieJar) cookieHeaderFiltered(reqPath string, now time.Time, inclu
 		if len(matched[i].path) != len(matched[k].path) {
 			return len(matched[i].path) > len(matched[k].path)
 		}
-		return matched[i].seq < matched[k].seq
+		return matched[i].created < matched[k].created
 	})
 	parts := make([]string, len(matched))
 	for i, c := range matched {
@@ -202,12 +208,12 @@ func (j *tabCookieJar) pruneExpiredLocked(now time.Time) {
 
 func (j *tabCookieJar) evictOldestLocked() {
 	var oldestKey cookieKey
-	var oldestSeq uint64
+	var oldest uint64
 	first := true
 	for k, c := range j.cookies {
-		if first || c.seq < oldestSeq {
+		if first || c.written < oldest {
 			oldestKey = k
-			oldestSeq = c.seq
+			oldest = c.written
 			first = false
 		}
 	}

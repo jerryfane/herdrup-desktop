@@ -497,6 +497,35 @@ describe("SiteHistory table tests", () => {
 
   // Loads 2, 3 and 4 answered in one visit, then /plain was opened. Any of them can be a frame's,
   // reported late, in any order or never.
+  test("a corrected visit stays one stop with its neighbour after a new proxy and a replaceState", () => {
+    const visits = (paths: string[], next: string, child: number) => {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 1);
+      h.onHelperAlive(1);
+      h.onLeaving(1);
+      paths.forEach((path, i) => h.onDocLoad(path, i + 2));
+      h.onFrameLoad();
+      h.onDocLoad(next, 4);
+      h.onFrameLoad();
+      h.onHelperAlive(4, next);
+      h.onNestedLoad(child);
+      return h;
+    };
+    const reset = visits(["/plain", "/child"], "/plain", 3);
+    reset.resetForNewProxy();
+    reset.back();
+    expect(reset.currentPath()).toBe("/old");
+
+    const replaced = visits(["/old", "/child"], "/plain", 3);
+    replaced.back();
+    replaced.onDocLoad("/old", 5);
+    replaced.onHelperAlive(5, "/old");
+    expect(replaced.canGoBack()).toBe(false);
+    expect(replaced.onSpaEvent("replace", "/old", 5)).toBe(true);
+    expect(replaced.canGoBack()).toBe(false);
+  });
+
   test("late child reports correct a visit the same in any order, and a silent frame leaves no extra stop", () => {
     for (const [paths, order, stops] of [
       [["/a", "/plain", "/child"], [4, 3], ["/a", "/old"]],
