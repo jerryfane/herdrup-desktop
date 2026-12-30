@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chatFileFromPath, linkChatFiles, locateChatFile } from "../src/chatFiles";
+import { chatFileFromPath, collectReplyChatFiles, linkChatFiles, locateChatFile } from "../src/chatFiles";
 import { hydrateVisualDirectives } from "../src/chatVisualBlocks";
 
 /** Minimal standard-DOM node tree (nodeType 1 / 3) for testing browser-DOM traversal in Bun. */
@@ -29,8 +29,9 @@ class StdElement extends StdNode {
  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
  readonly classList = { add: (name: string) => { this.className = `${this.className} ${name}`.trim(); } };
  append(...nodes: StdNode[]) { for (const node of nodes) { node.parentNode?.removeChild(node); this.appendChild(node); } }
- /** Only what a directive block asks for: `:scope > TAG` and `section[data-directive="NAME"]`. */
+ /** Only what a directive block and the file cards ask for: `:scope > TAG`, `section[data-directive="NAME"]`, the links. */
  querySelectorAll(selector: string): StdElement[] {
+  if (selector === ".chat-file-link[data-file-path]") return this.findAll(el => el.className === "chat-file-link");
   const child = /^:scope > (\w+)$/.exec(selector)?.[1], name = /^section\[data-directive="(\w+)"\]$/.exec(selector)?.[1];
   if (child) return this.childNodes.filter((c): c is StdElement => c.nodeType === 1 && (c as StdElement).tagName === child.toUpperCase());
   if (name) return this.findAll(el => el.getAttribute("data-directive") === name);
@@ -106,8 +107,7 @@ test("shell variable expressions in command output are not openable files", () =
  *  "[name](href)" is a link. */
 type TreeRow = string | [string, ...TreeRow[]];
 
-/** What each file link in the tree opens: its path, or its two possible paths. */
-function openedFrom(rows: TreeRow[], cwd?: string): (string | [string, string])[] {
+function drawTree(rows: TreeRow[]): StdElement {
  const doc = new StdDocument(), G = globalThis as unknown as { document: unknown }, before = G.document;
  const list = (items: TreeRow[]): StdElement => {
   const ul = doc.createElement("ul");
@@ -131,7 +131,12 @@ function openedFrom(rows: TreeRow[], cwd?: string): (string | [string, string])[
  reply.append(section);
  G.document = doc;
  try { hydrateVisualDirectives(reply as unknown as HTMLElement); } finally { G.document = before; }
- const opened: (string | [string, string])[] = [];
+ return reply;
+}
+
+/** What each file link in the tree opens: its path, or its two possible paths. */
+function openedFrom(rows: TreeRow[], cwd?: string): (string | [string, string])[] {
+ const reply = drawTree(rows), opened: (string | [string, string])[] = [];
  linkChatFiles(reply as unknown as HTMLElement, (path, other) => opened.push(other ? [path, other] : path), cwd);
  for (const link of reply.findAll(el => el.className === "chat-file-link")) link.click();
  return opened;
@@ -165,6 +170,16 @@ test("a tree's only top folder is the project folder or lies in it", () => {
  expect(openedFrom([["~/me/shop/", ["src/", "main.ts"]]], "/home/me/shop")).toEqual(["src/main.ts"]);
  expect(openedFrom([["~/other/", ["src/", "main.ts"]]], "/home/me/shop")).toEqual(["main.ts"]);
  expect(openedFrom([["~/", "main.ts"]], "/home/me/shop")).toEqual(["main.ts"]);
+});
+
+test("a file in a tree is not taken for its namesake that the file list has", () => {
+ const reply = drawTree([["reports/", "notes.md"]]) as unknown as HTMLElement;
+ linkChatFiles(reply, () => {}, "/home/me/shop");
+ const listed = chatFileFromPath("notes.md", { title: "Release notes" });
+ const cards = (...list: (typeof listed)[]) => collectReplyChatFiles(reply, { resolveFile: path => list.find(f => f.path === path) }).map(f => [f.path, f.otherPath]);
+ // The list has only the other one: the agent's machine is asked for both.
+ expect(cards(listed)).toEqual([["reports/notes.md", "notes.md"]]);
+ expect(cards(listed, chatFileFromPath("reports/notes.md"))).toEqual([["reports/notes.md", "notes.md"]]);
 });
 
 test("a file with two possible places opens where it is", async () => {

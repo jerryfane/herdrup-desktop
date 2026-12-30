@@ -668,10 +668,12 @@ export function collectReplyChatFiles(
   if (!path || seen.has(path) || isSecretFilePath(path)) continue;
   seen.add(path);
   const otherPath = el.dataset.fileOther;
-  const resolved = meta.resolveFile?.(path) ?? (otherPath ? meta.resolveFile?.(otherPath) : undefined);
+  // Never the second place because the list has it: the first may be there too, and unlisted.
+  const resolved = meta.resolveFile?.(path);
   if (resolved) {
    if (isSecretFilePath(resolved.path)) continue;
-   files.push(resolved.viewToken || !meta.viewToken ? resolved : { ...resolved, viewToken: meta.viewToken });
+   const file = resolved.viewToken || !meta.viewToken ? resolved : { ...resolved, viewToken: meta.viewToken };
+   files.push(otherPath ? { ...file, otherPath } : file);
   } else {
    files.push(chatFileFromPath(path, { ...meta, otherPath }));
   }
