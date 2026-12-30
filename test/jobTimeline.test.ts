@@ -123,6 +123,10 @@ test("a job never takes another command's name", () => {
  const long = "/usr/local/bin/fleet-job auto --spare 300s -- env PATH=/opt/swift/usr/bin swift test";
  const relay = step("s1", 1, "Testing the relay", `${long} --filter Relay`), chat = step("s2", 2, "Testing the chat", `${long} --filter Chat`);
  expect(names([relay, chat, report("a", 3, "built", "job-1", long)])).toEqual(["job-1"]);
+ // The very command beats a later, longer one that holds it; twice for two different things: no guess.
+ const all = step("s1", 1, "Running all tests", "bun run test"), one = step("s2", 20, "Testing the timeline only", "bun run test test/jobTimeline.test.ts");
+ expect(names([all, one, report("a", 21, "built", "job-1", "bun run test")])).toEqual(["Running all tests"]);
+ expect(names([all, step("s2", 2, "Testing once more", "bun run test"), report("a", 3, "built", "job-1", "bun run test")])).toEqual(["job-1"]);
  // Started again long after: the newest start, and each job keeps the step that started it.
  const later = step("s3", 20, "Testing the relay again", `${long} --filter Relay2`);
  expect(names([relay, report("a", 2, "built", "job-1", long), later, report("b", 21, "built", "job-2", long)])).toEqual(["Testing the relay", "Testing the relay again"]);

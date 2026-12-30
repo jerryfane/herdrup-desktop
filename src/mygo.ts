@@ -4046,11 +4046,12 @@ export const Voice = {
 
 /**
  * Dictation runs the bundled microphone helper. On-device (the default) it
- * recognizes offline with whisper; with OpenRouter chosen in Settings, Voice
- * (voice is set), the helper records for OpenRouter while running whisper in
- * parallel for live partial text, and Finish uploads the recording to
- * OpenRouter with the person's own key so its final transcript replaces the
- * preview.
+ * recognizes offline with TinyASR when the language's pack is present, or
+ * whisper as the fallback while the pack downloads in the background; with
+ * OpenRouter chosen in Settings, Voice (voice is set), the helper records for
+ * OpenRouter while running local recognition in parallel for live partial text,
+ * and Finish uploads the recording to OpenRouter with the person's own key so
+ * its final transcript replaces the preview.
  */
 export const Dictation = {
   /**

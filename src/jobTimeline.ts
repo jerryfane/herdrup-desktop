@@ -89,12 +89,14 @@ function startedBy(entries: readonly Entry[], at: number, first: Entry, label: s
   if (detail.includes(whole)) wholes.push(entry);
   else if (line.length >= MIN_LINE && detail.includes(line)) lines.push(entry);
  }
+ // The very command beats a longer one that holds it.
+ const exact = wholes.filter(entry => trimmed(bareDetail(entry)) === whole);
+ if (exact.length) wholes = exact;
  const free = wholes.filter(entry => (claimed.get(entry.id) ?? label) === label);
  if (free.length) wholes = free;
  const newest = wholes[0];
  const rival = newest && wholes.some(entry => entry.intent!.trim() !== newest.intent!.trim() && newest.ts_ms - entry.ts_ms < RIVAL_MS);
- const step = !newest ? (lines.length === 1 ? lines[0]! : null)
-  : rival ? wholes.find(entry => trimmed(bareDetail(entry)) === whole) ?? null : newest;
+ const step = !newest ? (lines.length === 1 ? lines[0]! : null) : rival ? null : newest;
  starts.set(first, { oldest, step });
  return step;
 }

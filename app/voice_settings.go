@@ -316,8 +316,10 @@ func (v *Voice) dictationPlan(vocabulary DictationVocabulary) (dictationPlan, er
 	if err != nil {
 		return dictationPlan{}, err
 	}
+	dictionary := parseVoiceDictionary(prefs.dictionary(), voiceVocabularyMaxTerms)
+	terms := mergedVoiceTerms(vocabulary.ActiveAgent, vocabulary.Topic, dictionary, vocabulary.Terms, voiceVocabularyMaxTerms)
 	if prefs.engine() != voiceEngineOpenRouter {
-		return dictationPlan{engine: voiceEngineOnDevice}, nil
+		return dictationPlan{engine: voiceEngineOnDevice, terms: terms}, nil
 	}
 	key, slot, err := v.keys.Load()
 	if err != nil {
@@ -326,7 +328,5 @@ func (v *Voice) dictationPlan(vocabulary DictationVocabulary) (dictationPlan, er
 	if slot != voiceKeyPresent {
 		return dictationPlan{}, openRouterFailure(openRouterMissingAPIKey)
 	}
-	dictionary := parseVoiceDictionary(prefs.dictionary(), voiceVocabularyMaxTerms)
-	terms := mergedVoiceTerms(vocabulary.ActiveAgent, vocabulary.Topic, dictionary, vocabulary.Terms, voiceVocabularyMaxTerms)
 	return dictationPlan{engine: voiceEngineOpenRouter, key: key, model: prefs.model(), terms: terms, client: v.client}, nil
 }

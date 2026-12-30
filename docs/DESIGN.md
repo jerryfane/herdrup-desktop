@@ -561,7 +561,10 @@ and are never deleted. Linux native-window checks covered file/image paste, matc
 received hashes, plain-URI text, and staged-source cleanup; Windows clipboard
 interaction acceptance remains outstanding.
 The parity branch also has a shared offline microphone control for Chat and Gram.
-The local whisper.cpp helper captures audio and streams partial text; no audio
+The local helper captures audio and streams partial text. It recognizes with TinyASR
+once the language's pack is on disk (about 32 MB, fetched once after the first
+dictation from a pinned URL and checked against its SHA-256), and with whisper.cpp
+until then and for languages without a pack; no audio
 provider, network upload or cloud fallback is used. Linux native-window smoke has
 exercised recognition through an isolated PulseAudio monitor and microphone release
 when leaving Chat. This is not physical-microphone or Windows acceptance. Linux
@@ -724,12 +727,14 @@ go test ./...      # Go tests, against an in-process SSH server (internal/fakehe
 bun run typecheck
 # For an installer with offline speech, build one target at a time:
 export WHISPER_SOURCE=/path/to/whisper.cpp
+export TINYASR_SOURCE=/path/to/tinyasr
 export HERDRUP_SPEECH_RESOURCES=/path/to/owned/local-build-scratch/speech-linux
 bun speech/build.ts linux/amd64
 bun run build -- -platform linux/amd64
 ```
 
-The speech source must be at the commit in `speech/whisper.rev` (v1.9.4), which
+The speech sources must be at the commits in `speech/whisper.rev` (v1.9.4) and
+`speech/tinyasr.rev` (built with Rust), which
 `speech/build.ts` checks and CI checks out (`.github/actions/speech`).
 The resource builder requires CMake and a C++17 compiler. It verifies the model's
 SHA-256 and bundles the helper, multilingual tiny model and license notices.

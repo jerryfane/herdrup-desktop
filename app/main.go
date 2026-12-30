@@ -68,7 +68,7 @@ func main() {
 		log.Printf("interactive page protocol: %v", err)
 	}
 	mygo.Bind(Symbols{})
-	dictation := &Dictation{voice: bindVoice(desk)}
+	dictation := &Dictation{voice: bindVoice(desk), dataDir: dir}
 	mygo.Bind(dictation)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		dictation.stopAll()

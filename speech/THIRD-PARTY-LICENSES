@@ -30,3 +30,9 @@ SOFTWARE.
 miniaudio is used under its public-domain (Unlicense) alternative.
 Its full dual-license notice is included in the generated speech licenses.
 The whisper.cpp engine's separate MIT notice is bundled as whisper-LICENSE.
+
+TinyASR: https://github.com/dkaraush/tinyasr
+Licensed under the Apache License, Version 2.0 (full text included below).
+Optional language packs downloaded on demand include Silero VAD
+(https://github.com/snakers4/silero-vad, MIT License) and TinyASR model
+weights (Apache License, Version 2.0).
