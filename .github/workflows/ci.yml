@@ -377,6 +377,19 @@ jobs:
         uses: ./.github/actions/speech
         with:
           platform: ${{ runner.os == 'Windows' && 'windows/amd64' || 'linux/amd64' }}
+      # The runner has no microphone: a helper that read its model says so, one that could not
+      # names the model instead.
+      - name: Dictation reads a model in a folder with non-English letters
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP ("J" + [char]0xFC + "rgen " + [char]0x65E5 + [char]0x672C)
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\speech-resources\ggml-tiny.bin" $dir
+          $out = "stop" | & "$env:RUNNER_TEMP\speech-resources\herdrup-speech.exe" (Join-Path $dir 'ggml-tiny.bin') en 2>$null | Out-String
+          Write-Output "exit $LASTEXITCODE $out"
+          if ($out -notmatch 'icrophone|"recording"') { throw 'The helper did not read the model' }
+          exit 0
       - name: Build the app with the smoke hook
         shell: bash
         env:

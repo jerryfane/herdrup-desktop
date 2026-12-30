@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ const (
 	// tinyASRMaxUnpackedBytes caps decompressed pack size as a gzip-bomb guard.
 	tinyASRMaxUnpackedBytes = 128 << 20
 	tinyASRDownloadTimeout  = 20 * time.Minute
+	tinyASRPartialPattern   = ".tinyasr-*.tmp"
 )
 
 // tinyASRFile is one pinned immutable gzipped model file from dkaraush/tinyasr.
@@ -265,11 +267,26 @@ func (s *tinyASRPackStore) ensureAsync(locale string) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), tinyASRDownloadTimeout)
 		defer cancel()
-		if err := s.downloadFile(ctx, s.vadFile, vadPath); err != nil {
-			return
+		s.removeAbandoned()
+		err := s.downloadFile(ctx, s.vadFile, vadPath)
+		if err == nil {
+			err = s.downloadFile(ctx, pack, packPath)
 		}
-		_ = s.downloadFile(ctx, pack, packPath)
+		if err != nil {
+			log.Printf("speech pack %s: %v", pack.Name, err)
+		}
 	}()
+}
+
+// removeAbandoned deletes the partial files of downloads the app was quit in. No running
+// download is as old as its own time limit.
+func (s *tinyASRPackStore) removeAbandoned() {
+	partial, _ := filepath.Glob(filepath.Join(s.dir, tinyASRPartialPattern))
+	for _, path := range partial {
+		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > tinyASRDownloadTimeout {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 func (s *tinyASRPackStore) downloadFile(ctx context.Context, spec tinyASRFile, destPath string) error {
@@ -323,7 +340,7 @@ func downloadVerifiedGzip(ctx context.Context, client *http.Client, spec tinyASR
 	}
 	defer gz.Close()
 
-	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".tinyasr-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), tinyASRPartialPattern)
 	if err != nil {
 		return err
 	}

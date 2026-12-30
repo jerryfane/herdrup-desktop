@@ -33,6 +33,7 @@ if(WIN32)
   target_compile_definitions(herdrup-speech PRIVATE NOMINMAX)
   # Rust std staticlib system libraries on MSVC.
   target_link_libraries(herdrup-speech PRIVATE ws2_32 userenv bcrypt ntdll)
+  target_sources(herdrup-speech PRIVATE utf8.manifest)
 endif()
 if(UNIX)
   target_link_libraries(herdrup-speech PRIVATE m)
