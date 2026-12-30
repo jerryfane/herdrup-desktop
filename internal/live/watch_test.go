@@ -611,6 +611,7 @@ func TestDecodeToolRequestedValidation(t *testing.T) {
 		{"terminal ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"terminal","terminal_id":"w1:p2","requested_at_ms":2}`)}, true},
 		{"files ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"files","requested_at_ms":3}`)}, true},
 		{"prompts ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"prompts","requested_at_ms":4}`)}, true},
+		{"browser without address ok", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"browser","requested_at_ms":4}`)}, true},
 		{"unknown tool", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"unknown","requested_at_ms":5}`)}, false},
 		{"missing pane_id", herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"tool":"files","requested_at_ms":6}`)}, false},
 	}
@@ -619,5 +620,9 @@ func TestDecodeToolRequestedValidation(t *testing.T) {
 		if (got != nil) != tc.ok {
 			t.Errorf("%s: DecodeToolRequested = %+v, want ok=%v", tc.name, got, tc.ok)
 		}
+	}
+	got := live.DecodeToolRequested(herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"browser","url":" http://localhost:5173/shop ","path":"/etc/passwd","requested_at_ms":4}`)})
+	if want := (live.PaneToolRequested{PaneID: "w1:p1", Tool: "browser", URL: "http://localhost:5173/shop", RequestedAtMs: 4}); got == nil || *got != want {
+		t.Errorf("browser request = %+v, want %+v", got, want)
 	}
 }

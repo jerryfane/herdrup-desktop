@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { overPreviewLimit } from "../src/chatFilePolicy";
 import { attachReplyFileCards, chatFileFromPath, collectReplyChatFiles, linkChatFiles, locateChatFile, setChatFileSource } from "../src/chatFiles";
 import { Desk } from "../src/mygo";
 import { hydrateVisualDirectives } from "../src/chatVisualBlocks";
@@ -41,6 +42,7 @@ class StdElement extends StdNode {
  }
  querySelector(selector: string): StdElement | null { return this.querySelectorAll(selector)[0] ?? null; }
  get children(): StdElement[] { return this.childNodes.filter((c): c is StdElement => c.nodeType === 1); }
+ get firstElementChild(): StdElement | null { return this.children[0] ?? null; }
  remove() { this.parentNode?.removeChild(this); }
  replaceWith(node: StdNode) { this.parentNode?.insertBefore(node, this); this.remove(); }
  appendChild<T extends StdNode>(node: T): T {
@@ -217,16 +219,22 @@ test("a server that cannot tell a file's size is asked for the file itself", asy
  };
  expect(await read({ "a.ts": "x" })).toBe("a.ts");
  expect(await read({ "shop/a.ts": "x", "a.ts": "x" })).toBe("shop/a.ts");
- expect(await read({ "a.ts": new Error("a.ts (3.0 MB) exceeds the 2.0 MB preview limit.") })).toBe("a.ts");
+ expect(await read({ "a.ts": overPreviewLimit("a.ts", "2.0 MB", "3.0 MB") })).toBe("a.ts");
  expect(await read({})).toBeUndefined();
+ // No answer about the first path: the one of the same name at the second is not taken for it.
+ expect(await read({ "shop/a.ts": new Error("Timed out reading the file from the remote host."), "a.ts": "x" })).toBeUndefined();
 });
 
 test("a tree file's card shows the file where it is, once", async () => {
  const G = globalThis as unknown as { document: unknown }, before = G.document;
  const seen: (() => void)[] = [];
  const read: string[] = [];
+ let lost = true;
  setChatFileSource({
-  async stat(file) { if (file.path.startsWith("shop/")) throw new Error("File not found on the remote host."); return { size: 1, mime: "image/png", version: "" }; },
+  async stat(file) {
+   if (file.path.startsWith("shop/")) throw new Error(lost ? "Timed out reading the file from the remote host." : "File not found on the remote host.");
+   return { size: 1, mime: "image/png", version: "" };
+  },
   async readRange() { throw new Error("read whole here"); },
   async readAll(file) { read.push(file.path); throw new Error("no picture in this test"); },
  });
@@ -244,6 +252,13 @@ test("a tree file's card shows the file where it is, once", async () => {
   draw();
   expect(cards()).toEqual(["shop/logo.png", "shop/main.ts", "main.ts"]);
   expect(read).toEqual([]);
+  // No answer: nothing is taken for the file, and the next drawing asks again.
+  for (const show of seen.splice(0)) show();
+  await Bun.sleep(5);
+  expect(cards()).toEqual(["shop/logo.png", "shop/main.ts", "main.ts"]);
+  lost = false;
+  draw();
+  expect(cards()).toEqual(["shop/logo.png", "shop/main.ts", "main.ts"]);
   for (const show of seen.splice(0)) show();
   await Bun.sleep(5);
   expect(cards()).toEqual(["logo.png", "main.ts"]);

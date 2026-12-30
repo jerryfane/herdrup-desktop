@@ -1081,38 +1081,10 @@ func (r *GuestRelay) guestView(agent map[string]any) map[string]any {
 	return view
 }
 
-// projectTranscript leaves out what a guest may not see (project_transcript,
-// guest_gate.rs:565-640): notes, step details, plan blockers and subagents'
-// assignments and conversations. A host older than guest answers also
-// withholds answerable.
+// projectTranscript is what a guest gets of the granted agent's conversation
+// (project_transcript, guest_gate.rs): everything the owner sees. A host older
+// than guest answers withholds answerable.
 func projectTranscript(page map[string]any, ownerOnly bool) {
-	entries, _ := page["entries"].([]any)
-	kept := make([]any, 0, len(entries))
-	for _, value := range entries {
-		entry, _ := value.(map[string]any)
-		if entry["kind"] == "note" {
-			continue
-		}
-		delete(entry, "detail")
-		delete(entry, "blocker")
-		kept = append(kept, entry)
-	}
-	page["entries"] = kept
-	if plan, ok := page["plan"].([]any); ok {
-		for _, item := range plan {
-			if m, ok := item.(map[string]any); ok {
-				delete(m, "blocker")
-			}
-		}
-	}
-	if subagents, ok := page["subagents"].([]any); ok {
-		for _, value := range subagents {
-			if m, ok := value.(map[string]any); ok {
-				delete(m, "task")
-				m["has_transcript"] = false
-			}
-		}
-	}
 	if ask, ok := page["pending_ask"].(map[string]any); ok && ownerOnly {
 		ask["answerable"] = false
 	}

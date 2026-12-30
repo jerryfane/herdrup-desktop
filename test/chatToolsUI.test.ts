@@ -562,6 +562,11 @@ test("ChatTools gates Browser button and browser tool_requested on site_proxy ca
  await Promise.resolve();
  await Promise.resolve();
  expect(siteOpened).toBe(0);
+ // The web app: still no Browser button, but a page the agent opens gets its tab, which says where it can be seen.
+ (toolsOff as unknown as { actions: { sitesNeedApp?: boolean } }).actions.sitesNeedApp = true;
+ toolsOff.showRequest({ paneID: "w1:p1", tool: "browser", url: "http://localhost:5173", requestedAtMs: 1 });
+ expect(siteOpened).toBe(1);
+ siteOpened = 0;
  toolsOff.dispose();
 
  // 2. With site_proxy capability: Browser button appears, opens site tab with no Share in floating bar.
@@ -928,18 +933,24 @@ test("a file with two possible places opens its tab at once, and shows it where 
   expect(tabs()).toEqual(["a.ts", "b.ts"]);
   expect(tools.activeTabId).toBe(fileTabId("b.ts"));
 
-  // At its second place it already has a tab: no second one.
+  // At its second place it already has a tab: no second one. The keyboard stays on the tab.
   tools.openChatFile(file("a.ts"));
+  const focusedTab = () => document.activeElement?.parentElement?.dataset.filePath;
+  findAll(tools.element, ".panel-tab-btn").find(t => t.getAttribute("aria-selected") === "true")!.focus();
+  expect(focusedTab()).toBe("shop/a.ts");
   await answer("shop/a.ts", false);
   await answer("a.ts", true);
   expect(tabs()).toEqual(["a.ts", "b.ts"]);
   expect(tools.activeTabId).toBe(fileTabId("a.ts"));
+  expect(focusedTab()).toBe("a.ts");
 
   // At neither: the likelier one, whose viewer says what is wrong.
   tools.openChatFile(file("gone.ts"));
+  findAll(tools.element, ".panel-tab-btn").find(t => t.getAttribute("aria-selected") === "true")!.focus();
   await answer("shop/gone.ts", false);
   await answer("gone.ts", false);
   expect(shown.at(-1)).toBe("shop/gone.ts");
+  expect(focusedTab()).toBe("shop/gone.ts");
 
   // A panel closed while the machine is asked stays closed, and holds the file when it opens again.
   tools.openChatFile(file("c.ts"));

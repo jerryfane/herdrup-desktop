@@ -924,6 +924,7 @@ func (d *Desk) followGuestToolRequests(ctx context.Context, l *link) {
 						Tool:          req.Tool,
 						Path:          req.Path,
 						TerminalID:    req.TerminalID,
+						URL:           req.URL,
 						RequestedAtMs: req.RequestedAtMs,
 					})
 				}

@@ -168,6 +168,7 @@ type PaneToolRequested struct {
 	Tool          string `json:"tool"`
 	Path          string `json:"path,omitempty"`
 	TerminalID    string `json:"terminalID,omitempty"`
+	URL           string `json:"url,omitempty"`
 	RequestedAtMs int64  `json:"requestedAtMs"`
 }
 
@@ -1822,6 +1823,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 						Tool:          u.ToolRequested.Tool,
 						Path:          u.ToolRequested.Path,
 						TerminalID:    u.ToolRequested.TerminalID,
+						URL:           u.ToolRequested.URL,
 						RequestedAtMs: u.ToolRequested.RequestedAtMs,
 					})
 				}

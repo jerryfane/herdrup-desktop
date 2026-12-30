@@ -1916,6 +1916,7 @@ export interface PaneToolRequested {
   tool: string;
   path?: string;
   terminalID?: string;
+  url?: string;
   requestedAtMs: number;
 }
 

@@ -5,6 +5,7 @@
 // request is its own relay connect, so the poll keeps Go's cadence (desk_guest.go guestStatusPoll:
 // the list, the chat and Gram share the relay's 30 connects a minute).
 
+import { overPreviewLimit } from "../chatFilePolicy";
 import { grantKey } from "../grantKey";
 import type { ChatFile, Desk as GoDesk, GramAgent, GramAgentFile, GramAgentFilesPage, GramAgentFileSample, GramFile, GramMessage, GramSnapshot, GuestGramSnapshot, GuestGramState, SavedGram } from "../mygo";
 import type { Access as TransportAccess } from "../webguest/transport";
@@ -2309,7 +2310,7 @@ export const gramDesk: Partial<DeskFns> = {
   const kind = classifyWebGramAttachment(first.name, first.mime);
   if (!kind.supported) throw new Error("This file type is not supported for preview.");
   if (first.size > kind.maxBytes) {
-   throw new Error(`${first.name || "File"} (${displaySize(first.size)}) exceeds the ${displaySize(kind.maxBytes)} preview limit.`);
+   throw overPreviewLimit(first.name || "File", displaySize(kind.maxBytes), displaySize(first.size));
   }
   const bytes = await readAllWebGramChunks(link, messageID, first, kind.maxBytes, v.signal);
   agentView(token);

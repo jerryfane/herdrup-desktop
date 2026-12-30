@@ -57,7 +57,7 @@ describe("liveBrowser address parsing", () => {
     };
 
     const makeBackend = () => ({
-      platform: () => "web" as const,
+      platform: () => "desktop" as const,
       listSites: async () => ({ sites: [] }),
       openPort: async () => {
         throw new Error("unused");
@@ -95,6 +95,69 @@ describe("liveBrowser address parsing", () => {
       G.window = saved.window;
       G.ResizeObserver = saved.ResizeObserver;
     }
+  });
+});
+
+describe("the browser tab in the web app", () => {
+  const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+  const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+  let outside: string[] = [];
+  let opened: number[] = [];
+
+  beforeEach(() => {
+    const doc = new FakeDocument();
+    (doc as unknown as { createElementNS(_ns: string, tag: string): FakeElement }).createElementNS =
+      (_ns: string, tag: string) => doc.createElement(tag);
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+    outside = [];
+    opened = [];
+  });
+
+  afterEach(() => {
+    G.document = saved.document;
+    G.window = saved.window;
+    G.HTMLElement = saved.HTMLElement;
+  });
+
+  const open = async (url: string) => {
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend: {
+        platform: () => "web",
+        listSites: async () => ({ sites: [] }),
+        openPort: async (_pane: string, port: number) => { opened.push(port); throw new Error("not here"); },
+        openTab: async () => { throw new Error("not here"); },
+        closeTab: async () => {},
+        openPublicSite: async () => {},
+        openExternalBrowser: (address: string) => { outside.push(address); },
+      },
+      initialUrl: url,
+      agentOpened: { agentName: "Shop helper", url },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const root = viewer.element as unknown as FakeElement;
+    const button = (label: string) => root.all().find((n) => n.tagName === "button" && n.textContent === label);
+    return { viewer, title: () => root.querySelector(".lb-status-title")?.textContent, button };
+  };
+
+  test("a site on the agent's computer says that it needs the app, and offers nothing that cannot work", async () => {
+    const { viewer, title, button } = await open("http://localhost:5173/shop");
+    expect(title()).toBe("Shop helper wants to show localhost:5173");
+    expect(button("Open")).toBeUndefined();
+    expect(viewer.controls()).toEqual([]);
+    expect(opened).toEqual([]);
+    viewer.dispose();
+  });
+
+  test("a public page opens outside with one press", async () => {
+    const { viewer, title, button } = await open("https://example.com/news");
+    expect(title()).toBe("Shop helper wants to open example.com");
+    expect(outside).toEqual([]);
+    expect(button("Not now")).toBeUndefined();
+    button("Open outside")!.onclick?.(undefined as never);
+    expect(outside).toEqual(["https://example.com/news"]);
+    viewer.dispose();
   });
 });
 

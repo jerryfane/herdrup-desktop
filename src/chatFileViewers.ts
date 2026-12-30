@@ -23,7 +23,7 @@ import {
   shareChatFile,
   toBlobPart,
 } from "./chatFileReader";
-import { fileAccessMessage } from "./chatFilePolicy";
+import { FILE_NOT_FOUND, fileAccessMessage } from "./chatFilePolicy";
 import { openInteractivePageViewer } from "./interactivePageViewer";
 import type { PageAssetFetcher } from "./web/pageSandbox";
 import { attachImageZoom } from "./imageZoom";
@@ -137,9 +137,15 @@ function renderViewerError(
   err: unknown,
   actions: { onRetry?: () => void; onSave: () => void; onShare: () => void },
 ): void {
-  const blocked = fileAccessMessage(errorText(err));
+  const reason = errorText(err);
+  const blocked = fileAccessMessage(reason);
   if (blocked) {
     renderMessageState(container, "", blocked);
+    return;
+  }
+  if (reason === FILE_NOT_FOUND) {
+    // Nothing to save or share; the agent may still write it.
+    renderMessageState(container, "", "This file is not on the agent’s machine. It may have been moved or deleted.", undefined, undefined, actions.onRetry);
     return;
   }
   renderMessageState(
@@ -1558,16 +1564,20 @@ function previewOfficeFile(box: HTMLElement, file: ChatFile) {
   });
 }
 
-/** The kinds whose miniature is read from the file itself. */
-export function thumbnailReads(kind: ChatFileKind): boolean {
-  return kind === "pdf" || kind === "document" || kind === "slides" || kind === "sheet" || kind === "image";
+const waitingPreviews = new WeakSet<Element>();
+
+/** Whether this miniature will be read from the file once it is known at which of its two paths that is. */
+export function thumbnailWaits(box: Element | null): boolean {
+  return box !== null && waitingPreviews.has(box);
 }
 
 /** Build a lightweight miniature preview for a file (used in reply cards and the start page). */
 export function thumbnail(file: ChatFile): HTMLElement {
-  // A file that can be in two places is read once its place is known.
-  const readable = file.exists && !file.otherPath;
   const box = el("div", `cf-thumb cf-thumb--${file.kind}`);
+  const read = (start: () => void) => {
+    if (file.otherPath) waitingPreviews.add(box);
+    else if (file.exists) start();
+  };
 
   if (file.kind === "pdf" || file.kind === "document" || file.kind === "slides") {
     box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--paper`;
@@ -1590,14 +1600,16 @@ export function thumbnail(file: ChatFile): HTMLElement {
     }
     box.append(doc);
 
-    if (file.kind === "pdf" && readable) {
+    read(() => {
+      if (file.kind !== "pdf") {
+        previewOfficeFile(box, file);
+        return;
+      }
       const canvas = el("canvas", "cf-thumb-canvas");
       void renderPdfThumbnail(file, canvas).then(ok => {
         if (ok && box.isConnected) box.replaceChildren(canvas);
       }, err => markReadFailure(box, err));
-    } else if ((file.kind === "document" || file.kind === "slides") && readable) {
-      previewOfficeFile(box, file);
-    }
+    });
     return box;
   }
 
@@ -1608,16 +1620,14 @@ export function thumbnail(file: ChatFile): HTMLElement {
       grid.append(el("span", i < 3 ? "cf-thumb-sheet-cell cf-thumb-sheet-cell--head" : "cf-thumb-sheet-cell"));
     }
     box.append(grid);
-    if (readable) {
-      previewOfficeFile(box, file);
-    }
+    read(() => previewOfficeFile(box, file));
     return box;
   }
 
   if (file.kind === "image") {
     box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--icon`;
     box.append(makeIconThumbGlyph("image"));
-    if (readable) {
+    read(() => {
       void loadFileBytes(file).then(loaded => {
         const img = el("img", "cf-thumb-img");
         img.alt = "";
@@ -1644,7 +1654,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
         box.className = `cf-thumb cf-thumb--${file.kind}`;
         box.replaceChildren(img);
       }, err => markReadFailure(box, err));
-    }
+    });
     return box;
   }
 
