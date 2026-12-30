@@ -70,8 +70,9 @@ function bareDetail(step: Entry): string {
  if (known === undefined) details.set(step, known = bare(step.detail ?? ""));
  return known;
 }
-/** Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows. */
-const inBackground = (whole: string) => new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}[\\s)]*&(?!&)`);
+/** Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
+ *  ("&&" runs it in the foreground, and so does "&>", which names a file for its output). */
+const inBackground = (whole: string) => new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}(?:${IGNORED}|\\))*&(?![&>])`);
 const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
  *  says little. The newest step that is the command the title holds, or sent it to the
@@ -124,9 +125,9 @@ export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
     const job = open.get(report.label);
     // A report can be the last word: a supervised process that ended just after it.
     const endMs = report.ended ? entry.ts_ms : undefined;
+    const known = started.get(report.label);
     if (report.ended) started.delete(report.label);
     if (job?.last.command === report.command) { job.row.reports.push(report.entry); job.row.endMs = endMs; job.last = report; holders.set(report.entry.id, job.row.id); continue; }
-    const known = started.get(report.label);
     const step = known?.command === report.command ? known.step : startedBy(entries, at, report.entry, report.label, report.command, claimed);
     if (step) claimed.set(step.id, report.label);
     if (!report.ended) started.set(report.label, { command: report.command, step });

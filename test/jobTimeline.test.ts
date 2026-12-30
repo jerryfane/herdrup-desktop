@@ -153,10 +153,15 @@ test("a job never takes another command's name", () => {
  for (const script of ["cd /work; bun run test &", "(\ncd /work\nbun run test\n) &\necho started", "bun run test & disown", "cd /work && (bun run test\n) &"])
   expect(names([all, step("s2", 20, "Second run", script), uncut("a", 21, "bun run test")])).toEqual(["Second run"]);
  // Run in the foreground or only mentioned, it did not: not even when no other step is there.
- for (const script of ["cd /work\nbun run test &&\ngit commit -m done", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'"]) {
+ for (const script of ["cd /work\nbun run test &&\ngit commit -m done", "cd /work\nbun run test &> /tmp/out.log", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'"]) {
   expect(names([all, step("s2", 20, "Something else", script), uncut("a", 21, "bun run test")])).toEqual(["Running all tests"]);
   expect(names([step("s2", 20, "Something else", script), uncut("a", 21, "bun run test")])).toEqual(["job-1"]);
  }
+ // A command that ends in a quote.
+ const quoted = "ssh build 'tail -f /var/log/app.log'";
+ expect(names([step("s1", 1, "Earlier run", quoted), step("s2", 20, "Second run", `cd /work\n${quoted} &`), uncut("a", 21, quoted)])).toEqual(["Second run"]);
+ // The word that it ended, below a reply, still belongs to the step that started it.
+ expect(names([run("s1", 1, "First run"), uncut("a", 2, "bun run test"), reply("r", 3), run("s2", 20, "Second run"), { ...uncut("z", 21, "bun run test"), title: "Background job job-1 (bun run test) has since ended" }, uncut("b", 22, "bun run test", "job-2")])).toEqual(["First run", "First run", "Second run"]);
  // A job that said it has ended is over: the next with its label has its own step.
  const over: Entry = { kind: "note", id: "z", ts_ms: 3 * MIN, source: "other", title: "Background job job-1 (bun run test) has since ended", body: "done" };
  expect(names([run("s1", 1, "First run"), uncut("a", 2, "bun run test"), over, reply("r", 4), run("s2", 20, "Second run"), uncut("b", 21, "bun run test")])).toEqual(["First run", "Second run"]);
