@@ -49,7 +49,7 @@ func launchFakeSpeech(t *testing.T, mode string) *Dictation {
 	t.Helper()
 	t.Setenv("HERDRUP_FAKE_SPEECH", mode)
 	d := &Dictation{}
-	if err := d.launch("token", dictationPlan{engine: voiceEngineOnDevice}, os.Args[0], "-test.run=^TestFakeSpeechHelper$"); err != nil {
+	if err := d.launch("token", dictationPlan{engine: voiceEngineOnDevice}, nil, os.Args[0], "-test.run=^TestFakeSpeechHelper$"); err != nil {
 		t.Fatal(err)
 	}
 	return d
@@ -119,7 +119,7 @@ func launchFakeCapture(t *testing.T, samples int, client *openRouterClient) *Dic
 	t.Setenv("HERDRUP_FAKE_SAMPLES", fmt.Sprint(samples))
 	d := &Dictation{}
 	plan := dictationPlan{engine: voiceEngineOpenRouter, key: "sk-or-v1-abc", model: "m/x", terms: []string{"Alpha"}, client: client}
-	if err := d.launch("token", plan, os.Args[0], "-test.run=^TestFakeCaptureHelper$"); err != nil {
+	if err := d.launch("token", plan, nil, os.Args[0], "-test.run=^TestFakeCaptureHelper$"); err != nil {
 		t.Fatal(err)
 	}
 	return d

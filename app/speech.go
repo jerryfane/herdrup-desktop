@@ -171,15 +171,11 @@ func (d *Dictation) Start(token, locale string, vocabulary DictationVocabulary) 
 	helper := filepath.Join(resources, executable)
 	model := filepath.Join(resources, "ggml-tiny.bin")
 	args, env := d.helperArgs(plan, model, locale, vocabulary)
-	return plan.engine, d.launchEnv(token, plan, env, helper, args...)
+	return plan.engine, d.launch(token, plan, env, helper, args...)
 }
 
-// launch starts the speech helper at path with args for token.
-func (d *Dictation) launch(token string, plan dictationPlan, path string, args ...string) error {
-	return d.launchEnv(token, plan, nil, path, args...)
-}
-
-func (d *Dictation) launchEnv(token string, plan dictationPlan, extraEnv []string, path string, args ...string) error {
+// launch starts the speech helper at path with args and extraEnv for token.
+func (d *Dictation) launch(token string, plan dictationPlan, extraEnv []string, path string, args ...string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil {

@@ -251,9 +251,7 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
     const blocked = ev.blockedURI;
     if (!blocked || blocked === sandboxOrigin || blocked.startsWith(`${sandboxOrigin}/`)) notifyBlocked();
   };
-  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-    document.addEventListener("securitypolicyviolation", onCspViolation);
-  }
+  document.addEventListener("securitypolicyviolation", onCspViolation);
 
   // Handshake once per mount: loader.js replaces the document with
   // document.open/write/close, which fires the iframe's load event a second time.
@@ -294,9 +292,7 @@ export function mountWebSandboxFrame(options: MountWebSandboxOptions): {
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        document.removeEventListener("securitypolicyviolation", onCspViolation);
-      }
+      document.removeEventListener("securitypolicyviolation", onCspViolation);
       if (activePort) {
         activePort.close();
         activePort = null;
