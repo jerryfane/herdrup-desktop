@@ -309,6 +309,9 @@ func gramThumbnailTooLargeError(name string) error {
 	return fmt.Errorf("attachment is %w", errGramThumbnailTooLarge)
 }
 
+// broadcastGramDownload tells the pages how a download goes; a test listens here.
+var broadcastGramDownload = func(p GramDownloadProgress) { _ = GramDownloadChanged.Broadcast(p) }
+
 func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key string, size, maxBytes uint64, f *gramFlight) {
 	preview := maxBytes > 0
 	total := size
@@ -321,7 +324,7 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 			g.mu.Unlock()
 		}
 		if !preview {
-			GramDownloadChanged.Broadcast(GramDownloadProgress{ID: key, Done: done, Size: total, State: state,
+			broadcastGramDownload(GramDownloadProgress{ID: key, Done: done, Size: total, State: state,
 				Label: gramstore.DownloadedLabel(done, total)})
 		}
 		if state == "downloading" {
@@ -346,8 +349,8 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 		}
 		g.mu.Unlock()
 		close(f.done)
-		if now != nil && now != f {
-			return // Given up, and asked for again since: the progress shown is the new one's.
+		if now != nil && now != f && now.maxBytes == 0 {
+			return // Given up, and asked for again since: the progress shown is the new one's. A thumbnail shows none.
 		}
 		state := "done"
 		if f.err != nil {

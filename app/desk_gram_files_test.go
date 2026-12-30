@@ -99,6 +99,45 @@ func TestGramFetchCancelThenImmediateRetrySucceeds(t *testing.T) {
 	}
 }
 
+// A download given up while something newer fetches the same file: the page hears that it ended,
+// unless the newer one is a full download, which reports for itself. A thumbnail reports nothing.
+func TestGramGivenUpDownloadTellsItsEndUnlessANewOneRuns(t *testing.T) {
+	d, _ := federatedDesk(t, nil)
+	d.cacheDir = filepath.Join(t.TempDir(), "cache")
+	t.Cleanup(d.Disconnect)
+	var states []string
+	old := broadcastGramDownload
+	broadcastGramDownload = func(p GramDownloadProgress) { states = append(states, p.State) }
+	t.Cleanup(func() { broadcastGramDownload = old })
+	d.mu.Lock()
+	l := d.link
+	d.mu.Unlock()
+	g := d.gramFor(l)
+	givenUp, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, c := range []struct {
+		name     string
+		maxBytes uint64
+		want     string
+	}{{"a thumbnail", gramPreviewMaxBytes, "failed"}, {"a full download", 0, ""}} {
+		states = nil
+		g.mu.Lock()
+		g.flights["f1"] = newGramFlight(func() {}, 10, c.maxBytes)
+		g.mu.Unlock()
+		d.gramDownload(givenUp, l, g.epoch, "f1", "f1", 10, 0, newGramFlight(func() {}, 10, 0))
+		last := ""
+		if len(states) > 0 && states[len(states)-1] != "downloading" {
+			last = states[len(states)-1]
+		}
+		if last != c.want {
+			t.Errorf("given up while %s runs: the page heard %q, want %q (all: %q)", c.name, last, c.want, states)
+		}
+		g.mu.Lock()
+		delete(g.flights, "f1")
+		g.mu.Unlock()
+	}
+}
+
 func TestGramOpenAndSaveFileFallbackWhenMetaMissing(t *testing.T) {
 	g := fakeherdr.NewGram("store-fallback")
 	videoPayload := []byte("fake-mp4-content-for-fallback-test")
