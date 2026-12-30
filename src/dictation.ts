@@ -104,7 +104,7 @@ export class ComposerDictation {
    *  upload) still lands in the field. */
   private hidden = () => { if (document.hidden && !this.finishing) this.stop(); };
   /** Escape in this composer cancels its dictation, removing any unfinalized partial and keeping
-   *  the draft. Pressed anywhere else it isn't dictation's: it closes a panel or a dialog. */
+   *  the draft. ownsKey says which presses count as in this composer. */
   private escape = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || !this.busy || this.command || !this.ownsKey(event.target)) return;
     event.preventDefault();

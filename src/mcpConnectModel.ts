@@ -1,4 +1,5 @@
 import type {
+  MCPAgentTarget,
   MCPConnectMachineAgents,
   MCPConnectSelection,
   MCPConnection,
@@ -137,21 +138,16 @@ export function sameTerminalSet(a: readonly string[], b: readonly string[]): boo
   return true;
 }
 
-export interface McpGrantTarget {
-  terminalId: string;
-  agentSession?: string;
-}
-
 /** Builds the mcp.grant.update target list for one machine: keeps existing
  *  targets verbatim (preserving agentSession pins and order) for every
  *  terminal that stays selected, and appends bare targets for newly ticked
  *  terminals. */
 export function mergeGrantTargets(
-  existing: readonly McpGrantTarget[],
+  existing: readonly MCPAgentTarget[],
   selectedTerminalIds: readonly string[],
-): McpGrantTarget[] {
+): MCPAgentTarget[] {
   const selected = new Set(selectedTerminalIds);
-  const out: McpGrantTarget[] = [];
+  const out: MCPAgentTarget[] = [];
   const covered = new Set<string>();
   for (const t of existing) {
     if (selected.has(t.terminalId)) {

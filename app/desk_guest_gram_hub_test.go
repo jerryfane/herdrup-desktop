@@ -497,6 +497,11 @@ func TestGuestGramWithdrawsARevokedShare(t *testing.T) {
 				return g
 			}
 			waitFor(t, "ledger's Gram", func() bool { return ledger().Gram.Phase == "loaded" })
+			// Each share loads on its own link: market's may still be on its way.
+			waitFor(t, "market's Gram", func() bool {
+				g, _ := grantState(d.GuestGramState(), "market")
+				return g.Grant.Gram
+			})
 			if err := d.GuestGramSetRecipient(ledger().Grant.ID); err != nil {
 				t.Fatal(err)
 			}

@@ -1101,7 +1101,7 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 	baselineHash = maps.Clone(baselineHash)
 	maps.DeleteFunc(baselineHash, func(id string, _ string) bool {
 		_, hasBaseline := promptBaseline[id]
-		return hasBaseline || !slices.ContainsFunc(prompts, func(p SavedPrompt) bool { return p.ID == id })
+		return hasBaseline || !promptSaved(id)
 	})
 	removed = usedRemoved(removed, st.Machines, deletes, prompts, promptDeletes, attempts, slices.Concat(shareWrites, shareDeletes))
 	state = syncState{AccountID: acct, Mirror: mirror, Deletes: deletes, Baseline: baseline, HostAttempts: hostAttempts, PromptsPulled: true,

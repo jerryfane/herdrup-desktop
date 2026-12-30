@@ -3,8 +3,9 @@
 // opening "Waiting on agents" as a popover when the window is wide and a sheet with Done when it
 // is compact (as About topics, topicsView.ts openAbout). Each machine is read through
 // Desk.PromptLog (Go routes a saved machine by its alias), page by page until the entries hold
-// what herdr counts or the owner's Show older is met; the whole list is read again on
-// prompt_log.changed, every 30 s while connected, and when the popover opens.
+// what herdr counts or the owner's Show older is met. prompt_log.changed reads the connected
+// machine again; the whole list is read every 30 s while connected (without machines known to
+// lack the log) and when the popover opens.
 import { Desk, events, type AgentTarget, type BoardUpdate, type ConnState, type PeerSummary, type Row, type SavedMachineStatus } from "./mygo";
 import { avatarFace } from "./avatars";
 import { errorText } from "./errors";

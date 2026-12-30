@@ -22,7 +22,7 @@ type DeskFns = PlainService<typeof GoDesk>;
 /** desk_create.go creationSession. */
 interface Creation {
  token: string;
- /** The saved-terminals bucket (the machine's hostID), kept even if the link changes. */
+ /** The machine's hostID, kept even if the link changes. */
  host: string;
  link: OwnerLink;
  /** Ends with closeCreation or the next openCreation. */
@@ -87,7 +87,7 @@ class EmptyPane {
  /** Claims the live pane for the caller so cleanup will leave it open. */
  keep() { this.#claim = "kept"; }
 
- /** desk_create.go cleanupCreatedPane, once, whoever asks: unless a save kept the pane, it is
+ /** desk_create.go cleanupCreatedPane, once, whoever asks: unless keep() claimed the pane, it is
   *  taken back (taken), and once the split and any start settled, closed on its own link whatever
   *  that link's life, unless a start may have reached herdr. The close's failure, or null (closed,
   *  kept, no pane, or left to a start). The link's end waits for it (up to CLOSING_WAIT_MS), and

@@ -424,6 +424,12 @@ func (d *Desk) finishGuests(xs []detached) {
 	d.retireLinks(retired...)
 }
 
+// relayBusyMessage says that the relay refused this network's connects for now
+// (guest.ErrRateLimited) and when the next try is.
+func relayBusyMessage(wait time.Duration) string {
+	return fmt.Sprintf("The relay is receiving too many connections from this network. Trying again in %d s.", int((wait+time.Second-1)/time.Second))
+}
+
 // guestAvailability is GuestConnection.Availability for a failed listing
 // (App/GuestHomeView.swift 346-356).
 func guestAvailability(err error) string {
@@ -585,7 +591,7 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 			if listed {
 				phase = "connected"
 			}
-			publishState(phase, fmt.Sprintf("The relay is receiving too many connections from this network. Trying again in %d s.", int((wait+time.Second-1)/time.Second)), guestAvailability(err))
+			publishState(phase, relayBusyMessage(wait), guestAvailability(err))
 		} else if err != nil {
 			recheckRetries = 0
 			publishState("error", err.Error(), guestAvailability(err))

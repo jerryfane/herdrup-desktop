@@ -13,6 +13,11 @@ import { element, hostGlyph, hostRowChevron, hostRowIcon, hostRowLines, hostSect
 import { spinner } from "./spinner";
 import usersIcon from "../third_party/phosphor/web/users.svg?url";
 
+/** What a share is called: its folder's name, or its agent's. */
+export function shareDisplayTitle(share: Pick<Access, "agentName" | "folderID" | "folderName">): string {
+ return share.folderID ? (share.folderName || share.agentName || share.folderID) : share.agentName;
+}
+
 /** How a row opens its share: a grant this device holds, or a synced share it doesn't yet. */
 export type ShareOpen = { kind: "grant"; id: string } | { kind: "synced"; id: string };
 
@@ -49,13 +54,13 @@ export function sharedMachines(grants: readonly Access[], synced: readonly Synce
  const held = new Set<string>();
  for (const g of grants) {
   held.add(grantKey(g));
-  const title = g.folderID ? (g.folderName || g.agentName || g.folderID) : g.agentName;
+  const title = shareDisplayTitle(g);
   add(g.endpoint.hostID, g.machineLabel || title, g.ownerName, title, { kind: "grant", id: grantKey(g) }, g.accountShare === "confirmed" ? null : accountShareWords(g), g.folderID);
  }
  for (const s of synced) {
   if (held.has(s.id)) continue;
   const folderID = s.folderID?.trim() ? s.folderID : undefined;
-  const title = folderID ? (s.folderName || s.agentName || folderID) : s.agentName;
+  const title = shareDisplayTitle({ agentName: s.agentName, folderID, folderName: s.folderName });
   // A synced share this device holds but didn't list: its grant opens it.
   if (s.local) { add(s.hostID, s.machineLabel || title, s.ownerName, title, { kind: "grant", id: s.id }, null, folderID); continue; }
   add(s.hostID, s.machineLabel || title, s.ownerName, title, { kind: "synced", id: s.id }, null, folderID);

@@ -780,7 +780,7 @@ so application builds need no patch step.
 
 To change Go dependencies or regenerate the corrections, use Bun **1.3.14**, Go and
 GNU patch, then run `bun run vendor:mygo`. This replaces `vendor/` from `go.mod`,
-checks the MyGo base, applies both patches without fuzz and rebuilds the bridge.
+checks the MyGo base, applies the patches listed in `third_party/mygo/vendor.ts` without fuzz and rebuilds the bridge.
 Do not run plain `go mod vendor` or build with `-mod=mod`: those remove or bypass
 the corrections. CI regenerates the tree and rejects any difference.
 

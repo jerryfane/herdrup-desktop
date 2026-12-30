@@ -14,13 +14,13 @@ describe("ChatToolsMemory", () => {
   mem.rememberOpen(m1A, "terminal");
   mem.rememberTerminal(m1A, "shell-1");
 
-  expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: false })).toEqual({
+  expect(mem.planRestore(m1A)).toEqual({
    kind: "open",
    tab: "terminal",
    terminalID: "shell-1",
   });
-  expect(mem.planRestore(m1B, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
-  expect(mem.planRestore(m2A, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
+  expect(mem.planRestore(m1B)).toEqual({ kind: "none" });
+  expect(mem.planRestore(m2A)).toEqual({ kind: "none" });
  });
 
  test("forget clears remembered state on explicit user close", () => {
@@ -28,38 +28,16 @@ describe("ChatToolsMemory", () => {
   mem.rememberOpen(m1A, "files");
   mem.forget(m1A);
   expect(mem.get(m1A)).toBeUndefined();
-  expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
- });
-
- test("narrow layout restores nothing visible but primes remembered terminal and tab", () => {
-  const mem = new ChatToolsMemory();
-  mem.rememberOpen(m1A, "terminal", { terminalID: "shell-2" });
-  expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: true })).toEqual({
-   kind: "prime_only",
-   tab: "terminal",
-   terminalID: "shell-2",
-  });
-  // Entry is still retained for when layout widens or user opens toolbar.
-  expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: false })).toEqual({
-   kind: "open",
-   tab: "terminal",
-   terminalID: "shell-2",
-  });
- });
-
- test("pending agent request wins over restored tab", () => {
-  const mem = new ChatToolsMemory();
-  mem.rememberOpen(m1A, "terminal", { terminalID: "shell-1" });
-  expect(mem.planRestore(m1A, { hasPendingRequest: true, narrow: false })).toEqual({ kind: "none" });
+  expect(mem.planRestore(m1A)).toEqual({ kind: "none" });
  });
 
  test("preview restores open machine file, but skips restoring empty preview", () => {
   const mem = new ChatToolsMemory();
   mem.rememberOpen(m1A, "preview");
-  expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
+  expect(mem.planRestore(m1A)).toEqual({ kind: "none" });
 
   mem.rememberPreview(m1A, "/work/readme.md");
-  expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: false })).toEqual({
+  expect(mem.planRestore(m1A)).toEqual({
    kind: "open",
    tab: "preview",
    previewPath: "/work/readme.md",
@@ -67,7 +45,7 @@ describe("ChatToolsMemory", () => {
 
   // Attachment or cleared preview drops previewPath.
   mem.rememberPreview(m1A, undefined);
-  expect(mem.planRestore(m1A, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
+  expect(mem.planRestore(m1A)).toEqual({ kind: "none" });
  });
 
  test("stays bounded by LRU eviction", () => {
@@ -102,7 +80,7 @@ describe("ChatToolsMemory", () => {
   mem.rememberScroll(m1A, "start", 180);
   mem.rememberWidth(m1B, 420);
 
-  const planA = mem.planRestore(m1A, { hasPendingRequest: false, narrow: false });
+  const planA = mem.planRestore(m1A);
   expect(planA.kind).toBe("open");
   if (planA.kind === "open") {
    expect(planA.activeTabId).toBe("file:r1");
@@ -112,7 +90,7 @@ describe("ChatToolsMemory", () => {
    expect(planA.scrollPositions).toEqual({ start: 180 });
   }
   expect(mem.get(m1B)?.width).toBe(420);
-  expect(mem.planRestore(m1B, { hasPendingRequest: false, narrow: false })).toEqual({ kind: "none" });
+  expect(mem.planRestore(m1B)).toEqual({ kind: "none" });
  });
 
  test("persists across reopen, enforces entry/tab/byte bounds, strips secrets/tokens/query strings, survives corrupt data, and clears on sign-out or machine removal", () => {

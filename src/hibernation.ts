@@ -1,7 +1,7 @@
 // Pure hibernation ("sleeping") state, decoders, transitions and copy for agents
 // (capabilities.pane_hibernation). Kept DOM-free so bun tests them directly.
 
-import { chatDayLabel } from "./interactionModel";
+import { chatTimeLabel } from "./interactionModel";
 
 export type HibernationPhase = "awake" | "sleeping" | "waking" | "wake_failed";
 
@@ -166,13 +166,11 @@ export function reduceHibernation(state: HibernationState, action: HibernationAc
   }
 }
 
-/** Formats hibernated_since_unix_ms using the app's chatDayLabel rules:
+/** Formats hibernated_since_unix_ms using the app's chatTimeLabel rules:
  *  time alone when today ("3:15 PM"), else "<Day>, <Time>" ("Yesterday, 3:15 PM", "Dec 18, 3:15 PM"). */
 export function formatSleepingSince(sinceUnixMs: number | undefined, now: Date, locale?: string): string | null {
   const since = validUnixMs(sinceUnixMs);
-  if (since === undefined) return null;
-  const { day, time } = chatDayLabel(since, now, locale);
-  return day === "Today" ? time : `${day}, ${time}`;
+  return since === undefined ? null : chatTimeLabel(since, now, locale);
 }
 
 /** Compact label for the agents list row pill, guest row meta, and ChatView header:

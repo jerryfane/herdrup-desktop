@@ -207,7 +207,7 @@ export function pairChoiceParts(choice: PairChoice, qrIcon: HTMLElement | null, 
     el("p", "pairing-choice-lead", "Add a key here for your synced machines."),
     approve, el("p", "pairing-choice-note", "Approve on another signed-in device."),
     qr, el("p", "pairing-choice-note", "Run herdr pair on each machine and scan."),
-    ...(choice.password ? [el("p", "pairing-choice-note pairing-choice-footnote", "Password machines switch to a key.")] : []),
+    ...(choice.password ? [el("p", "pairing-choice-note", "Password machines switch to a key.")] : []),
   ];
 }
 

@@ -1286,7 +1286,6 @@ export interface GuestRosterShare {
   board?: Board;
   /** PausedPanes are the folder members herdr marks guest_running=false. */
   pausedPanes?: string[];
-  listedAt?: string;
 }
 
 /**

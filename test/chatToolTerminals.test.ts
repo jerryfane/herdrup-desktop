@@ -985,6 +985,51 @@ describe("ChatToolTerminals", () => {
   ctrl.dispose();
  });
 
+ for (const { name, ends } of [
+  { name: "a later list lacks it", ends: async () => { await refreshList({ machineID: "m1", session: "" }); } },
+  { name: "it is reported closed, and later lists do not bring it back", ends: async (ctrl: InstanceType<typeof mod.ChatToolTerminals>) => {
+   ctrl.onTerminalChanged({ machineID: "m1", session: "", paneID: "pane-new" }, null);
+   await refreshList({ machineID: "m1", session: "" });
+  } },
+ ]) test(`a terminal created here stays when the list after it fails, and goes once ${name}`, async () => {
+  const build = { paneID: "pane-build", label: "Build" };
+  let failing = false;
+  handlers = {
+   "Desk.Terminals": () => { if (failing) throw new Error("offline"); return { panes: [build], supported: true }; },
+   "Desk.OpenCreation": () => undefined,
+   "Desk.CreateTerminal": () => ({ phase: "started", terminal: { paneID: "pane-new", label: "Terminal 1" }, message: "" }),
+   "Desk.CloseCreation": () => undefined,
+   "Desk.OpenTerminalView": () => ({ paneID: "pane-new" }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {}, refreshList,
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  lists.onChange(({ scope, snapshot }) => ctrl.onTerminalsUpdated(scope, snapshot));
+  ctrl.setVisible(true);
+  await settle();
+  failing = true;
+  await ctrl.createShell();
+  await settle();
+  expect(ctrl.selectedTerminalID).toBe("pane-new");
+  failing = false;
+  await ends(ctrl);
+  await settle();
+  const tabs = (ctrl.element as unknown as FakeElement).all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
+  expect(tabs).toEqual(["__agent__", "pane-build"]);
+  ctrl.dispose();
+ });
+
  test("shell terminals report visibility to pause polling when deselected or hidden", async () => {
   handlers["Desk.Terminals"] = async () => ({
    panes: [{ paneID: "pane-shell", label: "Shell", cwd: "/root" }],

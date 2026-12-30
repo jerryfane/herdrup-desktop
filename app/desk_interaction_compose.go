@@ -464,10 +464,6 @@ func (d *Desk) verifyPromptSend(v *interaction, target, verifyID string, prompte
 
 // Delivery uncertainty consumes the draft, just as native PromptRejection does:
 // resending a timeout or a lost response can duplicate a PTY write.
-func submitPanePrompt(ctx context.Context, v *interaction, text string) (string, error) {
-	return (*Desk)(nil).submitPanePrompt(ctx, v, text)
-}
-
 func (d *Desk) submitPanePrompt(ctx context.Context, v *interaction, text string) (string, error) {
 	delivery, note := "submitted", ""
 	needsEnter := false
@@ -475,7 +471,7 @@ func (d *Desk) submitPanePrompt(ctx context.Context, v *interaction, text string
 	verifyID := ""
 	var writeErr error
 	var promptedAgent herdrapi.AgentInfo
-	ownerAsyncVerify := d != nil && v.at.link != nil && v.at.link.guest == nil
+	ownerAsyncVerify := v.at.link != nil && v.at.link.guest == nil
 	target, err := v.viewTarget()
 	if err != nil {
 		return "", err

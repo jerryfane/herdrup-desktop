@@ -254,7 +254,7 @@ func rosterHub(t *testing.T, host *rosterHost) (*Desk, *guestGramHub) {
 	l := &link{id: "guest-gram:g1", grantID: "g1", guest: transport, guestClient: engine.New(host), guestCtx: ctx, cancelGram: cancel}
 	l.access.Store(&access)
 	h := &guestGramHub{d: d, ctx: hubCtx, cancel: stop, links: map[string]*link{"g1": l}, grants: map[string]GuestGramGrant{"g1": {ID: "g1", Folder: true}},
-		snaps: map[string]GramSnapshot{}, rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}}
+		snaps: map[string]GramSnapshot{}, rosterSent: map[string]uint64{}, rosterApplied: map[string]uint64{}, liveShares: map[string]*rosterWatch{}}
 	d.guestGram.Store(h)
 	t.Cleanup(func() {
 		stop()

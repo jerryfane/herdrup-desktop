@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +43,6 @@ type GuestRosterShare struct {
 	Board *herdr.Board `json:"board,omitempty"`
 	// PausedPanes are the folder members herdr marks guest_running=false.
 	PausedPanes []string `json:"pausedPanes,omitempty"`
-	ListedAt    string   `json:"listedAt,omitempty"`
 }
 
 // GuestRosterSnapshot is every share the guest home watches, in the order
@@ -122,9 +120,6 @@ func (h *guestGramHub) reconcileRoster() {
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
 		return
-	}
-	if h.liveShares == nil {
-		h.liveShares = map[string]*rosterWatch{}
 	}
 	keep := map[string]bool{}
 	order := make([]string, 0, len(want))
@@ -256,7 +251,7 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 		wait = max(wait, l.guest.RateLimitedUntil().Sub(d.guestClock.Now()))
 		h.setRoster(w, wait, func(s *GuestRosterShare) {
 			s.Availability = guestAvailability(err)
-			s.Message = fmt.Sprintf("The relay is receiving too many connections from this network. Trying again in %d s.", int((wait+time.Second-1)/time.Second))
+			s.Message = relayBusyMessage(wait)
 		})
 		return wait, false
 	case err != nil:
@@ -266,14 +261,14 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 		return wait, errors.Is(err, guest.ErrRevoked)
 	case res.overtaken:
 		// The last listing stays, as the open share's does (runGuest).
-		h.setRoster(w, wait, func(*GuestRosterShare) {})
+		h.setRoster(w, wait, nil)
 		return wait, false
 	}
 	// Under d.mu, as a rebind (guestRebound) stores the target under it.
 	d.mu.Lock()
 	access := *l.access.Load()
 	d.mu.Unlock()
-	listed := GuestRosterShare{ID: l.grantID, Phase: "listed", ListedAt: time.Now().Format(time.RFC3339)}
+	listed := GuestRosterShare{ID: l.grantID, Phase: "listed"}
 	var agents []herdrapi.AgentInfo
 	if res.isFolder {
 		if access.IsFolder() {
@@ -305,16 +300,19 @@ func (h *guestGramHub) pollRoster(w *rosterWatch, wait time.Duration) (time.Dura
 	return wait, false
 }
 
-// setRoster changes w's listing, while it is still watched, and publishes.
+// setRoster changes w's listing, while it is still watched, and publishes; a
+// nil change only sets when w is listed next.
 func (h *guestGramHub) setRoster(w *rosterWatch, wait time.Duration, change func(*GuestRosterShare)) {
 	h.mu.Lock()
 	current := h.liveShares[w.link.grantID] == w
 	if current {
-		change(&w.share)
+		if change != nil {
+			change(&w.share)
+		}
 		w.nextPoll = h.d.guestClock.Now().Add(wait)
 	}
 	h.mu.Unlock()
-	if current {
+	if current && change != nil {
 		h.publishRoster()
 	}
 }

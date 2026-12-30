@@ -171,18 +171,17 @@ func (d *Desk) gramFileMeta(l *link, id, key string) (name, mime string, size ui
 }
 
 type gramFlight struct {
-	done            chan struct{}
-	sizeKnown       chan struct{}
-	sizeKnownClosed bool
-	totalSize       uint64
-	cancel          context.CancelFunc
-	maxBytes        uint64 // 0 = uncapped; >0 = thumbnail preview cap
-	waiters         int
-	listeners       []func(done, total uint64)
-	path            string
-	name            string
-	mime            string
-	err             error
+	done      chan struct{}
+	sizeKnown chan struct{} // closed once totalSize is set
+	totalSize uint64        // 0 = not known yet
+	cancel    context.CancelFunc
+	maxBytes  uint64 // 0 = uncapped; >0 = thumbnail preview cap
+	waiters   int
+	listeners []func(done, total uint64)
+	path      string
+	name      string
+	mime      string
+	err       error
 }
 
 func newGramFlight(cancel context.CancelFunc, size, maxBytes uint64) *gramFlight {
@@ -194,18 +193,16 @@ func newGramFlight(cancel context.CancelFunc, size, maxBytes uint64) *gramFlight
 		totalSize: size,
 	}
 	if size > 0 {
-		f.sizeKnownClosed = true
 		close(f.sizeKnown)
 	}
 	return f
 }
 
 func (f *gramFlight) setTotalSizeLocked(size uint64) {
-	if size == 0 || f.sizeKnownClosed {
+	if size == 0 || f.totalSize != 0 {
 		return
 	}
 	f.totalSize = size
-	f.sizeKnownClosed = true
 	close(f.sizeKnown)
 }
 
@@ -485,8 +482,8 @@ func gramReadChunks(ctx context.Context, chunk func(off uint64) (herdrapi.Respon
 // gramFetchPreview downloads an image attachment up to maxBytes into the
 // download cache. Unlike gramFetch, it enforces a hard byte cap and image
 // MIME check as chunks arrive so an oversized or non-image attachment is
-// aborted and discarded (no cache entry, partial deleted) without sharing
-// g.flights with uncapped full-file downloads.
+// aborted and discarded (no cache entry, partial deleted). It shares g.flights
+// with full-file downloads: one already running for the same file serves both.
 func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, maxBytes uint64) (path, name, mime string, err error) {
 	g := d.gramFor(l)
 	key := g.prefix + id
@@ -512,7 +509,7 @@ func (d *Desk) gramFetchPreview(ctx context.Context, l *link, id string, size, m
 			return "", "", "", errNotConnected
 		}
 		g.flights[key] = f
-	} else if f.sizeKnownClosed && f.totalSize > maxBytes {
+	} else if f.totalSize > maxBytes {
 		g.mu.Unlock()
 		return "", "", "", gramThumbnailTooLargeError("")
 	}

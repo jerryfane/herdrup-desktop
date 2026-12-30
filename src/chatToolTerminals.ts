@@ -311,6 +311,7 @@ export class ChatToolTerminals {
   if (this.disposed) return;
   if (target.machineID !== this.options.target.machineID || normSession(target.session) !== normSession(this.options.target.session)) return;
   if (label === null) {
+   this.transientShells.delete(target.paneID);
    this.shells = this.shells.filter(s => s.paneID !== target.paneID);
    this.teardownShellRuntime(target.paneID);
    if (this.selectedKey === target.paneID) {
@@ -383,15 +384,15 @@ export class ChatToolTerminals {
   }
  }
 
- /** `created`: a terminal just made here. Answers to earlier requests may miss it, so it stays until
-  *  this one, asked for after it was made, says whether it is there. */
+ /** `created`: a terminal just made here. Lists asked for earlier may miss it, so it stays until this
+  *  request, made after it, is answered. If that fails, the next list decides: it is newer still. */
  async refreshTerminals(created?: TerminalPane): Promise<void> {
   if (this.disposed || !this.caps.canList) return;
   if (created) this.transientShells.set(created.paneID, created);
   const { machineID, session } = this.options.target;
   const list = await this.options.refreshList({ machineID, session: normSession(session) });
+  if (created) this.transientShells.delete(created.paneID);
   if (this.disposed || !this.caps.canList || !list?.loaded) return;
-  if (created && list.error === null) this.transientShells.delete(created.paneID);
   this.takeList(list);
  }
 

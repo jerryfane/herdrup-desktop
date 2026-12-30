@@ -99,4 +99,7 @@ test("copied text drops a drawing's tags and optional closing tags, and keeps th
  expect(copy("Terms:<dl><dt>one<dd>two</dl>")).toBe("Terms:onetwo");
  expect(copy("Cells:<table><tr><td>a<td>b</table>")).toBe("Cells:ab");
  expect(copy("Icon <svg viewBox=\"0 0 1 1\"><path d=\"M0 0\"/><text>hi</text></svg> done, see <path>")).toBe("Icon hi done, see <path>");
+ // A tag only named in a sentence opens nothing.
+ expect(copy("Put <svg> in Foo<Bar> and open <file>")).toBe("Put  in Foo<Bar> and open <file>");
+ expect(copy("Put <ul> around List<LI>")).toBe("Put  around List<LI>");
 });

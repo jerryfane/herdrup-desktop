@@ -307,19 +307,12 @@ func (d *Desk) SetPaneMuted(paneID string, muted bool) error {
 }
 
 // guestMuteKey returns the per-share mute key ("guest:<grantID>") for a guest
-// link, or "" for an owner link. Active guest links carry "guest:<id>" in l.id;
-// guest-gram hub links carry "guest-gram:<id>" with l.grantID set.
+// link, or "" for an owner link. Every guest link carries its grantID.
 func (l *link) guestMuteKey() string {
-	if l == nil || l.guest == nil {
+	if l == nil || l.guest == nil || l.grantID == "" {
 		return ""
 	}
-	if strings.HasPrefix(l.id, "guest:") {
-		return l.id
-	}
-	if l.grantID != "" {
-		return "guest:" + l.grantID
-	}
-	return ""
+	return "guest:" + l.grantID
 }
 
 // muteKey returns the mute-store key for a pane on l: the share key for a
@@ -375,10 +368,7 @@ func (d *Desk) pendingGramNotificationsLocked(g *gramDesk, messages []herdrapi.G
 	if ids == nil || newest > g.notificationNewest {
 		ids = map[string]bool{}
 	}
-	muteKey := g.machine
-	if key := g.link.guestMuteKey(); key != "" {
-		muteKey = key
-	}
+	muteKey := g.link.muteKey(g.machine)
 	shareMuted := muteKey != "" && d.keyMuted(muteKey)
 	var out []mygo.NotificationOptions
 	for _, m := range messages {

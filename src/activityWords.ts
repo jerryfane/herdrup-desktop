@@ -37,14 +37,7 @@ const FILE_EXT_TOKEN = /^[\w.~/@-]+\.[a-zA-Z0-9]{1,5}$/;
 const PATH_TOKEN = /^(?:\/|~\/|\.\.?\/|[a-zA-Z]:\\)/;
 
 function classifyTool(rawTool?: string | null): ActivityGroup {
-  const normalized = (rawTool ?? "").trim().toLowerCase();
-  if (!normalized) return OTHER_GROUP;
-  const direct = TOOL_TO_GROUP.get(normalized);
-  if (direct) return direct;
-  for (const prefix of table.mcpPrefixes) {
-    if (normalized.startsWith(prefix)) return OTHER_GROUP;
-  }
-  return OTHER_GROUP;
+  return TOOL_TO_GROUP.get((rawTool ?? "").trim().toLowerCase()) ?? OTHER_GROUP;
 }
 
 export function isStepFailed(step: ActivityStepLike): boolean {

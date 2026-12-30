@@ -155,9 +155,14 @@ func TestPublicPanelNavigation(t *testing.T) {
 		{http.MethodGet, "/framed", "This website restricts embedded previews.", http.StatusForbidden},
 		{http.MethodGet, "/away", "This site redirects to another website.", http.StatusConflict},
 		{http.MethodPut, "/echo", "Unsupported website request.", http.StatusMethodNotAllowed},
+		// Refused by the proxy itself, before the site is asked.
+		{http.MethodPost, "/echo", "request body too large", http.StatusRequestEntityTooLarge},
 	} {
-		before := docs
-		w := do(c.method, c.path, "")
+		before, body := docs, ""
+		if c.status == http.StatusRequestEntityTooLarge {
+			body = strings.Repeat("x", maxProxyRequestBody+1)
+		}
+		w := do(c.method, c.path, body)
 		if w.Code != c.status || !strings.HasPrefix(w.Body.String(), c.text) || w.Header().Get("Location") != "" || docs != before+1 {
 			t.Errorf("%s %s answered %d %q with %d document loads", c.method, c.path, w.Code, w.Body.String(), docs-before)
 		}

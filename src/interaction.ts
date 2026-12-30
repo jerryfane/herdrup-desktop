@@ -1026,7 +1026,7 @@ class Detail {
    const code = this.controlByte(event.data);
    if (code === null) return;
    event.preventDefault(); this.setCtrl(false);
-   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+   this.noteTerminalTyping();
    this.queueTerminalInput(code);
   });
   // Every change to the field is an edit, typed or the page's (a saved prompt, dictation).
@@ -1618,7 +1618,7 @@ class Detail {
   if (this.view?.guest) { this.mountMenuKeys(); return; }
   const scroll = el("div", "terminal-key-scroll");
   const cap = (label: string, sequence: string, glyph?: string) => {
-   const key = button(glyph ? "" : label, () => { this.setCtrl(false); if (!this.sending) { if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true; this.queueTerminalInput(sequence); } });
+   const key = button(glyph ? "" : label, () => { this.setCtrl(false); if (!this.sending) { this.noteTerminalTyping(); this.queueTerminalInput(sequence); } });
    key.setAttribute("aria-label", label);
    if (glyph) key.append(composerGlyph(glyph, 14));
    key.onpointerdown = event => event.preventDefault();
@@ -2785,7 +2785,7 @@ class Detail {
   // depth, not cached shell rows, tells us whether the app owns the key.
   const hasLocalHistory = this.hostGrid ? this.hostHasHistory : term.buffer.active.baseY > 0 || !!this.historyCursor;
   if (this.terminalTyping && !this.sending && (appScrolls || !hasLocalHistory)) {
-   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+   this.noteTerminalTyping();
    this.queueTerminalInput("\x1b[1;5H");
   }
   if (this.hostGrid && !hasLocalHistory) term.scrollToBottom();
@@ -2925,9 +2925,13 @@ class Detail {
  handleToolTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: { paneID: string; label: string; cwd?: string; foregroundCwd?: string }[]; supported: boolean; error: unknown | null }) {
   this.toolTerminals?.onTerminalsUpdated(scope, snapshot);
  }
+ /** The person typed in the terminal that stands in for an unreadable chat: recovery must not
+  *  take it away under them. */
+ private noteTerminalTyping() {
+  if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+ }
  applyScopeDirs(dirs: readonly string[]) {
   this.latestScopeDirs = [...dirs];
-  if (this.view) this.view.scopeDirs = this.latestScopeDirs;
   this.toolTerminals?.setScopeDirs(this.latestScopeDirs);
  }
  private toolTerminalCapabilities() {
@@ -3185,10 +3189,10 @@ class Detail {
  private restoreRememberedTools(key: string) {
   if (!this.toolsToggle || this.sidebar || !this.isChatOnScreen()) return;
   if (this.tools && !this.tools.element.hidden) return;
-  const narrow = this.toolsWouldOverlay(this.tools);
-  const plan = toolMemory.planRestore(key, { hasPendingRequest: false, narrow });
+  if (this.toolsWouldOverlay(this.tools)) return;
+  const plan = toolMemory.planRestore(key);
   // A manual close lasts for this visit, including mode changes and returning from Settings.
-  if (narrow || (plan.kind !== "open" && (this.toolsDismissed || !keepChatToolsOpen()))) return;
+  if (plan.kind !== "open" && (this.toolsDismissed || !keepChatToolsOpen())) return;
   this.suppressToolFocus = true;
   try {
    const tools = this.chatTools();
@@ -3661,11 +3665,11 @@ class Detail {
   term.textarea?.addEventListener("focus", () => { this.needsInitialTerminalFocus = false; });
   term.textarea?.addEventListener("input", () => {
    if (generation !== this.generation || term !== this.terminal) return;
-   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+   this.noteTerminalTyping();
   });
   term.textarea?.addEventListener("compositionend", event => {
    if (generation !== this.generation || term !== this.terminal) return;
-   if (this.chatRecoveryNeeded && (event as CompositionEvent).data) this.terminalTypedSinceFallback = true;
+   if ((event as CompositionEvent).data) this.noteTerminalTyping();
   });
   // Route clipboard text pastes on term.textarea synchronously through term.paste() under a
   // local provenance scope (avoids Chromium's per-listener microtask checkpoint on trusted
@@ -3678,7 +3682,7 @@ class Detail {
    if (!text) return;
    event.preventDefault();
    event.stopPropagation();
-   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+   this.noteTerminalTyping();
    this.terminalPasteActive = true;
    try { term.paste(text); } finally {
     if (generation === this.generation && term === this.terminal) this.terminalPasteActive = false;
@@ -3722,7 +3726,7 @@ class Detail {
   });
   term.onKey(() => {
    if (generation !== this.generation || term !== this.terminal) return;
-   if (this.chatRecoveryNeeded) this.terminalTypedSinceFallback = true;
+   this.noteTerminalTyping();
   });
   term.onData(text => {
    if (generation !== this.generation || term !== this.terminal) return;

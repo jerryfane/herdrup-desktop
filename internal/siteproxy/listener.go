@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,7 @@ type TabProxy struct {
 	startExpiresAt time.Time
 	startUsed      bool
 	cookieToken    string
+	limits         []SiteHeader
 	injectPick     bool
 	onNavigate     func(tabID, path string, loadID uint64)
 	docLoadSeq     atomic.Uint64
@@ -134,38 +136,43 @@ type TabProxy struct {
 }
 
 // bodyBudget bounds the request bodies one tab holds in memory. A body that does not
-// fit waits for its turn; only one takes units at a time, so two cannot block each other.
+// fit waits and holds nothing meanwhile, so smaller ones still pass: the server learns
+// that a client gave up only once it reads the body, so a waiting request may be dead.
 type bodyBudget struct {
-	turn  chan struct{}
-	units chan struct{}
-}
-
-func newBodyBudget() bodyBudget {
-	return bodyBudget{turn: make(chan struct{}, 1), units: make(chan struct{}, maxBodyUnits)}
+	mu    sync.Mutex
+	used  int
+	freed chan struct{} // closed at the next release; nil while nobody waits
 }
 
 // acquire reserves n units, at most maxBodyUnits. It returns false when ctx ends first.
-func (b bodyBudget) acquire(ctx context.Context, n int) bool {
-	select {
-	case b.turn <- struct{}{}:
-	case <-ctx.Done():
-		return false
-	}
-	defer func() { <-b.turn }()
-	for taken := range n {
+func (b *bodyBudget) acquire(ctx context.Context, n int) bool {
+	for {
+		b.mu.Lock()
+		if b.used+n <= maxBodyUnits {
+			b.used += n
+			b.mu.Unlock()
+			return true
+		}
+		if b.freed == nil {
+			b.freed = make(chan struct{})
+		}
+		freed := b.freed
+		b.mu.Unlock()
 		select {
-		case b.units <- struct{}{}:
+		case <-freed:
 		case <-ctx.Done():
-			b.release(taken)
 			return false
 		}
 	}
-	return true
 }
 
-func (b bodyBudget) release(n int) {
-	for range n {
-		<-b.units
+func (b *bodyBudget) release(n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= n
+	if b.freed != nil {
+		close(b.freed)
+		b.freed = nil
 	}
 }
 
@@ -206,11 +213,12 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	if backend == nil {
 		return nil, errors.New("siteproxy: nil backend")
 	}
-	return newTabProxy(backend, opts, resolveUpstreamOrigin(backend, opts.PaneID, opts.SiteID), "")
+	return newTabProxy(backend, opts, resolveUpstreamOrigin(backend, opts.PaneID, opts.SiteID), "", nil)
 }
 
 // newTabProxy: cookieHost is the host of a public website, whose cookies may name a domain.
-func newTabProxy(backend TabBackend, opts TabOptions, upstreamOrigin, cookieHost string) (*TabProxy, error) {
+// limits are headers for every answer of the tab, also the proxy's own.
+func newTabProxy(backend TabBackend, opts TabOptions, upstreamOrigin, cookieHost string, limits []SiteHeader) (*TabProxy, error) {
 	if strings.TrimSpace(opts.PaneID) == "" || strings.TrimSpace(opts.SiteID) == "" {
 		return nil, errors.New("siteproxy: pane_id and site_id are required")
 	}
@@ -251,7 +259,7 @@ func newTabProxy(backend TabBackend, opts TabOptions, upstreamOrigin, cookieHost
 		ctx:            ctx,
 		cancel:         cancel,
 		wsConns:        make(map[*websocket.Conn]struct{}),
-		bodies:         newBodyBudget(),
+		limits:         limits,
 	}
 
 	p.jar.publicHost = cookieHost
@@ -451,6 +459,9 @@ func (p *TabProxy) hasCookieToken(r *http.Request) bool {
 
 func (p *TabProxy) setBaseSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "frame-ancestors "+p.appOrigin)
+	for _, h := range p.limits {
+		w.Header().Add(h.Name, h.Value)
+	}
 }
 
 func (p *TabProxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -591,11 +602,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		size := r.ContentLength
-		if size < 0 { // not known before it is read
-			size = maxProxyRequestBody
-		}
-		bodyUnits = int((size + bodyUnitBytes - 1) / bodyUnitBytes)
+		bodyUnits = int((r.ContentLength + bodyUnitBytes - 1) / bodyUnitBytes)
 		if !p.bodies.acquire(reqCtx, bodyUnits) {
 			http.Error(w, "request canceled", http.StatusServiceUnavailable)
 			return
@@ -658,8 +665,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	contentType := ""
 	contentEncoding := ""
 	contentDisposition := ""
-	hasReferrerPolicy := false
-	var upstreamCSPs []string
+	csps := slices.Clone(w.Header().Values("Content-Security-Policy")) // the tab's own come first
 	var setCookies []string
 	for _, h := range opened.Headers {
 		// Validate RFC 7230 token header name and value BEFORE strip-list check (ATTACK-ios-code #3).
@@ -675,10 +681,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			setCookies = append(setCookies, h.Value)
 			continue
 		case "content-security-policy":
-			upstreamCSPs = append(upstreamCSPs, h.Value)
+			csps = append(csps, h.Value)
 			continue
-		case "referrer-policy":
-			hasReferrerPolicy = true
 		case "content-type":
 			contentType = h.Value
 		case "content-encoding":
@@ -690,9 +694,9 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.jar.storeFromHeaders(r.URL.Path, setCookies, time.Now())
 
-	// Default to same-origin Referrer-Policy when upstream does not set one:
+	// Default to same-origin Referrer-Policy when neither the tab nor upstream sets one:
 	// keeps referrers off external origins without triggering Origin: null on form POSTs.
-	if !hasReferrerPolicy {
+	if w.Header().Get("Referrer-Policy") == "" {
 		w.Header().Set("Referrer-Policy", "same-origin")
 	}
 
@@ -736,8 +740,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Del("Content-Security-Policy")
 	w.Header().Add("Content-Security-Policy", "frame-ancestors "+p.appOrigin)
-	for _, uCSP := range upstreamCSPs {
-		cleaned := stripFrameAncestors(uCSP)
+	for _, csp := range csps {
+		cleaned := stripFrameAncestors(csp)
 		if cleaned == "" {
 			continue
 		}

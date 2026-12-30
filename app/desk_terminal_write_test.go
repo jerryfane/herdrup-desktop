@@ -86,7 +86,7 @@ func TestTerminalWriteOutcomeByError(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := &interaction{AgentView: AgentView{PaneID: "w1:p1", PlainTerminal: true}, client: engine.New(answering{err: c.err})}
-			receipt, err := submitPanePrompt(context.Background(), v, c.text)
+			receipt, err := (&Desk{}).submitPanePrompt(context.Background(), v, c.text)
 			if c.kept != "" {
 				if receipt != "" || err == nil || err.Error() != c.kept {
 					t.Fatalf("%q %v; want the draft kept with %q", receipt, err, c.kept)
@@ -160,7 +160,7 @@ func TestTerminalKeepsADraftSentAfterTheConnectionClosed(t *testing.T) {
 		t.Fatal("the closed connection never ended")
 	}
 	v := &interaction{AgentView: AgentView{PaneID: "w1:p1", PlainTerminal: true}, client: engine.New(engine.Bridge(c))}
-	receipt, err := submitPanePrompt(context.Background(), v, twoLines)
+	receipt, err := (&Desk{}).submitPanePrompt(context.Background(), v, twoLines)
 	if receipt != "" || err == nil || err.Error() != string(errTerminalNotSent) {
 		t.Fatalf("%q %v; want the draft kept with %q", receipt, err, errTerminalNotSent)
 	}

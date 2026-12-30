@@ -1120,10 +1120,10 @@ function restorePlainTerminal(scope: { machineID: string; session: string }, lis
     render();
   }
 }
-onTerminalsChanged(({ scope, snapshot, listChanged }) => {
+onTerminalsChanged(({ scope, snapshot }) => {
   terminalsListUpdated(scope, snapshot);
   if (!board || board.machineID !== scope.machineID || (board.session === "default" ? "" : board.session) !== scope.session) return;
-  if (listChanged) void renderRows();
+  void renderRows();
 });
 events.boardChanged.on((b) => {
   adoptBoard(b);

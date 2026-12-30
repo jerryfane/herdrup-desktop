@@ -1,4 +1,4 @@
-import type { ChartModel } from "./chatChartParse";
+import { isGapCell, type ChartModel } from "./chatChartParse";
 
 // Pure layout engine (no DOM) for all 9 chart types in SPEC-charts.md.
 // Outputs SVG primitives + HitTargets + accessibility summary. No side effects, deterministic.
@@ -220,11 +220,6 @@ function decimalPlacesOfNumber(abs: number): number {
 function tickDecimals(step: number): number {
   if (!Number.isFinite(step) || step <= 0 || step >= 1) return 0;
   return decimalPlacesOfNumber(step);
-}
-
-function isGapCell(cell: string): boolean {
-  const s = cell.trim();
-  return !s || s === "-" || s === "−" || /^n\/a$/i.test(s);
 }
 
 function detectColumnFormat(col: string[]): ValueFormat {

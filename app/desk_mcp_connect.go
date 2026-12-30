@@ -448,41 +448,10 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 			if err != nil {
 				return
 			}
-			agents := make([]MCPConnectAgent, 0, len(listed.Agents))
-			for _, a := range listed.Agents {
-				if a.MachineID != nil && *a.MachineID != "" {
-					continue
-				}
-				if a.Archived != nil || a.TerminalID == "" {
-					continue
-				}
-				name := a.TerminalID
-				if a.Name != nil && strings.TrimSpace(*a.Name) != "" {
-					name = strings.TrimSpace(*a.Name)
-				} else if a.Title != nil && strings.TrimSpace(*a.Title) != "" {
-					name = strings.TrimSpace(*a.Title)
-				}
-				entry := MCPConnectAgent{
-					TerminalID: a.TerminalID,
-					Name:       name,
-				}
-				if a.Title != nil {
-					entry.Title = strings.TrimSpace(*a.Title)
-				}
-				if a.DisplayAgent != nil && strings.TrimSpace(*a.DisplayAgent) != "" {
-					entry.Agent = strings.TrimSpace(*a.DisplayAgent)
-				} else if a.Agent != nil {
-					entry.Agent = strings.TrimSpace(*a.Agent)
-				}
-				if a.AgentSession != nil && a.AgentSession.Value != "" {
-					entry.AgentSession = a.AgentSession.Value
-				}
-				agents = append(agents, entry)
-			}
 			results[idx] = &MCPConnectMachineAgents{
 				MachineID:    machID,
 				MachineLabel: machineLabel(mach),
-				Agents:       agents,
+				Agents:       localMCPAgentsFromList(listed.Agents),
 			}
 		}(i, m, id)
 	}
