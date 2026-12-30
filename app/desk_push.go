@@ -158,6 +158,9 @@ func (p *mobilePush) setOriginsPath(path string, hadMachines bool) {
 	p.mu.Unlock()
 }
 
+// pushTargetID names a saved owner machine among the registered push targets.
+func pushTargetID(m Machine) string { return cmp.Or(m.LocalID, machineID(m)) }
+
 type pushStateFile struct {
 	Origins map[string]string `json:"origins,omitempty"`
 	// Senders are registeredTargets; Registered is an earlier build's, by address.
@@ -354,7 +357,7 @@ func (p *mobilePush) reconcileSaved(saved []Machine) {
 	}
 	addresses, profiles := map[string]string{}, map[string]string{}
 	for _, m := range saved {
-		id := cmp.Or(m.LocalID, machineID(m))
+		id := pushTargetID(m)
 		addresses[id], profiles[machineID(m)] = machineID(m), id
 	}
 	changed := p.addressTargets
@@ -1011,7 +1014,7 @@ func (d *Desk) registeredSavedOwnerMachines() []Machine {
 	}
 	var out []Machine
 	for _, m := range st.Machines {
-		if d.mobilePush.wasRegistered(cmp.Or(m.LocalID, machineID(m))) {
+		if d.mobilePush.wasRegistered(pushTargetID(m)) {
 			out = append(out, m)
 		}
 	}
@@ -1292,7 +1295,7 @@ func (d *Desk) unregisterOfflineGuestShare(grantID, label string, dial func(ctx 
 // notice so the user knows alerts could not be turned off automatically.
 func (d *Desk) unregisterOfflineOwnerMachine(m Machine) {
 	address := machineID(m)
-	targetID := cmp.Or(m.LocalID, address)
+	targetID := pushTargetID(m)
 	if !d.mobilePush.mayBeRegistered(targetID) {
 		return
 	}

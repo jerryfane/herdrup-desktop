@@ -379,8 +379,8 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
   const query = searchQuery;
   const searching = query.trim() !== "";
   // The account panel's presence too: the service's answer can come after Settings was drawn.
-  // Not when a share was listed, new with every poll; the day, as a sleeping agent's "since" names it.
-  const signature = JSON.stringify([guest, state.phase, state.message, !!board, isFolder ? folderRows : row, folderExpanded, archivedNote, selected, openPane, !!options.account?.(), machines, switchingID, switchError, query, [...roster.values()].map(share => ({ ...share, listedAt: undefined })), [...folderOpenState], new Date().toDateString()]);
+  // The day too, as a sleeping agent's "since" names it.
+  const signature = JSON.stringify([guest, state.phase, state.message, !!board, isFolder ? folderRows : row, folderExpanded, archivedNote, selected, openPane, !!options.account?.(), machines, switchingID, switchError, query, [...roster.values()], [...folderOpenState], new Date().toDateString()]);
   if (signature === last) return; last = signature;
   const version = ++generation;
   void (async () => {

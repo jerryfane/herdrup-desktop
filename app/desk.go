@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1370,7 +1369,7 @@ func (d *Desk) removeMachine(id string, want func(Machine) bool) (removed bool, 
 	}
 	d.mu.Unlock()
 	if pushClient != nil {
-		d.unregisterMobilePush(pushClient, cmp.Or(removedMachine.LocalID, id), id, pushMachineLabel(removedMachine))
+		d.unregisterMobilePush(pushClient, pushTargetID(removedMachine), id, pushMachineLabel(removedMachine))
 	} else {
 		d.unregisterOfflineOwnerMachine(removedMachine)
 	}

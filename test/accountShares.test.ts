@@ -1061,12 +1061,12 @@ async function folderBesideOpenShare() {
  const boardOf = (...rows: object[]) => ({ total: rows.length, needsYou: 0, sections: [{ key: "all", label: "", agentCount: rows.length, rows }], archived: [] });
  home.update({ phase: "connected", message: "", machine: "hetzner", herdr: "", live: true, guest: { access: noted, features: {} as Features, fingerprint: "AB:CD", availability: "" } } as never,
   { machineID: "guest:H1/g1", session: "default", board: boardOf(agent("p1", "noted", "")) } as never, "agents", true, null);
- const list = async (badge: string, listedAt: string) => {
-  emit("guest-roster:changed", { shares: [{ id: "H1/g2", phase: "listed", folder: true, folderName: "Team", listedAt, board: boardOf(agent("p-alpha", "alpha", badge), agent("p-beta", "beta", "")) }] });
+ const list = async (badge: string) => {
+  emit("guest-roster:changed", { shares: [{ id: "H1/g2", phase: "listed", folder: true, folderName: "Team", board: boardOf(agent("p-alpha", "alpha", badge), agent("p-beta", "beta", "")) }] });
   await settle();
  };
  await settle();
- await list("", "2026-12-27T10:00:00Z");
+ await list("");
  const row = (testid: string, name: string) => sidebar.all().find(n => n.dataset?.testid === testid && shown(n).includes(name))!;
  return { doc, list, row };
 }
@@ -1075,7 +1075,7 @@ test("a background listing that changed nothing leaves the guest home's rows, an
  const { doc, list, row } = await folderBesideOpenShare();
  const beta = row("guest-folder-member", "beta");
  beta.focus();
- await list("", "2026-12-27T10:00:30Z");
+ await list("");
  expect(row("guest-folder-member", "beta") === beta).toBe(true);
  expect(beta.isConnected && doc.activeElement === beta).toBe(true);
 });
@@ -1083,7 +1083,7 @@ test("a background listing that changed nothing leaves the guest home's rows, an
 test("the guest home drawn anew keeps the keyboard focus on the same agent's or folder's row", async () => {
  const { doc, list, row } = await folderBesideOpenShare();
  row("guest-folder-member", "beta").focus();
- await list("waiting", "2026-12-27T10:00:30Z");
+ await list("waiting");
  expect(shown(row("guest-folder-member", "alpha"))).toContain("omp · Needs you");
  expect(doc.activeElement === row("guest-folder-member", "beta")).toBe(true);
  // Collapsing a folder from the keyboard leaves the focus on its header.
