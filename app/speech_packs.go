@@ -199,13 +199,15 @@ type tinyASRPackStore struct {
 }
 
 func newTinyASRPackStore(dataDir string) *tinyASRPackStore {
-	return &tinyASRPackStore{
+	s := &tinyASRPackStore{
 		dir:      filepath.Join(dataDir, "speech", "tinyasr"),
 		client:   &http.Client{Timeout: tinyASRDownloadTimeout},
 		vadFile:  tinyASRVADFile,
 		lookup:   tinyASRPackForLocale,
 		inFlight: map[string]bool{},
 	}
+	s.removeAbandoned()
+	return s
 }
 
 func (s *tinyASRPackStore) resolve(locale string) (pack tinyASRFile, lang string, ok bool) {
@@ -267,19 +269,18 @@ func (s *tinyASRPackStore) ensureAsync(locale string) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), tinyASRDownloadTimeout)
 		defer cancel()
-		s.removeAbandoned()
 		err := s.downloadFile(ctx, s.vadFile, vadPath)
 		if err == nil {
 			err = s.downloadFile(ctx, pack, packPath)
 		}
 		if err != nil {
-			log.Printf("speech pack %s: %v", pack.Name, err)
+			log.Printf("speech download: %v", err)
 		}
 	}()
 }
 
-// removeAbandoned deletes the partial files of downloads the app was quit in. No running
-// download is as old as its own time limit.
+// removeAbandoned deletes the partial files of downloads the app was quit in, once per app
+// start. No running download is as old as its own time limit.
 func (s *tinyASRPackStore) removeAbandoned() {
 	partial, _ := filepath.Glob(filepath.Join(s.dir, tinyASRPartialPattern))
 	for _, path := range partial {
@@ -289,6 +290,20 @@ func (s *tinyASRPackStore) removeAbandoned() {
 	}
 }
 
+// withoutPath drops the local path from a file error: it holds the person's profile folder.
+func withoutPath(err error) error {
+	var file *os.PathError
+	if errors.As(err, &file) {
+		return fmt.Errorf("%s: %w", file.Op, file.Err)
+	}
+	var link *os.LinkError
+	if errors.As(err, &link) {
+		return fmt.Errorf("%s: %w", link.Op, link.Err)
+	}
+	return err
+}
+
+// downloadFile fetches spec unless it is there. Its error names the file and holds no local path.
 func (s *tinyASRPackStore) downloadFile(ctx context.Context, spec tinyASRFile, destPath string) error {
 	if fileReady(destPath) {
 		return nil
@@ -297,7 +312,10 @@ func (s *tinyASRPackStore) downloadFile(ctx context.Context, spec tinyASRFile, d
 	if client == nil {
 		client = &http.Client{Timeout: tinyASRDownloadTimeout}
 	}
-	return downloadVerifiedGzip(ctx, client, spec, destPath)
+	if err := downloadVerifiedGzip(ctx, client, spec, destPath); err != nil {
+		return fmt.Errorf("%s: %w", spec.Name, withoutPath(err))
+	}
+	return nil
 }
 
 func fileReady(path string) bool {
