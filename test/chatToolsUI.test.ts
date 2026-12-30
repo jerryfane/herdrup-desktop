@@ -905,14 +905,15 @@ test("a file has one tab under any id, and the active tab stays in view when the
  const root = document.createElement("div");
  (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
  let remembered: { ids: string[]; active: string } = { ids: [], active: "" };
- const tools = new ChatTools({
+ const actions: ConstructorParameters<typeof ChatTools>[0] = {
   changed() {},
   tabsChanged: (tabs, active) => { remembered = { ids: tabs.map(t => t.kind === "file" ? `file:${t.file.id}` : t.kind), active }; },
   openViewer: () => ({ element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} }),
   read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
   jump() {}, latest() {}, reuse() {}, earlier: async () => false,
   terminalView: { element: document.createElement("div"), selectTerminal: async () => {} } as never,
- }, { token: "t1" } as never, root);
+ };
+ const tools = new ChatTools(actions, { token: "t1" } as never, root);
  doc.body.append(tools.element as unknown as FakeElement);
 
  const card = chatFileFromPath("/work/one.pdf", { paneId: "p1", title: "One" });
@@ -924,6 +925,20 @@ test("a file has one tab under any id, and the active tab stays in view when the
  expect(tabs[0]!.text()).toContain("Report One");
  // The saved panel finds its active tab again.
  expect(remembered.ids).toContain(remembered.active);
+
+ // A panel saved while a file could have two tabs reopens on the file that was open, at its place.
+ const saved = new ChatTools(actions, { token: "t1" } as never, root);
+ const two = { ...chatFileFromPath("/work/two.pdf", { paneId: "p1" }) };
+ saved.restoreState({
+  openTabs: [{ kind: "file", file: card }, { kind: "file", file: { ...card, id: "af_server" } }, { kind: "file", file: two }],
+  activeTabId: "file:af_server",
+  scrollPositions: { [`file:${card.id}`]: 10, "file:af_server": 480 },
+ } as never);
+ expect(findAll(saved.element, ".panel-tab").length).toBe(2);
+ expect(saved.activeTabId).toBe(`file:${card.id}`);
+ const place = findAll(saved.element, ".panel-file-slot").find(s => s.dataset.tabId === `file:${card.id}`)!;
+ expect((place as unknown as { scrollTop: number }).scrollTop).toBe(480);
+ saved.dispose();
 
  const strip = findAll(tools.element, ".panel-tablist")[0]! as unknown as { clientWidth: number; scrollLeft: number };
  const active = tabs.find(t => t.dataset.active === "true")! as unknown as { offsetLeft: number; offsetWidth: number };

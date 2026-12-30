@@ -483,7 +483,9 @@
  left: 50%;
  bottom: var(--space-screen-inset);
  transform: translateX(-50%);
- z-index: 4;
+ /* Above comment mode's press layer (20, liveBrowser.css), so Reload, Back and Comment itself stay
+    pressable; below its box, list and dialog (30 and up). */
+ z-index: 25;
  box-sizing: border-box;
  display: inline-flex;
  align-items: center;
