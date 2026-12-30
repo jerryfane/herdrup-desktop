@@ -75,7 +75,7 @@ var tinyASRPacks = map[string]tinyASRFile{
 	"uz.tzf":                {Name: "uz.tzf", URL: tinyASRBaseURL + "uz.tzf.gz", Size: 34192850, SHA256: "525696fb30a35ca5adb5615faec55553f451b9c2aa5401b33fa15bec2ae833b6"},
 	"ku.tzf":                {Name: "ku.tzf", URL: tinyASRBaseURL + "ku.tzf.gz", Size: 36787172, SHA256: "9036cad19914bbdef6e57e75632c397bfea8a38fa2c247ac07098deb73e4b04a"},
 	"tt-ba.tzf":             {Name: "tt-ba.tzf", URL: tinyASRBaseURL + "tt-ba.tzf.gz", Size: 37754690, SHA256: "ef115fb5378a2dfed47504c39383fb64a57561fdc417044e1732a2959b7feb7c"},
-	"mn.tzf":                {Name: "mn.tzf", URL: tinyASRBaseURL + "mn.tzf.gz", Size: 36715471, SHA256: "4ad0c074a4996f2e7de27a96504b9967fb53dc218b1c701c7c7b34d87f50f295"},
+	"mn.tzf":                {Name: "mn.tzf", URL: tinyASRBaseURL + "mn.tzf.gz", Size: 36715471, SHA256: "4ad0c074a4996f2e7de27a96504b5967fb53dc218b1c701c7c7b34d87f50f295"},
 	"tg.tzf":                {Name: "tg.tzf", URL: tinyASRBaseURL + "tg.tzf.gz", Size: 36742404, SHA256: "33eaf337b15c98673606e8865be06aa5847c329aed16fd623ac80cdf46592785"},
 	"tk.tzf":                {Name: "tk.tzf", URL: tinyASRBaseURL + "tk.tzf.gz", Size: 36778359, SHA256: "17c8a03f92f6a80f3d20536fea81b685b8fe801f7b2226c767cf0f27fb27c967"},
 	"am.tzf":                {Name: "am.tzf", URL: tinyASRBaseURL + "am.tzf.gz", Size: 36730123, SHA256: "51a75b6df8bdc1b1d220015c5a9849499dfe63b8e1c59b7e9d4fa5777f6bb827"},
