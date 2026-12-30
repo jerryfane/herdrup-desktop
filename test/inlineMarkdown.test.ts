@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import DOMPurify from "dompurify";
 import { FakeDocument, FakeElement } from "./fakeDom";
+import { lookbehindLiteral } from "../scripts/noLookbehind";
 
 // Its own copy: other test files replace this module for the whole run.
 const { inlineMarked, readableMarkdown } = await import("../src/chatMarkdown?own" as string) as typeof import("../src/chatMarkdown");
@@ -92,6 +93,14 @@ test("copied text keeps type arguments that share a name with an HTML tag (#1482
  expect(copy("long<wbr>word")).toBe("longword");
 });
 
+test("the build finds a lookbehind in a regular expression, not one a library keeps in a string (#1740)", () => {
+ const literal = (pattern: string) => ({ type: "Program", body: [{ type: "ExpressionStatement", expression: { type: "Literal", value: null, regex: { pattern, flags: "g" } } }] });
+ expect(lookbehindLiteral(literal("a(?<!b)c"))).toBe("a(?<!b)c");
+ expect(lookbehindLiteral(literal("(?<=b)c"))).toBe("(?<=b)c");
+ expect(lookbehindLiteral(literal("(?<name>b)"))).toBeNull();
+ expect(lookbehindLiteral({ type: "Literal", value: "(?<=1)(?<!1)" })).toBeNull();
+});
+
 test("copied text drops a drawing's tags and optional closing tags, and keeps them as type arguments (#1475, #1505)", () => {
  const copy = (text: string) => (readableMarkdown(text) as unknown as FakeElement).text();
  for (const text of ["List<LI> and Vec<li>", "Row<TR> holds Cell<TD>", "Open <path> or <text> first"]) expect(copy(text)).toBe(text);
@@ -111,7 +120,13 @@ test("copied text drops a drawing's tags and optional closing tags, and keeps th
  expect(words("- a <svg><path d=\"M0\"/>\n\n  <path d=\"M1\"/></svg> b <path>")).toBe("•ab<path>");
  // The drawing's own blank lines go with it, and its labels stay apart.
  expect(copy(`See icon ${svg}\n\n<path/>\n\n  <path/>\n\n</svg> done`)).toBe("See icon  done");
- expect(copy(`${svg}\n\n<text>\n  Low\n</text>\n\n<text>High</text>\n\n</svg>`).trim()).toBe("Low High");
+ const labels = (inside: string) => copy(`${svg}\n\n${inside}\n\n</svg>`).trim().replace(/ +/g, " ");
+ expect(labels("<text>\n  Low\n</text>\n\n<text>High</text>")).toBe("Low High");
+ expect(labels("<g><text>Low</text></g>\n\n<g><text>High</text></g>")).toBe("Low High");
+ expect(labels("<text>Total <tspan>5</tspan> items</text>")).toBe("Total 5 items");
+ expect(labels("<text><tspan>See</tspan> <tspan>docs</tspan> now</text>")).toBe("See docs now");
+ // Text between two drawings is the reply's own.
+ expect(copy(`${svg}\n\n</svg> Home\n\n${svg}\n\n</svg> Search`).trim()).toMatch(/^Home\s+Search$/);
  // Named, not drawn: prose between, never closed, around a code block, or in code itself.
  expect(words("It starts with <svg>.\n\nThe loader returns Promise<object> and takes Foo<Bar>.\n\nClose it with </svg>."))
   .toBe("Itstartswith.TheloaderreturnsPromise<object>andtakesFoo<Bar>.Closeitwith.");
