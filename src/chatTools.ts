@@ -70,6 +70,13 @@ interface Actions {
 
 type ToolTabKind = "files" | "prompts" | "terminal";
 
+type PanelState = {
+ openTabs?: readonly RememberedTab[];
+ activeTabId?: string;
+ expanded?: boolean;
+ scrollPositions?: Readonly<Record<string, number>>;
+};
+
 type PreviewTab = {
  id: string;
  kind: "preview";
@@ -268,14 +275,7 @@ export class ChatTools {
  private previewPath: string | undefined;
  /** `previewPath` came from an earlier visit and is read when Preview first opens. */
  private previewUnread = false;
- private primedState?: {
-  tab: ChatToolName;
-  previewPath?: string;
-  openTabs?: readonly RememberedTab[];
-  activeTabId?: string;
-  expanded?: boolean;
-  scrollPositions?: Readonly<Record<string, number>>;
- };
+ private primedState?: PanelState & { tab: ChatToolName; previewPath?: string };
  private readonly viewToken: string;
  private readonly paneId: string;
  private readonly hostId: string;
@@ -431,12 +431,7 @@ export class ChatTools {
  prime(
   tab: ChatToolName,
   previewPath?: string,
-  extra?: {
-   openTabs?: readonly RememberedTab[];
-   activeTabId?: string;
-   expanded?: boolean;
-   scrollPositions?: Readonly<Record<string, number>>;
-  },
+  extra?: PanelState,
  ) {
   this.tab = tab;
   this.previewPath = previewPath;
@@ -812,13 +807,9 @@ export class ChatTools {
  }
 
  showRequest(request: PaneToolRequest) {
-  // The tabs of the last visit come back beside what the agent asks for, with their running pages.
-  if (this.openTabs.length === 0 && this.primedState) {
-   this.restoreTabs(this.primedState.openTabs ?? []);
-   this.primedState = undefined;
-  }
   if (request.tool === "preview") {
    if (request.path && !isSecretFilePath(request.path)) {
+    this.restoreLastVisit();
     const namedAt = request.requestedAtMs || Date.now();
     this.toolMentionedPaths.push({ path: request.path, namedAt });
     this.fallbackFiles = undefined;
@@ -833,6 +824,7 @@ export class ChatTools {
    return;
   }
   if (request.tool === "terminal") {
+   this.restoreLastVisit();
    this.openTool("terminal", { focus: false });
    void this.actions.terminalView.selectTerminal(request.terminalID, { focus: false });
    return;
@@ -840,6 +832,7 @@ export class ChatTools {
   if (request.tool === "browser") {
    const openIfAllowed = () => {
     if (!this.siteProxySupported) return;
+    this.restoreLastVisit();
     this.openBrowser({
      siteId: request.siteID,
      initialUrl: request.url,
@@ -866,15 +859,31 @@ export class ChatTools {
    }
    return;
   }
+  this.restoreLastVisit();
   this.openTool(request.tool, { focus: false });
  }
 
- restoreState(plan: {
-  openTabs?: readonly RememberedTab[];
-  activeTabId?: string;
-  expanded?: boolean;
-  scrollPositions?: Readonly<Record<string, number>>;
- }) {
+ /** The last visit's tabs come back beside what the agent opens, with their running pages. Not
+  *  before something opens: the next toggle shows the last visit as it was. */
+ private restoreLastVisit() {
+  if (this.openTabs.length > 0 || !this.primedState) return;
+  this.restoreTabs(this.primedState);
+  this.primedState = undefined;
+ }
+
+ restoreState(plan: PanelState) {
+  this.restoreTabs(plan);
+  if (plan.activeTabId === "start") {
+   this.openStartPage({ focus: false });
+  } else if (plan.activeTabId && this.openTabs.some(t => t.id === plan.activeTabId)) {
+   this.activateTab(plan.activeTabId, { focus: false });
+  } else if (this.openTabs.length > 0) {
+   this.activateTab(this.openTabs[this.openTabs.length - 1]!.id, { focus: false });
+  }
+ }
+
+ /** All of `plan` but which tab is active. */
+ private restoreTabs(plan: PanelState) {
   if (plan.scrollPositions) {
    for (const [k, v] of Object.entries(plan.scrollPositions)) {
     this.scrollPositions.set(k, v);
@@ -889,18 +898,7 @@ export class ChatTools {
     this.element.dataset.sheetDetent = this.sheetDetent;
    }
   }
-  if (plan.openTabs) this.restoreTabs(plan.openTabs);
-  if (plan.activeTabId === "start") {
-   this.openStartPage({ focus: false });
-  } else if (plan.activeTabId && this.openTabs.some(t => t.id === plan.activeTabId)) {
-   this.activateTab(plan.activeTabId, { focus: false });
-  } else if (this.openTabs.length > 0) {
-   this.activateTab(this.openTabs[this.openTabs.length - 1]!.id, { focus: false });
-  }
- }
-
- private restoreTabs(tabs: readonly RememberedTab[]) {
-  for (const item of tabs) {
+  for (const item of plan.openTabs ?? []) {
    if (item.kind === "file") {
     if (!isSecretFilePath(item.file.path)) this.ensureFileTab(item.file);
    } else if (item.kind === "site") {

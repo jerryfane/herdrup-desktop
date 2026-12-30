@@ -328,9 +328,8 @@ export function openInteractivePageViewer(
     }
   }
 
-  /** Gives the page that ran on its file access back; loads it again if its file, or a script,
-   *  style or data file it was made from, has changed or its file can't be read (which then says
-   *  why). */
+  /** Gives the page that ran on its file access back; loads it again if its file, or another file
+   *  it was made from, has changed or its file can't be read (which then says why). */
   async function resumePage() {
     const seq = ++loadSeq;
     let same = false;
@@ -348,7 +347,7 @@ export function openInteractivePageViewer(
       // Loading it again says what is wrong.
     }
     if (disposed || stopped || suspended || seq !== loadSeq) return;
-    if (same) armRunawayTimer();
+    if (same && banner.hidden) armRunawayTimer();
     else void loadPage();
   }
 
@@ -448,7 +447,8 @@ export function openInteractivePageViewer(
       listeners.add(cb);
     },
     suspend() {
-      if (disposed || stopped || loading || !activeFrame) return false;
+      // The banner is up while the page has failed: that one starts over.
+      if (disposed || stopped || loading || !activeFrame || !banner.hidden) return false;
       suspended = true;
       ++loadSeq;
       clearRunawayTimer();

@@ -687,6 +687,17 @@ test("a page in the panel runs on across A -> B -> A, and ends with the panel or
  expect([opened.length, closed.length, frames().length, frames().includes(frame)]).toEqual([2, 0, 2, true]);
  expect(toolsEl()!.all().filter(n => n.classList.contains("panel-tab-label")).map(n => n.textContent)).toEqual(["M", "Other"]);
 
+ // A website asked for that may not open changes nothing: the last visit comes back as it was.
+ answers["Desk.SiteSupported"] = () => false;
+ await show("pane-b");
+ emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID: "pane-a", tool: "browser", url: "http://localhost:5173", requestedAtMs: 70 });
+ await show("pane-a");
+ if (toolsToggleBtn().getAttribute("aria-expanded") !== "true") toolsToggleBtn().click();
+ await settle();
+ const tabs = toolsEl()!.all().filter(n => n.classList.contains("panel-tab-btn"));
+ expect(tabs.map(n => n.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+ expect([opened.length, closed.length, frames().includes(frame)]).toEqual([2, 0, true]);
+
  // Closed by hand: the panel is forgotten, so nothing runs on.
  closePanelBtn().click();
  await show("pane-b");
@@ -701,6 +712,33 @@ test("a page in the panel runs on across A -> B -> A, and ends with the panel or
  await settle();
  expect(frames().length).toBe(0);
  expect(closed.length).toBe(opened.length);
+});
+
+test("a page that crashed starts over when its chat is opened again", async () => {
+ setupHandlers();
+ const opened: string[] = [], closed: string[] = [];
+ const handle = (token: string) => ({ token, url: `herdrup-page://${token}/m.html`, origin: "", entryPath: "m.html", version: "v" });
+ answers["Desk.OpenInteractivePage"] = () => { const token = `page-${opened.length}`; opened.push(token); return handle(token); };
+ answers["Desk.ResumeInteractivePage"] = (_view: unknown, _path: unknown, token: unknown) => handle(token as string);
+ answers["Desk.CloseInteractivePage"] = (token: unknown) => { closed.push(token as string); };
+ const show = async (paneID: string) => { await pageMod.selectInteraction({ machineID: "m1", session: "", paneID }); await settle(); };
+ const crash = () => window.dispatchEvent(Object.assign(new Event("message"), { data: { __herdrupPage: 1, type: "crashed", reason: "x" }, origin: "null" }));
+
+ await show("pane-a");
+ emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID: "pane-a", tool: "preview", path: "/work/m.html", requestedAtMs: 50 });
+ await settle();
+ crash();
+ await show("pane-b");
+ expect(closed).toEqual(["page-0"]);
+ await show("pane-a");
+ expect([opened.length, closed.length]).toEqual([2, 1]);
+
+ // The same when it crashes while its chat is closed.
+ await show("pane-b");
+ expect(closed.length).toBe(1);
+ crash();
+ await show("pane-a");
+ expect([opened.length, closed]).toEqual([3, ["page-0", "page-1"]]);
 });
 
 test("Preview tab restores open machine file via Desk.ChatFile, and skips restoring empty Preview", async () => {
