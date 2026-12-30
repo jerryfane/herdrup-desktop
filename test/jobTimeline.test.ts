@@ -138,8 +138,20 @@ test("a job never takes another command's name", () => {
  // Started again long after: the newest start, and each job keeps the step that started it.
  const later = step("s3", 20, "Testing the relay again", `${long} --filter Relay2`);
  expect(names([relay, report("a", 2, "built", "job-1", long), later, report("b", 21, "built", "job-2", long)])).toEqual(["Testing the relay", "Testing the relay again"]);
- // One step starts one job: the second of two begun together takes the step that is left.
- expect(names([relay, report("a", 1, "built", "job-1", long), chat, report("b", 3, "built", "job-2", long)])).toEqual(["Testing the relay", "Testing the chat"]);
+ // Two starts within minutes: the second job keeps its label, though the first has claimed one of them.
+ expect(names([relay, report("a", 1, "built", "job-1", long), chat, report("b", 3, "built", "job-2", long)])).toEqual(["Testing the relay", "job-2"]);
+ // A job keeps the step that started it while it runs, whatever starts later with the same command.
+ const run = (id: string, at: number, intent: string) => step(id, at, intent, "bun run test"), told = (id: string, at: number, label: string, command = "bun run test") => report(id, at, "built", label, command);
+ expect(names([run("s1", 1, "First run"), told("a", 2, "job-1"), reply("r", 3), run("s2", 20, "Second run"), told("b", 21, "job-1"), told("c", 22, "job-2")])).toEqual(["First run", "First run", "Second run"]);
+ // The same command in the foreground of a later script started no job.
+ expect(names([all, step("s2", 20, "Committing", "cd /work\nbun run test\ngit commit -m done"), told("a", 21, "job-1")])).toEqual(["Running all tests"]);
+ // A title that is not cut: a longer command that begins the same is another one.
+ const uncut = (id: string, at: number, command: string, label = "job-1"): Entry => ({ kind: "note", id, ts_ms: at * MIN, source: "other", title: `Background job ${label} (${command})`, body: "built" });
+ expect(names([one, uncut("a", 21, "bun run test")])).toEqual(["job-1"]);
+ expect(names([step("s1", 1, "Testing into a file", "cd /work && bun run test | tail -5"), uncut("a", 2, "bun run test")])).toEqual(["Testing into a file"]);
+ // One step that starts two jobs names the first; the second does not take an older step.
+ const two = step("s2", 60, "Starting both loops", "(bun run loop-a) &\n(bun run loop-b) &"), old = step("s1", 1, "Trying loop b", "bun run loop-b");
+ expect(names([old, two, told("a", 61, "job-1", "bun run loop-a"), told("b", 61, "job-2", "bun run loop-b")])).toEqual(["Starting both loops", "job-2"]);
  // The same words for both starts: no doubt.
  expect(names([step("s1", 1, "Testing the relay", long), step("s2", 2, "Testing the relay", long), report("a", 3, "built", "job-1", long)])).toEqual(["Testing the relay"]);
 });

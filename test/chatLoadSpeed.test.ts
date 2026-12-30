@@ -435,6 +435,17 @@ test("the to-do follows the agent from topic to topic, and keeps what the reader
  scheduledTimers.at(-1)!.run();
  await settle();
  expect(doc.activeElement?.text()).toBe("2 finished topics");
+
+ // It gets another task: its bar shrinks from full, not from where it stood before it finished.
+ plan = [...plan.slice(0, 3), { phase: plan[2]!.phase, text: "One more", status: "pending" }, ...plan.slice(3)];
+ const frame = globalThis.requestAnimationFrame, frames: FrameRequestCallback[] = [];
+ globalThis.requestAnimationFrame = run => frames.push(run);
+ scheduledTimers.at(-1)!.run();
+ await settle();
+ globalThis.requestAnimationFrame = frame;
+ expect(bars()[0]).toBe("100%");
+ for (const run of frames) run(0);
+ expect(bars()[0]).toBe("67%");
 });
 
 test("opening a cached agent paints immediately without waiting for Desk.ChatTranscript and refreshes incrementally", async () => {
