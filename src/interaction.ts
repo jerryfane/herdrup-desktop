@@ -76,6 +76,7 @@ import { refreshTerminals, terminalsSupported } from "./terminals";
 import stopCircleIcon from "../third_party/phosphor/web/stop-circle-bold.svg?url";
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
 import { errorText, herdrErrorCode } from "./errors";
+import { linkOpener } from "./linkOpener";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import { parseCommentPrompt, renderCommentBubble } from "./chatCommentDisplay";
@@ -5699,8 +5700,11 @@ class Detail {
   const notice = el("p", "ci-sheet-notice"); notice.hidden = true;
   // Why the last pressed link did not open, until a link is pressed again.
   const linkNotice = el("p", "ci-sheet-notice"); linkNotice.hidden = true;
-  let linkPress = 0;
   const draw = (at: HTMLElement, text: string) => { at.textContent = text; at.hidden = !text; };
+  const openLink = linkOpener(problem => {
+   draw(linkNotice, problem);
+   if (problem) linkNotice.scrollIntoView({ block: "nearest" });
+  });
   const jobsList = el("section", "ci-sheet-jobs");
   body.append(meta, notice, linkNotice, jobsList);
   dialog.append(header, body);
@@ -5717,14 +5721,7 @@ class Detail {
    link.onclick = (event) => {
     event.preventDefault();
     const targetUrl = link.getAttribute("href");
-    if (!targetUrl) return;
-    const press = ++linkPress;
-    draw(linkNotice, "");
-    void Desk.openExternalURL(targetUrl).catch(e => {
-     if (press !== linkPress) return;
-     draw(linkNotice, errorText(e));
-     linkNotice.scrollIntoView({ block: "nearest" });
-    });
+    if (targetUrl) openLink(targetUrl);
    };
    return link;
   };

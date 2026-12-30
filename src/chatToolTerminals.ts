@@ -289,11 +289,12 @@ export class ChatToolTerminals {
  onTerminalsUpdated(scope: { machineID: string; session: string }, snapshot: { panes: TerminalPane[]; supported: boolean; error: unknown | null }) {
   if (this.disposed || !this.caps.canList) return;
   if (scope.machineID !== this.options.target.machineID || normSession(scope.session) !== normSession(this.options.target.session)) return;
-  if (snapshot.error !== null) {
-   if (this.visible) this.showGlobalNotice(`Couldn't load terminals: ${errorText(snapshot.error)}`, true, () => void this.refreshTerminals());
-   return;
-  }
-  this.applyListedTerminals(snapshot.panes, snapshot.supported);
+  this.takeList(snapshot);
+ }
+
+ private takeList(snapshot: { panes: TerminalPane[]; supported: boolean; error: unknown | null }) {
+  if (snapshot.error === null) this.applyListedTerminals(snapshot.panes, snapshot.supported);
+  else if (this.visible) this.showGlobalNotice(`Couldn't load terminals: ${errorText(snapshot.error)}`, true, () => void this.refreshTerminals());
  }
 
  applyFontSize(size: number) {
@@ -382,13 +383,16 @@ export class ChatToolTerminals {
   }
  }
 
- async refreshTerminals(): Promise<void> {
+ /** `created`: a terminal just made here. Answers to earlier requests may miss it, so it stays until
+  *  this one, asked for after it was made, says whether it is there. */
+ async refreshTerminals(created?: TerminalPane): Promise<void> {
   if (this.disposed || !this.caps.canList) return;
+  if (created) this.transientShells.set(created.paneID, created);
   const { machineID, session } = this.options.target;
   const list = await this.options.refreshList({ machineID, session: normSession(session) });
   if (this.disposed || !this.caps.canList || !list?.loaded) return;
-  if (list.error !== null) this.showGlobalNotice(`Couldn't load terminals: ${errorText(list.error)}`, true, () => void this.refreshTerminals());
-  else this.applyListedTerminals(list.panes, list.supported);
+  if (created && list.error === null) this.transientShells.delete(created.paneID);
+  this.takeList(list);
  }
 
  async createShell(): Promise<void> {
@@ -422,6 +426,7 @@ export class ChatToolTerminals {
     this.shells = [...this.shells, created];
    }
    this.selectTab(created.paneID);
+   void this.refreshTerminals(created);
    if (fellBackToDefaultFolder) {
     this.showGlobalNotice("Agent's folder no longer exists; opened in the default folder.", false);
    }

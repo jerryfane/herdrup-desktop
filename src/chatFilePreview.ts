@@ -2,6 +2,7 @@ import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { Desk } from "./mygo";
 import { errorText } from "./errors";
+import { linkOpener } from "./linkOpener";
 import { highlighted, selfCopyingCodeBlock } from "./codeBlock";
 import { codeLanguage } from "./codeHighlighter";
 import { prepareMarkdownTables } from "./markdownTable";
@@ -73,16 +74,14 @@ function formatted(text: string, onLinkProblem?: (problem: string) => void) {
   pre.replaceWith(host);
  }
  prepareMarkdownTables(body, { scroller: "chat-table", frame: "chat-table-frame", number: "chat-table-number", gain: "chat-table-gain" });
- let press = 0;
+ const open = linkOpener(problem => onLinkProblem?.(problem));
  body.addEventListener("click", event => {
   const link = (event.target as Element).closest("a");
   if (!link) return;
   event.preventDefault();
   const href = link.getAttribute("href")?.trim();
   if (!href || !/^(?:https?:\/\/|mailto:)/i.test(href)) return;
-  const mine = ++press;
-  onLinkProblem?.("");
-  void Desk.openExternalURL(href).catch(error => { if (mine === press) onLinkProblem?.(errorText(error)); });
+  open(href);
  });
  scroller.append(body);
  return scroller;
