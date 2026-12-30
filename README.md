@@ -259,6 +259,7 @@ remove both before packing again:
 
 ```bash
 export WHISPER_SOURCE=/path/to/whisper.cpp   # at the commit in speech/whisper.rev
+export TINYASR_SOURCE=/path/to/tinyasr       # at the commit in speech/tinyasr.rev; needs Rust
 export HERDRUP_SPEECH_RESOURCES=/path/to/owned/local-build-scratch/speech-windows
 bun speech/build.ts windows/amd64
 MYGO_LDFLAGS="-X main.distribution=store" bun run build -- -platform windows/amd64

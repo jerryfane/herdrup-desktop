@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,16 +87,61 @@ type dictationSession struct {
 }
 
 // Dictation runs the bundled microphone helper. On-device (the default) it
-// recognizes offline with whisper; with OpenRouter chosen in Settings, Voice
-// (voice is set), the helper records for OpenRouter while running whisper in
-// parallel for live partial text, and Finish uploads the recording to
-// OpenRouter with the person's own key so its final transcript replaces the
-// preview.
+// recognizes offline with TinyASR when the language's pack is present, or
+// whisper as the fallback while the pack downloads in the background; with
+// OpenRouter chosen in Settings, Voice (voice is set), the helper records for
+// OpenRouter while running local recognition in parallel for live partial text,
+// and Finish uploads the recording to OpenRouter with the person's own key so
+// its final transcript replaces the preview.
 type Dictation struct {
-	voice *Voice
+	voice   *Voice
+	dataDir string
+	packs   *tinyASRPackStore
 
 	mu     sync.Mutex
 	active *dictationSession
+}
+
+func (d *Dictation) packStore() *tinyASRPackStore {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.packs != nil {
+		return d.packs
+	}
+	dir := d.dataDir
+	if dir == "" {
+		dir, _ = mygo.App.Path(mygo.PathUserData)
+	}
+	if dir == "" {
+		return nil
+	}
+	d.packs = newTinyASRPackStore(dir)
+	return d.packs
+}
+
+// helperArgs builds the helper's arguments and optional context env vars for
+// one dictation session, and kicks off a background pack download on the first
+// on-device dictation when the language has a pack that is not yet on disk.
+func (d *Dictation) helperArgs(plan dictationPlan, model, locale string, vocabulary DictationVocabulary) (args []string, env []string) {
+	if plan.engine == voiceEngineOpenRouter {
+		args = append(args, "--capture")
+	}
+	if store := d.packStore(); store != nil {
+		if packPath, vadPath, lang, ok := store.ready(locale); ok {
+			args = append(args, "--tinyasr", packPath, vadPath, "--tinyasr-lang", lang)
+		} else if plan.engine == voiceEngineOnDevice {
+			store.ensureAsync(locale)
+		}
+	}
+	args = append(args, model, locale)
+	title := strings.TrimSpace(strings.TrimSpace(vocabulary.ActiveAgent) + " " + strings.TrimSpace(vocabulary.Topic))
+	if title != "" {
+		env = append(env, "HERDRUP_SPEECH_CONTEXT_TITLE="+title)
+	}
+	if len(plan.terms) > 0 {
+		env = append(env, "HERDRUP_SPEECH_CONTEXT_TERMS="+strings.Join(plan.terms, ", "))
+	}
+	return args, env
 }
 
 // Start starts dictation token and returns its engine: "on_device" or
@@ -103,7 +150,10 @@ func (d *Dictation) Start(token, locale string, vocabulary DictationVocabulary) 
 	if token == "" || len(token) > 128 {
 		return "", errors.New("invalid dictation identity")
 	}
-	plan := dictationPlan{engine: voiceEngineOnDevice}
+	plan := dictationPlan{
+		engine: voiceEngineOnDevice,
+		terms:  mergedVoiceTerms(vocabulary.ActiveAgent, vocabulary.Topic, nil, vocabulary.Terms, voiceVocabularyMaxTerms),
+	}
 	if d.voice != nil {
 		var err error
 		if plan, err = d.voice.dictationPlan(vocabulary); err != nil {
@@ -120,14 +170,16 @@ func (d *Dictation) Start(token, locale string, vocabulary DictationVocabulary) 
 	}
 	helper := filepath.Join(resources, executable)
 	model := filepath.Join(resources, "ggml-tiny.bin")
-	if plan.engine == voiceEngineOpenRouter {
-		return plan.engine, d.launch(token, plan, helper, "--capture", model, locale)
-	}
-	return plan.engine, d.launch(token, plan, helper, model, locale)
+	args, env := d.helperArgs(plan, model, locale, vocabulary)
+	return plan.engine, d.launchEnv(token, plan, env, helper, args...)
 }
 
 // launch starts the speech helper at path with args for token.
 func (d *Dictation) launch(token string, plan dictationPlan, path string, args ...string) error {
+	return d.launchEnv(token, plan, nil, path, args...)
+}
+
+func (d *Dictation) launchEnv(token string, plan dictationPlan, extraEnv []string, path string, args ...string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil {
@@ -135,6 +187,9 @@ func (d *Dictation) launch(token string, plan dictationPlan, path string, args .
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, path, args...)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 	// The helper's stderr is model diagnostics; all actionable errors arrive as
 	// structured events. Never retain audio or recognized text in a diagnostic log.
 	cmd.Stderr = io.Discard

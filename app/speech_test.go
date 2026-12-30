@@ -2,12 +2,21 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -297,5 +306,184 @@ func TestDictationOpenRouterErrorDoesNotReturnPreviewAsResult(t *testing.T) {
 	want := "recording recording(tell alpha) transcribing error(Your OpenRouter account is out of credits.) stopped"
 	if got := states(events()); got != want {
 		t.Fatalf("events = %q, want %q", got, want)
+	}
+}
+
+func gzipBytes(t *testing.T, payload []byte) (compressed []byte, sha string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	compressed = buf.Bytes()
+	sum := sha256.Sum256(compressed)
+	return compressed, hex.EncodeToString(sum[:])
+}
+
+func TestTinyASRPackForLocale(t *testing.T) {
+	cases := []struct {
+		locale   string
+		wantPack string
+		wantLang string
+		wantOK   bool
+	}{
+		{"en-US", "en-es-it-pt.tzf", "en", true},
+		{"it_IT", "en-es-it-pt.tzf", "it", true},
+		{"es", "en-es-it-pt.tzf", "es", true},
+		{"pt-BR", "en-es-it-pt.tzf", "pt", true},
+		{"fr-FR", "fr-de.tzf", "fr", true},
+		{"zh-TW", "zh.tzf", "zh-Hant", true},
+		{"zh-CN", "zh.tzf", "zh-Hans", true},
+		{"nb-NO", "nl-sv-no-da-is-af.tzf", "no-Bokmål", true},
+		{"nn-NO", "nl-sv-no-da-is-af.tzf", "no-Nynorsk", true},
+		{"eo", "", "", false},
+		{"", "", "", false},
+	}
+	for _, tc := range cases {
+		pack, lang, ok := tinyASRPackForLocale(tc.locale)
+		if ok != tc.wantOK || pack.Name != tc.wantPack || lang != tc.wantLang {
+			t.Errorf("tinyASRPackForLocale(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				tc.locale, pack.Name, lang, ok, tc.wantPack, tc.wantLang, tc.wantOK)
+		}
+		if ok && (pack.Size <= 0 || len(pack.SHA256) != 64 || !strings.HasPrefix(pack.URL, tinyASRBaseURL)) {
+			t.Errorf("pack %q has invalid pin: %+v", pack.Name, pack)
+		}
+	}
+}
+
+func TestDownloadVerifiedGzipRefusesWrongHashAndSize(t *testing.T) {
+	goodGz, goodSHA := gzipBytes(t, []byte("unpacked-model-bytes"))
+	badGz, _ := gzipBytes(t, []byte("tampered-model-bytes"))
+
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "pack.tzf")
+	spec := tinyASRFile{Name: "pack.tzf", URL: srv.URL + "/pack.tzf.gz", Size: int64(len(goodGz)), SHA256: goodSHA}
+
+	// Wrong hash (same or different size): refused, no destination or temp file left behind.
+	body = badGz
+	if err := downloadVerifiedGzip(context.Background(), srv.Client(), spec, dest); err == nil {
+		t.Fatal("expected checksum/size error for tampered payload")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("leftover files after failed download: %v", entries)
+	}
+
+	// Truncated response: refused.
+	body = goodGz[:len(goodGz)-4]
+	if err := downloadVerifiedGzip(context.Background(), srv.Client(), spec, dest); err == nil {
+		t.Fatal("expected error for truncated payload")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("destination exists after truncated download: %v", err)
+	}
+
+	// Exact pinned bytes: accepted and atomically renamed into place.
+	body = goodGz
+	if err := downloadVerifiedGzip(context.Background(), srv.Client(), spec, dest); err != nil {
+		t.Fatalf("valid download failed: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "unpacked-model-bytes" {
+		t.Fatalf("unpacked file = %q, %v", got, err)
+	}
+}
+
+func TestDictationFallsBackToWhisperUntilPackReady(t *testing.T) {
+	vadGz, vadSHA := gzipBytes(t, []byte("vad-data"))
+	packGz, packSHA := gzipBytes(t, []byte("pack-data"))
+
+	var failPack atomic.Bool
+	failPack.Store(true)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/silero_vad.onnx.gz":
+			_, _ = w.Write(vadGz)
+		case "/en-es-it-pt.tzf.gz":
+			if failPack.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write(packGz)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	store := &tinyASRPackStore{
+		dir:    filepath.Join(t.TempDir(), "speech", "tinyasr"),
+		client: srv.Client(),
+		vadFile: tinyASRFile{
+			Name:   "silero_vad.onnx",
+			URL:    srv.URL + "/silero_vad.onnx.gz",
+			Size:   int64(len(vadGz)),
+			SHA256: vadSHA,
+		},
+		lookup: func(locale string) (tinyASRFile, string, bool) {
+			if locale == "it-IT" {
+				return tinyASRFile{
+					Name:   "en-es-it-pt.tzf",
+					URL:    srv.URL + "/en-es-it-pt.tzf.gz",
+					Size:   int64(len(packGz)),
+					SHA256: packSHA,
+				}, "it", true
+			}
+			return tinyASRFile{}, "", false
+		},
+		inFlight: map[string]bool{},
+	}
+	d := &Dictation{packs: store}
+	plan := dictationPlan{engine: voiceEngineOnDevice, terms: []string{"Alpha", "HerdrUp"}}
+	vocab := DictationVocabulary{ActiveAgent: "Alpha", Topic: "Deploy"}
+
+	// Unsupported language: uses whisper and makes no download requests.
+	args, _ := d.helperArgs(plan, "/res/ggml-tiny.bin", "eo", vocab)
+	store.wg.Wait()
+	if slices.Contains(args, "--tinyasr") || hits.Load() != 0 {
+		t.Fatalf("unsupported language got args=%v hits=%d", args, hits.Load())
+	}
+
+	// First dictation in Italian: falls back to whisper while background download runs (and fails on 502).
+	args, _ = d.helperArgs(plan, "/res/ggml-tiny.bin", "it-IT", vocab)
+	if slices.Contains(args, "--tinyasr") {
+		t.Fatalf("first dictation should fall back to whisper, got args=%v", args)
+	}
+	store.wg.Wait()
+
+	// Next dictation after failed download: still falls back to whisper, and retries the download once.
+	failPack.Store(false)
+	args, _ = d.helperArgs(plan, "/res/ggml-tiny.bin", "it-IT", vocab)
+	if slices.Contains(args, "--tinyasr") {
+		t.Fatalf("dictation while retry runs should still fall back to whisper, got args=%v", args)
+	}
+	store.wg.Wait()
+
+	// Subsequent dictation: pack and VAD are on disk, so TinyASR is used with context env vars.
+	args, env := d.helperArgs(plan, "/res/ggml-tiny.bin", "it-IT", vocab)
+	wantArgs := []string{
+		"--tinyasr",
+		filepath.Join(store.dir, "en-es-it-pt.tzf"),
+		filepath.Join(store.dir, "silero_vad.onnx"),
+		"--tinyasr-lang", "it",
+		"/res/ggml-tiny.bin", "it-IT",
+	}
+	if !slices.Equal(args, wantArgs) {
+		t.Fatalf("args = %v, want %v", args, wantArgs)
+	}
+	if !slices.Contains(env, "HERDRUP_SPEECH_CONTEXT_TITLE=Alpha Deploy") ||
+		!slices.Contains(env, "HERDRUP_SPEECH_CONTEXT_TERMS=Alpha, HerdrUp") {
+		t.Fatalf("env = %v", env)
 	}
 }
