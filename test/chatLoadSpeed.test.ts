@@ -411,10 +411,13 @@ test("the to-do follows the agent from topic to topic, and keeps what the reader
  headings()[2]!.click();
  expect(shown()[1]).toEqual(["Step 1", "Step 4"]);
 
+ // He stands on it with the keyboard while the agent goes on.
+ headings()[2]!.focus();
  plan = plan.map((item, i) => i === 0 ? { ...item, status: "completed" } : i === 1 ? { ...item, status: "in_progress" } : item);
  scheduledTimers.at(-1)!.run();
  await settle();
  expect(shown()).toEqual([["Two2 left", "Three1 left"], ["Step 2", "Step 3", "Step 4"]]);
+ expect(doc.activeElement).toBe(headings()[1]);
  expect(card().text()).toContain("1 finished topic");
 });
 

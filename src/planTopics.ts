@@ -38,11 +38,12 @@ const choices = new WeakMap<HTMLElement, Map<string, boolean>>();
 const progress = new WeakMap<HTMLElement, Map<string, number>>();
 const STATES: Record<string, string> = { completed: "Done", in_progress: "In progress", blocked: "Blocked" };
 
-/** `previous` is the card this one replaces: the same session's keeps what the reader opened. */
+/** Draws into `previous` when it is the same session's: what the reader opened stays, and so does the
+ *  line the keyboard stands on. */
 export function renderPlanTopics(items: readonly PlanItem[], session: string, previous: HTMLElement | null): HTMLElement {
  const signature = JSON.stringify([session, items]);
  if (previous?.dataset.signature === signature) return previous;
- const card = el("section", "chat-plan chat-message"), same = previous?.dataset.session === session ? previous : null;
+ const same = previous?.dataset.session === session ? previous : null, card = same ?? el("section", "chat-plan chat-message");
  card.dataset.signature = signature; card.dataset.session = session;
  const chosen = (same && choices.get(same)) ?? new Map<string, boolean>(), before = same && progress.get(same), now = new Map<string, number>();
  choices.set(card, chosen); progress.set(card, now);
@@ -54,10 +55,8 @@ export function renderPlanTopics(items: readonly PlanItem[], session: string, pr
   press.type = "button"; press.dataset.key = key;
   press.setAttribute("aria-expanded", String(open)); press.setAttribute("aria-label", label);
   press.onclick = () => {
-   // draw() replaces the button; focus moves to its replacement (#132).
-   const from = card.getBoundingClientRect().height, focused = document.activeElement === press;
+   const from = card.getBoundingClientRect().height;
    chosen.set(key, !open); draw(); animateHeight(card, from, "quick");
-   if (focused) [...card.querySelectorAll<HTMLElement>("button")].find(other => other.dataset.key === key)?.focus({ preventScroll: true });
   };
   return press;
  };
@@ -104,7 +103,11 @@ export function renderPlanTopics(items: readonly PlanItem[], session: string, pr
    box.append(...fold("finished", going.length ? `${finished.length} finished ${finished.length === 1 ? "topic" : "topics"}` : "Show them", rows));
    parts.push(box);
   }
+  // Every button is drawn anew; focus moves to its replacement (#132).
+  const buttons = () => [...card.querySelectorAll<HTMLElement>("button")];
+  const held = buttons().find(button => button === document.activeElement)?.dataset.key;
   card.replaceChildren(...parts);
+  if (held !== undefined) buttons().find(button => button.dataset.key === held)?.focus({ preventScroll: true });
  };
  draw(); return card;
 }

@@ -34,6 +34,8 @@ test("helpers share one card where the first message came in, until the chat say
 test("a card knows which of its helpers still work, also a helper's helper", () => {
  const entries = [said("a", 1, "Scout", "One"), said("b", 2, "Writer", "Two"), said("c", 3, "Old", "Three")];
  expect(teams(entries, [helper("Scout", "completed"), helper("Lead.Writer", "running")])[0]!.helpers.map(one => one.status)).toEqual(["completed", "running", undefined]);
+ // Another helper's own "Scout" is not this one.
+ expect(teams(entries, [helper("Scout", "running"), helper("Lead.Scout", "completed")])[0]!.helpers[0]!.status).toBe("running");
 });
 
 test("a notice only the agent needed reads as one line", () => {

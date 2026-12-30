@@ -84,6 +84,9 @@ test("the short text shows a match only where it is the same one (#1645)", () =>
 test("Find reads a folded message's whole text once, not its short one too (#1684, #1639)", () => {
  const row = parse(`<div><div class="chat-agent-text"><span class="chat-agent-preview">the build…</span><div class="chat-markdown"><p>the build is green now</p></div></div></div>`);
  expect(findText(row as unknown as Node).text).toBe("the build is green now");
+ // A helper's line on its card: the last message again, and its state in a word nobody sees.
+ const helper = parse(`<details><summary><b>Scout</b><span class="chat-team-state">finished</span><span class="chat-team-last">All green</span></summary><div class="chat-team-body"><p>All green</p></div></details>`);
+ expect(findText(helper as unknown as Node).text.match(/All green|finished/g)).toEqual(["All green"]);
 });
 
 test("Find searches a formula's visible glyphs, not KaTeX's hidden MathML copy or a running step list", () => {
