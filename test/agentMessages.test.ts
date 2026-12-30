@@ -84,7 +84,8 @@ test("a message that is only a picture is shown, and one that draws nothing says
   const node = renderAgentMessages(row, view({ loaded: id => full(id, "![](x.png)"), markdown: () => { const box = document.createElement("div"); box.append(...inside.map(tag => document.createElement(tag))); return box; } }));
   return [find(node, "chat-agent-text")[0]!.hidden, find(node, "chat-agent-note")[0]!.textContent];
  };
- expect([drawn("img"), drawn()]).toEqual([[false, ""], [true, "This message cannot be shown here."]]);
+ const nothing = [true, "This message cannot be shown here."];
+ expect([drawn("img"), drawn("hr"), drawn(), drawn("p")]).toEqual([[false, ""], [false, ""], nothing, nothing]);
 });
 
 test("Show more reads a cut message whole, Show less folds it, and a failed read says why", async () => {
@@ -361,7 +362,7 @@ test("a background job's line says how it ended, and claims nothing its note doe
  expect(job(one, `${lead}exit 0`)).toEqual(["Background job finished", "done"]);
  expect(job(one, `${lead}exit 0\nexit 1\nOutput: local://1.log`)).toEqual(["Background job finished", "done"]);
  expect(job(one, `${lead}exit 101\nerror\nOutput: proc://a/streams/0`)).toEqual(["Background job failed", "failed"]);
- for (const end of ["timed out after 6s", "timed out after 1800s", "killed by TERM", "killed by KILL"]) expect(job(one, `${lead}${end}\nhalf\nOutput: local://1.log`)).toEqual(["Background job failed", "failed"]);
+ for (const end of ["timed out after 6s", "timed out after 1800s", "killed by TERM", "killed by KILL", "killed by RTMIN+1"]) expect(job(one, `${lead}${end}\nhalf\nOutput: local://1.log`)).toEqual(["Background job failed", "failed"]);
  expect(job(one, `${lead}cancelled\nOutput: proc://a/streams/0`)).toEqual(["Background job stopped", "unknown"]);
  expect(job(one, `${lead}timed out after 3 tries\nOutput: local://1.log`)).toEqual(["Background job ended", "unknown"]);
  // Without that last line, the first one is what the command itself wrote.

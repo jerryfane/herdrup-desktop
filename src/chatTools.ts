@@ -586,7 +586,6 @@ export class ChatTools {
  }
 
  private useFileViewer(tab: Extract<PanelTab, { kind: "file" }>, viewer: ChatFileViewer) {
-  setActiveChatFileToken(this.viewToken);
   setActiveCommentSender(this.actions.sendComment ?? null);
   tab.viewer = viewer;
   viewer.onControlsChanged(() => {
@@ -623,6 +622,7 @@ export class ChatTools {
   };
   this.openTabs.push(created);
   if (kept) {
+   setActiveChatFileToken(this.viewToken);
    this.useFileViewer(created, kept.viewer);
    kept.viewer.resume?.(bound);
   }
