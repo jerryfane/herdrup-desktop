@@ -363,6 +363,36 @@ test("claude recovery does not move someone already typing in the terminal, but 
  expect(statusEl().text().trim()).toBe("");
 });
 
+test("recovery on a new session shows only that session, with what belonged to the old one gone (#1435)", async () => {
+ let answer = () => pageJSON({ session_id: "old", entries: [{ id: "o1", kind: "reply", text: "Old session reply.", ts_ms: 1_700_000_000_000 }] });
+ await openAgent("p-claude-rollover", { harness: "claude", transcriptClaude: true }, {
+  "Desk.ChatTranscript": () => answer(),
+  "Desk.ChatPrompt": () => JSON.stringify({ delivery: "submitted" }),
+ });
+ expect(bodyEl().dataset.mode).toBe("chat");
+ expect(detail.all().some(n => n.text().includes("Old session reply."))).toBe(true);
+ const composer = detail.all().find(n => n.className.split(" ").includes("chat-input"))!;
+ composer.value = "sent to the old session";
+ composer.dispatchEvent(new Event("input"));
+ composer.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+ await settle();
+ const sending = () => detail.all().some(n => n.className.split(" ").includes("chat-outgoing"));
+ expect(sending()).toBe(true);
+
+ answer = () => { throw new Error("herdr: transcript_unsupported: session restarted"); };
+ fireTimer(activeTimers(1000).at(-1)!);
+ await settle();
+ expect(bodyEl().dataset.mode).toBe("terminal");
+
+ answer = () => pageJSON({ after: "n1", session_id: "new", entries: [{ id: "n1", kind: "reply", text: "New session reply.", ts_ms: 1_700_000_100_000 }] });
+ fireTimer(activeTimers(CHAT_RECOVERY_INTERVAL_MS)[0]!);
+ await settle();
+ expect(bodyEl().dataset.mode).toBe("chat");
+ expect(detail.all().some(n => n.text().includes("New session reply."))).toBe(true);
+ expect(detail.all().some(n => n.text().includes("Old session reply."))).toBe(false);
+ expect(sending()).toBe(false);
+});
+
 test("codex recovery pauses while hidden and wakes on status change when visible", async () => {
  let attempt = 0;
  await openAgent("p-codex-wake", { harness: "codex", transcriptCodex: true }, {

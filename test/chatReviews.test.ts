@@ -402,6 +402,25 @@ function holdTimers() {
 
 const reviewSheet = () => doc.body.all().find(n => n.tagName === "dialog" && n.classList.contains("review-sheet"));
 
+test("a running review's sheet says what the agent is doing while no step runs (#1477)", async () => {
+ const running: TranscriptReview = {
+  run_id: "run-5", repo: "jerryfane/herdr", pull_request: 5, status: "running", location: "remote",
+  requested_ms: Date.now() - 10_000, has_transcript: true,
+ };
+ const { root } = await mountChatWithReviews([running], () => JSON.stringify({
+  after: "c1", session_id: "run-5", working: { tool: "bash", intent: "Running the relay tests" },
+  entries: [{ kind: "step", id: "s1", ts_ms: 1000, tool: "read", intent: "Reading the diff", status: "ok" }],
+ }));
+ try {
+  root.all().find(n => n.classList.contains("chat-review-row"))!.click();
+  await settle();
+  expect(reviewSheet()!.all().find(n => n.classList.contains("chat-work-simple-text"))?.text()).toBe("Running the relay tests");
+  reviewSheet()!.close();
+ } finally {
+  pageMod.closeInteraction();
+ }
+});
+
 test("a finished review's sheet reads again, so a final export served later shows its verdict", async () => {
  const finished: TranscriptReview = {
   run_id: "run-9", repo: "jerryfane/herdr", pull_request: 9, status: "approved", location: "local",

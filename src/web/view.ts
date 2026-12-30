@@ -2,6 +2,7 @@
 // gave it (link.agents), for the Desk methods outside desk.ts (gram.ts's composer attachments).
 
 import type { GuestShareDetails } from "../mygo";
+import type { WireFile } from "./gramInbox";
 
 /** The fields of herdr's agent.list agent these readers use (herdrapi.AgentInfo): terminal_id is a
  *  folder share member's identity, a pane id only where it shows. */
@@ -22,8 +23,8 @@ export interface GuestView {
  memberTerminal?: string;
  /** Server advertised `capabilities.guest_tools` for this guest view (set by guestChatAvailable). */
  guestTools?: boolean;
- /** Non-expired Gram attachment message IDs listed for this view (interaction.gramAttachments). */
- gramAttachments?: Set<string>;
+ /** The files of the non-expired Gram attachments listed for this view, by message id (interaction.gramAttachments). */
+ gramAttachments?: Map<string, WireFile>;
 }
 
 /** desk_interaction.go errNoMemberTerminal. */

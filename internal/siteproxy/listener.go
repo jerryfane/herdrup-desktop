@@ -33,7 +33,8 @@ const (
 	cookieTokenHeader        = "X-Herdrup-Cookie-Token"
 	maxCookieAssignmentBytes = 8 << 10  // 8 KiB max single document.cookie write
 	maxProxyRequestBody      = 10 << 20 // 10 MiB (SITE-API.md)
-	maxAggregateBodyBytes    = 32 << 20 // 32 MiB aggregate in-flight body cap across concurrent requests
+	bodyUnitBytes            = 1 << 20  // Request bodies reserve memory in units of 1 MiB
+	maxBodyUnits             = 32       // 32 MiB of request bodies per tab at once; further ones wait
 	maxConcurrentConns       = 32       // Max concurrent TCP connections per per-tab loopback listener
 	maxWSFrameBytes          = 4 << 20  // 4 MiB (SITE-API.md)
 	htmlHeadInspectLimit     = 8 << 10  // Inspect up to 8 KiB prefix for <head>/<!doctype> before streaming
@@ -48,10 +49,6 @@ const (
 type TabOptions struct {
 	PaneID string
 	SiteID string
-	// UpstreamHost is the optional host:port label of the upstream site
-	// (e.g. "localhost:8000") used to rewrite Origin and Referer headers.
-	// When empty, NewTabProxy resolves it via Backend.ListSites.
-	UpstreamHost string
 	// AppOrigin is the exact origin of the hosting app window (e.g. "mygo://app"
 	// or "http://127.0.0.1:5173"). Used for frame-ancestors and helper postMessage.
 	AppOrigin string
@@ -63,8 +60,6 @@ type TabOptions struct {
 	// served by this TabProxy. loadID is a monotonically increasing per-tab
 	// document load number also embedded in any injected helper script.
 	OnNavigate func(tabID, path string, loadID uint64)
-	// cookieHost is the host of a public website, whose cookies may name a domain.
-	cookieHost string
 }
 
 // TabHandle is the metadata returned to the UI when a local site tab is opened.
@@ -125,17 +120,53 @@ type TabProxy struct {
 	docLoadSeq     atomic.Uint64
 	jar            *tabCookieJar
 
-	backend Backend
+	backend TabBackend
 	ln      net.Listener
 	srv     *http.Server
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	closeOnce    sync.Once
-	inFlightBody atomic.Int64
-	wsMu         sync.Mutex
-	wsConns      map[*websocket.Conn]struct{}
+	closeOnce sync.Once
+	bodies    bodyBudget
+	wsMu      sync.Mutex
+	wsConns   map[*websocket.Conn]struct{}
+}
+
+// bodyBudget bounds the request bodies one tab holds in memory. A body that does not
+// fit waits for its turn; only one takes units at a time, so two cannot block each other.
+type bodyBudget struct {
+	turn  chan struct{}
+	units chan struct{}
+}
+
+func newBodyBudget() bodyBudget {
+	return bodyBudget{turn: make(chan struct{}, 1), units: make(chan struct{}, maxBodyUnits)}
+}
+
+// acquire reserves n units, at most maxBodyUnits. It returns false when ctx ends first.
+func (b bodyBudget) acquire(ctx context.Context, n int) bool {
+	select {
+	case b.turn <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	defer func() { <-b.turn }()
+	for taken := range n {
+		select {
+		case b.units <- struct{}{}:
+		case <-ctx.Done():
+			b.release(taken)
+			return false
+		}
+	}
+	return true
+}
+
+func (b bodyBudget) release(n int) {
+	for range n {
+		<-b.units
+	}
 }
 
 // limitListener caps concurrent accepted TCP connections on the loopback listener.
@@ -170,11 +201,16 @@ func (c *limitConn) Close() error {
 	return err
 }
 
-// NewTabProxy starts an ephemeral loopback listener on 127.0.0.1:0 for one tab.
+// NewTabProxy starts an ephemeral loopback listener on 127.0.0.1:0 for one tab of an agent's site.
 func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	if backend == nil {
 		return nil, errors.New("siteproxy: nil backend")
 	}
+	return newTabProxy(backend, opts, resolveUpstreamOrigin(backend, opts.PaneID, opts.SiteID), "")
+}
+
+// newTabProxy: cookieHost is the host of a public website, whose cookies may name a domain.
+func newTabProxy(backend TabBackend, opts TabOptions, upstreamOrigin, cookieHost string) (*TabProxy, error) {
 	if strings.TrimSpace(opts.PaneID) == "" || strings.TrimSpace(opts.SiteID) == "" {
 		return nil, errors.New("siteproxy: pane_id and site_id are required")
 	}
@@ -182,8 +218,6 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	upstreamOrigin := resolveUpstreamOrigin(backend, opts.PaneID, opts.SiteID, opts.UpstreamHost)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -217,9 +251,10 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 		ctx:            ctx,
 		cancel:         cancel,
 		wsConns:        make(map[*websocket.Conn]struct{}),
+		bodies:         newBodyBudget(),
 	}
 
-	p.jar.publicHost = opts.cookieHost
+	p.jar.publicHost = cookieHost
 
 	limitedLn := newLimitListener(ln, maxConcurrentConns)
 	p.ln = limitedLn
@@ -234,13 +269,7 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	return p, nil
 }
 
-func resolveUpstreamOrigin(backend Backend, paneID, siteID, hostHint string) string {
-	if h := strings.TrimSpace(hostHint); h != "" {
-		if strings.HasPrefix(h, "http://") || strings.HasPrefix(h, "https://") {
-			return strings.TrimRight(h, "/")
-		}
-		return "http://" + h
-	}
+func resolveUpstreamOrigin(backend Backend, paneID, siteID string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	res, err := backend.ListSites(ctx, paneID)
@@ -525,7 +554,8 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	isDocLoad := isDocumentLoadRequest(r)
+	dest := requestDest(r)
+	isDocLoad := isDocumentDest(dest)
 	isDownload := r.URL.Query().Get("_herdrup_download") == "1"
 	reqPath := r.URL.RequestURI()
 	if isDownload {
@@ -553,11 +583,21 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
 	}
 	var bodyB64 *string
+	bodyUnits := 0
 
-	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if r.ContentLength != 0 && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if r.ContentLength > maxProxyRequestBody {
 			reportDoc()
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		size := r.ContentLength
+		if size < 0 { // not known before it is read
+			size = maxProxyRequestBody
+		}
+		bodyUnits = int((size + bodyUnitBytes - 1) / bodyUnitBytes)
+		if !p.bodies.acquire(reqCtx, bodyUnits) {
+			http.Error(w, "request canceled", http.StatusServiceUnavailable)
 			return
 		}
 		rc := http.NewResponseController(w)
@@ -566,6 +606,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		rawBody, err := io.ReadAll(limited)
 		_ = rc.SetReadDeadline(time.Time{})
 		if err != nil {
+			p.bodies.release(bodyUnits)
 			if reqCtx.Err() == nil {
 				reportDoc()
 			}
@@ -573,19 +614,12 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(rawBody) > maxProxyRequestBody {
+			p.bodies.release(bodyUnits)
 			reportDoc()
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		if len(rawBody) > 0 {
-			n := int64(len(rawBody))
-			if p.inFlightBody.Add(n) > maxAggregateBodyBytes {
-				p.inFlightBody.Add(-n)
-				reportDoc()
-				http.Error(w, "too many in-flight request bodies", http.StatusServiceUnavailable)
-				return
-			}
-			defer p.inFlightBody.Add(-n)
 			enc := base64.StdEncoding.EncodeToString(rawBody)
 			bodyB64 = &enc
 		}
@@ -599,8 +633,10 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Headers:    headers,
 		BodyBase64: bodyB64,
 		Download:   isDownload,
-		Document:   isDocLoad,
+		Dest:       dest,
 	})
+	// The site has the body once it answers: a long answer must not hold up other uploads.
+	p.bodies.release(bodyUnits)
 	if err != nil {
 		// A canceled request is a load the browser gave up: the old page stays.
 		if reqCtx.Err() == nil {
@@ -830,10 +866,6 @@ func (p *TabProxy) streamHTMLWithHelper(
 		defer closeDec()
 	}
 
-	p.writeHTMLWithHelper(w, reader, status, scriptNonce, loadID)
-}
-
-func (p *TabProxy) writeHTMLWithHelper(w http.ResponseWriter, reader io.Reader, status int, scriptNonce string, loadID uint64) {
 	helper := buildHelperScript(p.appOrigin, p.cookieToken, scriptNonce, loadID)
 	flusher, canFlush := w.(http.Flusher)
 
@@ -884,20 +916,25 @@ func (p *TabProxy) writeHTMLWithHelper(w http.ResponseWriter, reader io.Reader, 
 	}
 }
 
-// isDocumentLoadRequest reports whether r is a real frame/document load rather
-// than a subresource or script-driven fetch (fetch, XMLHttpRequest, htmx, Turbo).
-// When Sec-Fetch-Dest is present, only iframe, frame, and document qualify.
-// When Sec-Fetch-Dest is absent (some WebKit requests), Accept must name
-// text/html and neither X-Requested-With nor HX-Request may be set.
-func isDocumentLoadRequest(r *http.Request) bool {
+// requestDest returns the request's Sec-Fetch-Dest. When that is absent (some
+// WebKit requests), a request whose Accept names text/html counts as a document,
+// unless X-Requested-With or HX-Request says that a script made it.
+func requestDest(r *http.Request) string {
 	if dest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest"))); dest != "" {
-		return dest == "iframe" || dest == "frame" || dest == "document"
+		return dest
 	}
-	if strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" ||
-		strings.TrimSpace(r.Header.Get("HX-Request")) != "" {
-		return false
+	if strings.TrimSpace(r.Header.Get("X-Requested-With")) == "" &&
+		strings.TrimSpace(r.Header.Get("HX-Request")) == "" &&
+		strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
+		return "document"
 	}
-	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
+	return ""
+}
+
+// isDocumentDest reports whether a response for dest is a real frame/document load rather
+// than a subresource or script-driven fetch (fetch, XMLHttpRequest, htmx, Turbo).
+func isDocumentDest(dest string) bool {
+	return dest == "iframe" || dest == "frame" || dest == "document"
 }
 
 func isAttachmentDisposition(cd string) bool {
@@ -1627,11 +1664,7 @@ func buildHelperScript(appOrigin, cookieToken, scriptNonce string, loadID uint64
 	cookieTokenJSON, _ := json.Marshal(cookieToken)
 	cookiePathJSON, _ := json.Marshal(cookieAPIPath)
 	cookieHdrJSON, _ := json.Marshal(cookieTokenHeader)
-	nonceAttr := ""
-	if scriptNonce != "" {
-		nonceAttr = ` nonce="` + scriptNonce + `"`
-	}
-	script := fmt.Sprintf(`<script%s>(function(){
+	script := fmt.Sprintf(`<script nonce="%s">(function(){
 if(window.__herdrupHelperInstalled)return;
 try{Object.defineProperty(window,"__herdrupHelperInstalled",{value:true,writable:false,configurable:false});}catch(_){window.__herdrupHelperInstalled=true;}
 const APP_ORIGIN=%s;
@@ -1785,6 +1818,6 @@ window.addEventListener("scroll",function(){
   try{window.parent.postMessage({type:"herdrup-page-scrolled"},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
  });
 },{passive:true,capture:true});
-})();</script>`, nonceAttr, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON), loadID)
+})();</script>`, scriptNonce, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON), loadID)
 	return []byte(script)
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -41,8 +42,18 @@ func (m *Manager) OpenPublicTab(origin string, opts TabOptions) (TabHandle, erro
 		ResponseHeaderTimeout: 20 * time.Second, IdleConnTimeout: idleTimeout,
 		MaxConnsPerHost: maxConcurrentConns, ForceAttemptHTTP2: true,
 	}
-	opts.UpstreamHost, opts.SiteID, opts.cookieHost, opts.InjectPicker = origin, origin, strings.ToLower(u.Hostname()), true
-	return m.OpenTab(&publicSite{origin: origin, transport: transport}, opts)
+	proxy, err := newPublicTab(u, transport, opts)
+	if err != nil {
+		return TabHandle{}, err
+	}
+	return m.register(proxy), nil
+}
+
+// newPublicTab starts the tab of the website at origin, which is only a scheme and a host.
+func newPublicTab(origin *url.URL, transport *http.Transport, opts TabOptions) (*TabProxy, error) {
+	site := &publicSite{origin: origin.Scheme + "://" + origin.Host, transport: transport}
+	opts.SiteID, opts.InjectPicker = site.origin, true
+	return newTabProxy(site, opts, site.origin, strings.ToLower(origin.Hostname()))
 }
 
 var specialNetworks = [...]netip.Prefix{
@@ -68,7 +79,7 @@ func publicIP(addr netip.Addr) bool {
 	return true
 }
 
-// publicSite is the Backend of one public website. The TabProxy treats it like
+// publicSite is the TabBackend of one public website. The TabProxy treats it like
 // any other site: what a preview may not do is refused or filtered here.
 type publicSite struct {
 	origin    string
@@ -77,14 +88,12 @@ type publicSite struct {
 
 const publicSiteCSP = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
 
-var errPublicSite = errors.New("siteproxy: a public website has no ports")
-
-func (s *publicSite) ListSites(context.Context, string) (ListResult, error) {
-	return ListResult{}, errPublicSite
-}
-
-func (s *publicSite) OpenPort(context.Context, string, uint16) (OpenPortResult, error) {
-	return OpenPortResult{}, errPublicSite
+// publicSiteHeaders are the limits of a preview: on every answer, also a refusal.
+var publicSiteHeaders = []SiteHeader{
+	{Name: "Cache-Control", Value: "no-store"},
+	{Name: "Referrer-Policy", Value: "no-referrer"},
+	{Name: "Permissions-Policy", Value: "camera=(), microphone=(), geolocation=(), display-capture=(), payment=()"},
+	{Name: "Content-Security-Policy", Value: publicSiteCSP},
 }
 
 func (s *publicSite) OpenWS(context.Context, WSOpenParams) (WSTunnel, error) {
@@ -103,6 +112,9 @@ func (s *publicSite) HTTPStream(ctx context.Context, params HTTPStreamParams) (H
 	if params.Method != http.MethodGet && params.Method != http.MethodHead && params.Method != http.MethodPost {
 		return refusePublic("Unsupported website request.", http.StatusMethodNotAllowed, nil), nil
 	}
+	if params.Dest == "serviceworker" {
+		return refuseServiceWorker(), nil
+	}
 	var body io.Reader
 	if params.BodyBase64 != nil {
 		raw, err := base64.StdEncoding.DecodeString(*params.BodyBase64)
@@ -118,7 +130,7 @@ func (s *publicSite) HTTPStream(ctx context.Context, params HTTPStreamParams) (H
 	for _, h := range params.Headers {
 		switch h.Name {
 		case "service-worker":
-			return refusePublic("Service workers are unavailable in previews.", http.StatusForbidden, nil), nil
+			return refuseServiceWorker(), nil
 		case "accept", "accept-language", "content-type", "range", "origin", "referer", "user-agent", "cookie":
 			upstream.Header.Add(h.Name, h.Value)
 		}
@@ -131,13 +143,7 @@ func (s *publicSite) HTTPStream(ctx context.Context, params HTTPStreamParams) (H
 		return refusePublic("Couldn't load this website. Check the address or open it in a separate window.", http.StatusBadGateway, nil), nil
 	}
 	cookies := resp.Header.Values("Set-Cookie")
-	headers := []SiteHeader{
-		{Name: "Cache-Control", Value: "no-store"},
-		{Name: "Referrer-Policy", Value: "no-referrer"},
-		{Name: "Permissions-Policy", Value: "camera=(), microphone=(), geolocation=(), display-capture=(), payment=()"},
-		{Name: "Content-Security-Policy", Value: publicSiteCSP},
-	}
-	headers = appendSiteHeaders(headers, "Set-Cookie", cookies)
+	headers := appendSiteHeaders(slices.Clone(publicSiteHeaders), "Set-Cookie", cookies)
 	if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_ = resp.Body.Close()
 		next, err := upstream.URL.Parse(loc)
@@ -151,7 +157,7 @@ func (s *publicSite) HTTPStream(ctx context.Context, params HTTPStreamParams) (H
 		headers = append(headers, SiteHeader{Name: "Location", Value: next.String()})
 		return &publicStream{status: resp.StatusCode, headers: headers, body: http.NoBody}, nil
 	}
-	if params.Document && (resp.Header.Get("X-Frame-Options") != "" || strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Content-Security-Policy"), ";")), "frame-ancestors")) {
+	if isDocumentDest(params.Dest) && (resp.Header.Get("X-Frame-Options") != "" || strings.Contains(strings.ToLower(strings.Join(resp.Header.Values("Content-Security-Policy"), ";")), "frame-ancestors")) {
 		_ = resp.Body.Close()
 		return refusePublic("This website restricts embedded previews. Open it in a separate window to continue.", http.StatusForbidden, cookies), nil
 	}
@@ -171,11 +177,15 @@ func appendSiteHeaders(headers []SiteHeader, name string, values []string) []Sit
 // refusePublic answers with a line of text instead of the site. Cookies the site
 // set with the refused response are kept.
 func refusePublic(message string, status int, cookies []string) *publicStream {
-	headers := []SiteHeader{
-		{Name: "Content-Type", Value: "text/plain; charset=utf-8"},
-		{Name: "X-Content-Type-Options", Value: "nosniff"},
-	}
+	headers := append(slices.Clone(publicSiteHeaders),
+		SiteHeader{Name: "Content-Type", Value: "text/plain; charset=utf-8"},
+		SiteHeader{Name: "X-Content-Type-Options", Value: "nosniff"},
+	)
 	return &publicStream{status: status, headers: appendSiteHeaders(headers, "Set-Cookie", cookies), body: io.NopCloser(strings.NewReader(message + "\n"))}
+}
+
+func refuseServiceWorker() *publicStream {
+	return refusePublic("Service workers are unavailable in previews.", http.StatusForbidden, nil)
 }
 
 type publicStream struct {

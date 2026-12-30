@@ -730,7 +730,10 @@ describe("ChatToolTerminals", () => {
   let mode: "missing" | "denied" = "missing";
   handlers = {
    "Desk.Terminals": () => ({
-    panes: [{ paneID: "pane-other", label: "Other", cwd: "/work/other" }],
+    panes: [
+     { paneID: "pane-other", label: "Other", cwd: "/work/other" },
+     ...(calls.some(c => c.method === "Desk.CreateTerminal" && c.args[1] === "") ? [{ paneID: "pane-fallback", label: "Terminal 1" }] : []),
+    ],
     supported: true,
    }),
    "Desk.OpenCreation": () => undefined,
@@ -936,6 +939,49 @@ describe("ChatToolTerminals", () => {
   await settle();
   const tabs = (ctrl.element as unknown as FakeElement).all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
   expect(tabs).toEqual(["__agent__", "pane-build", "pane-new"]);
+  ctrl.dispose();
+ });
+
+ test("a terminal created here stays while the list asked for before it answers, and goes once a later list lacks it", async () => {
+  const build = { paneID: "pane-build", label: "Build" }, fresh = { paneID: "pane-new", label: "Terminal 1" };
+  const slow = Promise.withResolvers<{ panes: TerminalPane[]; supported: boolean }>(), later = Promise.withResolvers<{ panes: TerminalPane[]; supported: boolean }>();
+  const answers = [slow.promise, later.promise];
+  handlers = {
+   "Desk.Terminals": () => answers.shift() ?? { panes: [build], supported: true },
+   "Desk.OpenCreation": () => undefined,
+   "Desk.CreateTerminal": () => ({ phase: "started", terminal: fresh, message: "" }),
+   "Desk.CloseCreation": () => undefined,
+   "Desk.OpenTerminalView": () => ({ paneID: "pane-new" }),
+   "Desk.StartTerminal": () => undefined,
+   "Desk.CloseAgentView": () => undefined,
+  };
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {}, refreshList,
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  lists.onChange(({ scope, snapshot }) => ctrl.onTerminalsUpdated(scope, snapshot));
+  ctrl.setVisible(true);
+  await settle();
+  await ctrl.createShell();
+  expect(ctrl.selectedTerminalID).toBe("pane-new");
+  slow.resolve({ panes: [build], supported: true });
+  await settle();
+  expect(ctrl.selectedTerminalID).toBe("pane-new");
+  later.resolve({ panes: [build, fresh], supported: true });
+  await settle();
+  expect(ctrl.selectedTerminalID).toBe("pane-new");
+  // Closed elsewhere since.
+  await refreshList({ machineID: "m1", session: "" });
+  await settle();
+  expect(ctrl.selectedTerminalID).toBeUndefined();
   ctrl.dispose();
  });
 

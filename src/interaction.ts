@@ -76,6 +76,7 @@ import { refreshTerminals, terminalsSupported } from "./terminals";
 import stopCircleIcon from "../third_party/phosphor/web/stop-circle-bold.svg?url";
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
 import { errorText, herdrErrorCode } from "./errors";
+import { linkOpener } from "./linkOpener";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import { parseCommentPrompt, renderCommentBubble } from "./chatCommentDisplay";
@@ -4278,13 +4279,12 @@ class Detail {
   this.lastChatRecoveryAt = Date.now();
   let transientError = false;
   try {
-   const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", "", "", ""));
+   // Only whether the chat can be read. Its page lands through refreshChat once Chat shows: a new
+   // session drops there what belongs to the old one.
+   await Desk.chatTranscript(this.token, "", "", "", "");
    if (this.disposed || this.reconnecting || generation !== this.generation || !this.chatRecoveryNeeded) return;
    this.chatRecoveryNeeded = false;
    this.clearChatRecoveryTimer();
-   this.chat = page;
-   this.entries = page.entries ?? [];
-   this.setPaging(page.before, false);
    this.chatAvailable = true;
    const view = this.view;
    if (view && !this.plainTerminal && ((!view.guest && !webGuest) || !!this.lastGuestChat?.paneShowTool || !!this.lastGuestChat?.guestTools)) {
@@ -5700,8 +5700,11 @@ class Detail {
   const notice = el("p", "ci-sheet-notice"); notice.hidden = true;
   // Why the last pressed link did not open, until a link is pressed again.
   const linkNotice = el("p", "ci-sheet-notice"); linkNotice.hidden = true;
-  let linkPress = 0;
   const draw = (at: HTMLElement, text: string) => { at.textContent = text; at.hidden = !text; };
+  const openLink = linkOpener(problem => {
+   draw(linkNotice, problem);
+   if (problem) linkNotice.scrollIntoView({ block: "nearest" });
+  });
   const jobsList = el("section", "ci-sheet-jobs");
   body.append(meta, notice, linkNotice, jobsList);
   dialog.append(header, body);
@@ -5718,14 +5721,7 @@ class Detail {
    link.onclick = (event) => {
     event.preventDefault();
     const targetUrl = link.getAttribute("href");
-    if (!targetUrl) return;
-    const press = ++linkPress;
-    draw(linkNotice, "");
-    void Desk.openExternalURL(targetUrl).catch(e => {
-     if (press !== linkPress) return;
-     draw(linkNotice, errorText(e));
-     linkNotice.scrollIntoView({ block: "nearest" });
-    });
+    if (targetUrl) openLink(targetUrl);
    };
    return link;
   };
@@ -5959,8 +5955,9 @@ class Detail {
     const expanded = openDisclosures(messages);
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = transcriptRows(entries, page?.working, page?.subagents).map(row => {
-     const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, undefined, drawn.get(row.id));
+    const rows = transcriptRows(entries, page?.working, page?.subagents), working = unshownWorking(rows, reviewLive, page?.working);
+    const nodes = rows.map(row => {
+     const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, working, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
      return node;
@@ -6041,8 +6038,9 @@ class Detail {
     const expanded = openDisclosures(messages);
     const subagentLive = !!page?.working && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = transcriptRows(entries, page?.working, page?.subagents).map(row => {
-     const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, undefined, drawn.get(row.id));
+    const rows = transcriptRows(entries, page?.working, page?.subagents), working = unshownWorking(rows, subagentLive, page?.working);
+    const nodes = rows.map(row => {
+     const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, working, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
      return node;

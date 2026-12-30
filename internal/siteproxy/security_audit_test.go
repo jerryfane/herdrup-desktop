@@ -29,6 +29,72 @@ func (stubBackend) CloseSite(context.Context, string, string) (CloseResult, erro
 	return CloseResult{Type: "site_closed"}, nil
 }
 
+// slowUploads answers a request with a body only when the test lets it.
+type slowUploads struct {
+	stubBackend
+	arrived chan int
+	answer  chan struct{}
+}
+
+func (b slowUploads) HTTPStream(_ context.Context, params HTTPStreamParams) (HTTPStream, error) {
+	if params.BodyBase64 != nil {
+		b.arrived <- len(*params.BodyBase64)
+		<-b.answer
+	}
+	return refusePublic("done", http.StatusOK, nil), nil
+}
+
+// Large uploads at the same time wait for room instead of failing, and one that
+// is given up while it waits leaves nothing reserved.
+func TestLargeUploadsWaitForRoom(t *testing.T) {
+	b := slowUploads{arrived: make(chan int, 8), answer: make(chan struct{})}
+	tp, err := NewTabProxy(b, TabOptions{PaneID: "w1:p1", SiteID: "site_1", AppOrigin: "mygo://app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tp.Close()
+	body := strings.Repeat("x", 9<<20)
+	upload := func(ctx context.Context) <-chan int {
+		done := make(chan int, 1)
+		req := httptest.NewRequest(http.MethodPost, "http://"+tp.host+"/upload", strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		go func() {
+			rec := httptest.NewRecorder()
+			tp.ServeHTTP(rec, req)
+			done <- rec.Code
+		}()
+		return done
+	}
+	var running []<-chan int
+	for range 3 {
+		running = append(running, upload(context.Background()))
+		<-b.arrived
+	}
+	ctx, giveUp := context.WithCancel(context.Background())
+	givenUp := upload(ctx)
+	select {
+	case <-b.arrived:
+		t.Fatal("a fourth upload of 9 MiB was held in memory with three others")
+	case code := <-givenUp:
+		t.Fatalf("a fourth upload answered %d instead of waiting", code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	giveUp()
+	<-givenUp
+	for range 3 {
+		running = append(running, upload(context.Background()))
+	}
+	close(b.answer)
+	for i, done := range running {
+		if code := <-done; code != http.StatusOK {
+			t.Errorf("upload %d answered %d", i+1, code)
+		}
+	}
+	if left := len(tp.bodies.units); left != 0 {
+		t.Errorf("%d units stay reserved after all uploads", left)
+	}
+}
+
 func TestSecurityAudit_OriginNullDuplicateHeadersAndTransferEncoding(t *testing.T) {
 	tp, err := NewTabProxy(stubBackend{}, TabOptions{
 		PaneID:    "w1:p1",
@@ -179,18 +245,6 @@ func TestSecurityAudit_HeaderValidationAndExternalRedirectSchemes(t *testing.T) 
 	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "frame-ancestors mygo://app") {
 		t.Fatal("missing frame-ancestors on external redirect notice")
 	}
-
-	// In-flight body cap rejects requests when aggregate cap is exceeded.
-	tp.inFlightBody.Store(maxAggregateBodyBytes)
-	req := httptest.NewRequest(http.MethodPost, "http://"+tp.host+"/upload", strings.NewReader("payload"))
-	req.Host = tp.host
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	rec2 := httptest.NewRecorder()
-	tp.ServeHTTP(rec2, req)
-	if rec2.Code != http.StatusServiceUnavailable {
-		t.Fatalf("in-flight body cap -> %d, want 503", rec2.Code)
-	}
-	tp.inFlightBody.Store(0)
 
 	// forwardRequestHeaders strips Content-Length and Cookie, rewrites Accept-Encoding,
 	// and rewrites Origin and Referer to upstreamOrigin.

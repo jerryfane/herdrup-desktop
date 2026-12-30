@@ -209,7 +209,7 @@ export class ChatToolFiles {
   this.moreError = "";
   this.unavailable = "";
   this.searchInput.value = "";
-  this.clearBanner();
+  this.banner.show("");
   this.sampleCache.clear();
   this.sampleSlots.clear();
   this.sampleQueued.clear();
@@ -232,17 +232,9 @@ export class ChatToolFiles {
   this.listEl.replaceChildren();
  }
 
- private showBanner(message: string) {
-  this.banner.show(message);
- }
-
- private clearBanner() {
-  this.banner.show("");
- }
-
  private async reload() {
   if (this.disposed || this.loading) return;
-  this.clearBanner();
+  this.banner.show("");
   await this.loadInitial();
  }
 
@@ -401,7 +393,7 @@ export class ChatToolFiles {
    main.type = "button";
    main.setAttribute("aria-label", `Preview ${item.name}`);
    main.onclick = () => {
-    this.clearBanner();
+    this.banner.show("");
     this.preview(this.attachmentSource(item));
    };
    main.append(prevBox, meta);
@@ -456,7 +448,7 @@ export class ChatToolFiles {
    main.type = "button";
    main.setAttribute("aria-label", `Preview ${item.name}`);
    main.onclick = () => {
-    this.clearBanner();
+    this.banner.show("");
     this.preview(this.attachmentSource(item));
    };
    main.append(badge, info);
@@ -504,14 +496,14 @@ export class ChatToolFiles {
   btn.onclick = async event => {
    event.stopPropagation();
    if (btn.disabled || this.disposed) return;
-   this.clearBanner();
+   this.banner.show("");
    btn.disabled = true;
    if (textNode) textNode.textContent = busyLabel;
    else btn.title = busyLabel;
    try {
     await run();
    } catch (error) {
-    if (!this.disposed) this.showBanner(errorText(error));
+    if (!this.disposed) this.banner.show(errorText(error));
    } finally {
     if (!this.disposed) {
      btn.disabled = false;

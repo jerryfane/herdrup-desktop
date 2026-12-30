@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -102,9 +103,8 @@ func TestPublicPanelNavigation(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}}
 	docs := 0
-	p, err := NewTabProxy(&publicSite{origin: origin, transport: transport}, TabOptions{
-		PaneID: "test", SiteID: origin, UpstreamHost: origin, AppOrigin: "mygo://app", InjectPicker: true,
-		cookieHost: "app.example.test", OnNavigate: func(string, string, uint64) { docs++ },
+	p, err := newPublicTab(&url.URL{Scheme: "http", Host: "app.example.test"}, transport, TabOptions{
+		PaneID: "test", AppOrigin: "mygo://app", OnNavigate: func(string, string, uint64) { docs++ },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +161,9 @@ func TestPublicPanelNavigation(t *testing.T) {
 		if w.Code != c.status || !strings.HasPrefix(w.Body.String(), c.text) || w.Header().Get("Location") != "" || docs != before+1 {
 			t.Errorf("%s %s answered %d %q with %d document loads", c.method, c.path, w.Code, w.Body.String(), docs-before)
 		}
+		if h := w.Header(); !strings.Contains(strings.Join(h.Values("Content-Security-Policy"), " | "), publicSiteCSP) || h.Get("Referrer-Policy") != "no-referrer" || h.Get("Permissions-Policy") == "" {
+			t.Errorf("%s %s was refused without the limits of a preview: %v", c.method, c.path, h)
+		}
 	}
 	if got := p.jar.cookieHeader("/framed", time.Now()); !strings.Contains(got, "seen=1") {
 		t.Errorf("a refused page lost its cookie: %q", got)
@@ -168,8 +171,10 @@ func TestPublicPanelNavigation(t *testing.T) {
 	if w := do(http.MethodGet, "/framed", "", "Sec-Fetch-Dest", "image"); w.Code != http.StatusOK || w.Body.String() != "secret" {
 		t.Errorf("a picture was refused as a page: %d %q", w.Code, w.Body.String())
 	}
-	if w := do(http.MethodGet, "/echo", "", "Service-Worker", "script", "Sec-Fetch-Dest", "serviceworker"); w.Code != http.StatusForbidden || !strings.HasPrefix(w.Body.String(), "Service workers") {
-		t.Errorf("service worker answered %d %q", w.Code, w.Body.String())
+	for _, h := range [][2]string{{"Service-Worker", "script"}, {"Sec-Fetch-Dest", "serviceworker"}} {
+		if w := do(http.MethodGet, "/echo", "", h[0], h[1]); w.Code != http.StatusForbidden || !strings.HasPrefix(w.Body.String(), "Service workers") {
+			t.Errorf("%s: %s answered %d %q", h[0], h[1], w.Code, w.Body.String())
+		}
 	}
 	if w := do(http.MethodPost, "/echo", "a=1", "X-Private", "1"); w.Body.String() != `POST a=1 ""` {
 		t.Errorf("form arrived as %q", w.Body.String())

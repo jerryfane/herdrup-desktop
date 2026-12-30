@@ -4,6 +4,8 @@ import { toBase64 } from "../src/web/gramCompose";
 import { setLink, type GuestAccess, type WebLink } from "../src/web/link";
 import { setSharedAgents, setView } from "../src/web/view";
 import { registerFiles } from "../src/web/files";
+import { DOWNLOAD_CHUNK_BYTES } from "../src/web/gramFiles";
+import { FakeDocument } from "./fakeDom";
 
 const access: GuestAccess = {
  guestID: "g1", guestName: "visitor", machineLabel: "box", ownerName: "Owner", agentName: "docs", agentTarget: "t1",
@@ -119,6 +121,47 @@ test("web folder guest gramAgentFiles filters by full sender identity and lists 
  setView({ token: "tok-named", paneID: "p1", signal: ac.signal, shareDetails: null, guestTools: true });
  const named = await gramDesk.gramAgentFiles!("tok-named", "", 24);
  expect(named.items.map(i => i.id)).toEqual(["gram-local", "gram-to-empty-grabbed"]);
+});
+
+test("an agent's file saves straight to a chosen file, and a picture opens in the page (#1235)", async () => {
+ const zip = new Uint8Array(DOWNLOAD_CHUNK_BYTES + 10).map((_, i) => i % 251), png = new Uint8Array([137, 80, 78, 71]);
+ const files: Record<string, { name: string; mime: string; bytes: Uint8Array<ArrayBuffer> }> = {
+  "gram-zip": { name: "build.zip", mime: "application/zip", bytes: zip }, "gram-png": { name: "shot.png", mime: "image/png", bytes: png },
+ };
+ const order: string[] = [];
+ setLink(fakeLink(true, (method, params) => {
+  if (method === "gram.list") {
+   return { messages: Object.entries(files).map(([id, f]) => ({ id, direction: "agent_to_owner", from: "docs", created_unix_ms: 1_700_000_000_000, file: { name: f.name, mime: f.mime, size: f.bytes.length, sha256: "" } })), has_more: false };
+  }
+  const f = files[params.id as string]!, offset = params.offset as number;
+  order.push(`read ${offset}`);
+  return { data_base64: toBase64(f.bytes.slice(offset, offset + DOWNLOAD_CHUNK_BYTES)), mime: f.mime, name: f.name, offset, sha256: "", size: f.bytes.length };
+ }));
+ setSharedAgents([{ pane_id: "p1", name: "docs", terminal_id: "t1" }]);
+ setView({ token: "tok-save", paneID: "p1", signal: new AbortController().signal, shareDetails: null, guestTools: true });
+ await gramDesk.gramAgentFiles!("tok-save", "", 24);
+
+ const written: number[] = [];
+ Reflect.set(globalThis, "showSaveFilePicker", async (o: { suggestedName: string }) => {
+  order.push("pick " + o.suggestedName);
+  return { createWritable: async () => ({ write: async (p: Uint8Array) => { written.push(...p); }, close: async () => {}, abort: async () => {} }) };
+ });
+ const doc = new FakeDocument(), before = Reflect.get(globalThis, "document");
+ Reflect.set(globalThis, "document", doc);
+ try {
+  await gramDesk.gramAgentFileSave!("tok-save", "gram-zip", "build.zip");
+  // The picker needs the click that is still fresh, so nothing is read before it.
+  expect(order).toEqual(["pick build.zip", "read 0", `read ${DOWNLOAD_CHUNK_BYTES}`]);
+  expect(new Uint8Array(written)).toEqual(zip);
+  await gramDesk.gramAgentFileOpen!("tok-save", "gram-png");
+  expect(order.filter(o => o.startsWith("pick"))).toHaveLength(1);
+  const shown = doc.body.all().find(n => n.tagName === "dialog");
+  expect([shown?.open, shown?.all().find(n => n.tagName === "img")?.alt]).toEqual([true, "shot.png"]);
+  shown!.close();
+ } finally {
+  Reflect.deleteProperty(globalThis, "showSaveFilePicker");
+  if (before === undefined) Reflect.deleteProperty(globalThis, "document"); else Reflect.set(globalThis, "document", before);
+ }
 });
 
 test("web single-agent guest gramAgentFiles lists the guest's own uploads, which herdr projects without a recipient", async () => {

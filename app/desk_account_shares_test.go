@@ -1851,6 +1851,47 @@ func TestBoundAcceptReportsRemovedWhenSyncDropsGrant(t *testing.T) {
 	}
 }
 
+// A push takes a prompt and a share, and the share's part of the answer
+// can't be saved: the prompt's part is settled all the same.
+func TestAShareErrorStillSettlesTheRestOfTheAnswer(t *testing.T) {
+	quietSync(t)
+	quietShares(t)
+	w, srv := newWorker(t, "")
+	relay, base := shareRelay(t, true)
+	d := shareDevice(t, srv)
+	prompts, err := d.SavePrompt(SavedPrompt{Text: "sent with a share"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := prompts[0]
+	var pushed, failed bool // syncs run on this goroutine
+	w.mu.Lock()
+	w.afterPush = func() { pushed, w.failPull = true, true }
+	w.mu.Unlock()
+	d.accountSync.writeState = func(path string, raw []byte) error {
+		if pushed && !failed {
+			failed = true
+			return errors.New("no space left on device")
+		}
+		return writeFileAtomic(path, raw)
+	}
+	if _, err := d.AcceptGuestInvitation(context.Background(), relay.InviteLink(base, time.Now().Add(time.Hour)), "account"); err != nil {
+		t.Fatal(err)
+	}
+	if !failed {
+		t.Fatal("no state write failed after the push")
+	}
+	d.storeMu.Lock()
+	state, err := d.loadSyncState()
+	d.storeMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.PromptBaseline[p.ID]; !ok || len(state.PromptAttempts[p.ID]) != 0 {
+		t.Fatalf("the prompt the service took isn't settled: baseline %v, open attempts %v", state.PromptBaseline, state.PromptAttempts)
+	}
+}
+
 // When readback drops a deleted share's local grant and saving the updated
 // sync state then fails, the stale on-disk mirror must not let SyncedShares
 // list that share or let OpenSyncedShare recreate its grant and connect.
