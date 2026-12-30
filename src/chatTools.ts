@@ -95,7 +95,7 @@ type PreviewTab = {
 
 type PanelTab =
  | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer | null; slot: HTMLElement }
- | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string; showingPublicSite?: boolean }
+ | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string; showingOtherSite?: boolean }
  | PreviewTab
  | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
 
@@ -663,11 +663,13 @@ export class ChatTools {
   }
  }
 
- private updateSiteTitle(id: string, host: string | null) {
+ private updateSiteTitle(id: string, host: string | null, port?: number) {
   const tab = this.openTabs.find(t => t.id === id);
   if (tab?.kind !== "site") return;
-  tab.showingPublicSite = host !== null;
-  tab.title = host || tab.label || (tab.port ? `localhost:${tab.port}` : "Website");
+  // A local site other than the tab's own, typed into its address bar.
+  const other = host === null && port && tab.port && port !== tab.port ? `localhost:${port}` : "";
+  tab.showingOtherSite = host !== null || other !== "";
+  tab.title = host || other || tab.label || (tab.port ? `localhost:${tab.port}` : "Website");
   this.renderHeader();
  }
 
@@ -686,7 +688,7 @@ export class ChatTools {
     setActiveCommentSender(this.actions.sendComment ?? null);
     const factory = this.actions.openSiteViewer ?? openSiteTab;
     const viewer = factory(this.viewToken || this.paneId, this.hostId, match.id, {
-     onSiteChanged: host => this.updateSiteTitle(tab.id, host),
+     onSiteChanged: (host, port) => this.updateSiteTitle(tab.id, host, port),
      embedControlsInHost: true,
      onSendComment: this.actions.sendComment,
     });
@@ -742,14 +744,14 @@ export class ChatTools {
   setActiveCommentSender(this.actions.sendComment ?? null);
   const id = opts.port ? `site:port:${opts.port}` : opts.siteId ? `site:${opts.siteId}` : "site:browser";
   let existing = this.openTabs.find(t => t.id === id);
-  if (existing && (opts.initialUrl || opts.agentOpened || (opts.siteId && existing.kind === "site" && existing.showingPublicSite))) {
+  if (existing && (opts.initialUrl || opts.agentOpened || (opts.siteId && existing.kind === "site" && existing.showingOtherSite))) {
    this.closeTab(existing.id);
    existing = undefined;
   }
   if (!existing) {
    const factory = this.actions.openSiteViewer ?? openSiteTab;
    const viewer = factory(this.viewToken || this.paneId, this.hostId, opts.siteId, {
-    onSiteChanged: host => this.updateSiteTitle(id, host),
+    onSiteChanged: (host, port) => this.updateSiteTitle(id, host, port),
     initialUrl: opts.initialUrl,
     agentOpened: opts.agentOpened,
     embedControlsInHost: true,

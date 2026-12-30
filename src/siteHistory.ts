@@ -66,6 +66,8 @@ export class SiteHistory {
   // An outer load settles one visit, not which response belonged to it.
   // Keep the other responses until late iframe reports resolve that visit.
   private finishedResponses = new Map<number, { visit: HistoryEntry; path: string }>();
+  /** Visits whose page a late frame report changed. */
+  private corrected = new WeakSet<HistoryEntry>();
   /** The full path the live helper reported at its start; only it knows the part after '#'. */
   private helperPath = "";
   private maxSeenLoadId = 0;
@@ -91,7 +93,25 @@ export class SiteHistory {
   }
 
   canGoBack(): boolean {
-    return this.index > 0;
+    return this.previousStop() >= 0;
+  }
+
+  /** Where Back leads, or -1. A visit that a late frame report corrected can turn out to be the page
+   *  next to it: the two are one stop. Both stay listed, as a later report can correct it again. */
+  private previousStop(): number {
+    let at = this.index - 1;
+    for (; at >= 0; at--) {
+      const older = this.entries[at]!, newer = this.entries[at + 1]!;
+      if (older.path !== newer.path || !(this.corrected.has(older) || this.corrected.has(newer))) break;
+    }
+    return at;
+  }
+
+  /** Puts `entry` in place of the one at `at`; the same page loaded again stays a corrected visit. */
+  private replaceEntry(at: number, entry: HistoryEntry): void {
+    const old = this.entries[at];
+    if (old && this.corrected.has(old) && old.path === entry.path) this.corrected.add(entry);
+    this.entries[at] = entry;
   }
 
   isHelperAlive(): boolean {
@@ -120,7 +140,7 @@ export class SiteHistory {
 
   private startProxyLoad(targetIndex: number, path: string): NavigationAction {
     const clean = normalizeSitePath(path);
-    this.entries[targetIndex] = { path: clean, kind: "doc", loadId: null };
+    this.replaceEntry(targetIndex, { path: clean, kind: "doc", loadId: null });
     this.index = targetIndex;
     this.pending = { index: targetIndex, requestedPath: clean };
     this.activeLoadId = null;
@@ -194,11 +214,11 @@ export class SiteHistory {
   }
 
   back(): NavigationAction {
-    if (this.index <= 0) {
+    const targetIndex = this.previousStop();
+    if (targetIndex < 0) {
       return { action: "none" };
     }
     const leaving = this.entries[this.index]!;
-    const targetIndex = this.index - 1;
     const target = this.entries[targetIndex]!;
     if (
       leaving.kind === "spa" &&
@@ -329,7 +349,7 @@ export class SiteHistory {
     // replaces the current entry without losing the forward entries.
     if (this.entries[this.index]?.path === clean) {
       this.entries = this.entries.slice();
-      this.entries[this.index] = { path: clean, kind: "doc", loadId };
+      this.replaceEntry(this.index, { path: clean, kind: "doc", loadId });
     } else {
       this.pushEntry({ path: clean, kind: "doc", loadId });
     }
@@ -419,14 +439,14 @@ export class SiteHistory {
           ? requestedPath
           : clean;
       if (targetIdx >= 0 && targetIdx < this.entries.length) {
-        this.entries[targetIdx] = { path: finalPath, kind: "doc", loadId };
+        this.replaceEntry(targetIdx, { path: finalPath, kind: "doc", loadId });
         this.index = targetIdx;
       } else {
         this.entries = [{ path: finalPath, kind: "doc", loadId }];
         this.index = 0;
       }
     } else if (this.index >= 0 && this.entries[this.index]!.path === clean) {
-      this.entries[this.index] = { path: clean, kind: "doc", loadId };
+      this.replaceEntry(this.index, { path: clean, kind: "doc", loadId });
     } else {
       const truncated = this.entries.slice(this.index + 1);
       if (truncated.length > 0) {
@@ -604,16 +624,6 @@ export class SiteHistory {
     return removed;
   }
 
-  /** A corrected visit can turn out to be the page before or after it: a reload is one Back stop. */
-  private joinSamePath(visit: HistoryEntry): void {
-    const at = this.entries.indexOf(visit);
-    for (const older of [at, at - 1]) {
-      if (older < 0 || older >= this.index || this.entries[older]!.path !== this.entries[older + 1]!.path) continue;
-      this.entries.splice(older, 1);
-      this.index--;
-    }
-  }
-
   /** Ignores or removes a loadId reported as belonging to a nested iframe. */
   onNestedLoad(loadId: number): boolean {
     if (!this.plausibleHelperLoad(loadId)) return false;
@@ -645,10 +655,8 @@ export class SiteHistory {
       if (replacement) {
         visit.loadId = replacement;
         visit.path = this.finishedResponses.get(replacement)!.path;
+        this.corrected.add(visit);
         if (this.activeLoadId === loadId) this.activeLoadId = replacement;
-        // Another late report can still correct the visit again: it keeps its place until then.
-        const settled = ![...this.finishedResponses].some(([id, response]) => response.visit === visit && id !== replacement);
-        if (settled) this.joinSamePath(visit);
       }
     }
     const changed = replacement !== 0 || this.removeCommittedLoad(loadId);

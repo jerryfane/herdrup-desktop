@@ -10,6 +10,38 @@ import (
 	"time"
 )
 
+// A site can hold a cookie of its own and one of its parent domain under one name:
+// expiring either leaves the other, in both orders, and no other tab sees any.
+func TestHostAndParentDomainCookiesAreSeparate(t *testing.T) {
+	now := time.Now()
+	const host, parent = "sid=host; Path=/", "sid=parent; Domain=.example.test; Path=/"
+	const dropHost, dropParent = "sid=; Path=/; Max-Age=0", "sid=; Domain=example.test; Path=/; Max-Age=0"
+	for _, c := range []struct {
+		set  []string
+		want string
+	}{
+		{[]string{host, parent, dropParent}, "sid=host"},
+		{[]string{parent, host, dropParent}, "sid=host"},
+		{[]string{host, parent, dropHost}, "sid=parent"},
+		{[]string{parent, host, dropHost}, "sid=parent"},
+	} {
+		jar, other := newTabCookieJar(), newTabCookieJar()
+		jar.publicHost, other.publicHost = "app.example.test", "app.example.test"
+		jar.storeFromHeaders("/", c.set, now)
+		if got := jar.cookieHeader("/", now); got != c.want {
+			t.Errorf("%q left %q, want %q", c.set, got, c.want)
+		}
+		if got := other.cookieHeader("/", now); got != "" {
+			t.Errorf("another tab sent %q", got)
+		}
+	}
+	local := newTabCookieJar()
+	local.storeFromHeaders("/", []string{"sid=a; Path=/", "sid=b; Domain=localhost; Path=/"}, now)
+	if got := local.cookieHeader("/", now); got != "sid=b" {
+		t.Errorf("a local page has one cookie of a name, got %q", got)
+	}
+}
+
 func TestPublicPanelNavigation(t *testing.T) {
 	const origin = "http://app.example.test"
 	const download = `attachment; filename="report.csv"`

@@ -509,6 +509,22 @@ test("never marks read while hidden, viewing Saved, or document is hidden", asyn
   flushRAF();
   await flushMicrotasks();
   expect(markReadCalls()).toEqual([]);
+  // An inbox that cannot be reached: Saved keeps its list and says so in the banner; the inbox
+  // itself explains it with its Retry panel instead.
+  const banner = detail.querySelector(".gram-banner") as FakeElement;
+  expect(banner.hidden).toBe(true);
+  const failed = snap(newer, { phase: "unavailable", unavailable: "Timed out", saved: [{ id: "m1", fromAgent: true, from: "jarvis", text: "saved", createdUnixMs: T0 + 1000 }] });
+  emit("gram:changed", failed);
+  flushRAF();
+  expect([banner.hidden, banner.textContent]).toEqual([false, "Timed out"]);
+  expect(detail.querySelectorAll("[data-id]").map((n) => n.dataset.id)).toEqual(["m1"]);
+  savedToggle.click();
+  flushRAF();
+  expect(banner.hidden).toBe(true);
+  savedToggle.click();
+  emit("gram:changed", snap(newer));
+  flushRAF();
+  expect(banner.hidden).toBe(true);
   // Leave Saved view clean for subsequent tests.
   savedToggle.click();
   flushRAF();

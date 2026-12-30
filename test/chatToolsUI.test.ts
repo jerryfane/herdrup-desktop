@@ -1188,6 +1188,45 @@ test("ChatFilePreview shows readable messages for empty and unsupported media an
  expect(findAll(preview.element, ".cfp-media-error")).toHaveLength(0);
 });
 
+test("a running site's card shows that site again after another port was typed into its tab", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const opened: string[] = [];
+ let report: ((host: string | null, port?: number) => void) | undefined;
+ const tools = new ChatTools({
+  changed() {},
+  siteSupported: async () => true,
+  listSites: async () => [
+   { id: "s1", pane_id: "p1", port: 3000, scheme: "http", host_label: "Shop", started_unix_ms: 1, source: "process_tree" },
+  ],
+  openSiteViewer: (_pane, _host, siteId, opts) => {
+   opened.push(siteId ?? "");
+   report = opts?.onSiteChanged;
+   return { element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} };
+  },
+  read: async () => ({ name: "a.txt", mime: "text/plain", size: 1, dataBase64: "" }),
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: document.createElement("div"), setVisible() {}, dispose() {}, selectedTerminalID: undefined, restoreTerminal() {} } as unknown as ChatToolTerminals,
+ }, { token: "t1", paneID: "p1", name: "agent", heading: "agent", guest: false, cwd: "/work" } as unknown as AgentView, root);
+ const press = async () => {
+  tools.openStartPage();
+  await new Promise(r => setTimeout(r, 20));
+  findAll(tools.element, ".panel-site-card")[0]!.click();
+ };
+ await press();
+ report!(null, 3000);
+ await press();
+ expect(opened).toEqual(["s1"]);
+ report!(null, 9000);
+ await press();
+ expect(opened).toEqual(["s1", "s1"]);
+ tools.dispose();
+});
+
 test("Running locally cards hide duplicate localhost:port second line when title already matches", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const root = document.createElement("div");

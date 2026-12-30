@@ -34,9 +34,12 @@ type tabCookieJar struct {
 	publicHost string
 }
 
+// cookieKey is a cookie's identity (RFC 6265 section 5.3): expiring a parent
+// domain's cookie leaves the host's own one of the same name and path alone.
 type cookieKey struct {
-	name string
-	path string
+	name   string
+	domain string // "" for a host-only cookie
+	path   string
 }
 
 func newTabCookieJar() *tabCookieJar {
@@ -91,7 +94,7 @@ func (j *tabCookieJar) storeCookieLocked(reqPath string, c *http.Cookie, fromScr
 	if path == "" || !strings.HasPrefix(path, "/") {
 		path = defaultCookiePath(reqPath)
 	}
-	key := cookieKey{name: c.Name, path: path}
+	key := cookieKey{name: c.Name, domain: j.cookieDomain(c.Domain), path: path}
 
 	if fromScript {
 		if existing, ok := j.cookies[key]; ok && existing.httpOnly {
@@ -213,11 +216,27 @@ func (j *tabCookieJar) evictOldestLocked() {
 	}
 }
 
+func normalizeCookieDomain(domain string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "."))
+}
+
+// cookieDomain is the domain part of an allowed cookie's identity. localhost and
+// IP addresses have no domain cookies: naming one there means the host itself.
+func (j *tabCookieJar) cookieDomain(domain string) string {
+	if j.publicHost == "" {
+		return ""
+	}
+	if _, err := netip.ParseAddr(j.publicHost); err == nil {
+		return ""
+	}
+	return normalizeCookieDomain(domain)
+}
+
 func (j *tabCookieJar) allowsDomain(domain string) bool {
 	if domain == "" {
 		return true
 	}
-	d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "."))
+	d := normalizeCookieDomain(domain)
 	if j.publicHost == "" {
 		return d == "localhost" || d == "127.0.0.1"
 	}
