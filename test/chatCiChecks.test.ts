@@ -508,7 +508,7 @@ test("CI Checks card renders active runs, folds completed runs, opens detail she
   const card = root.all().find(n => n.classList.contains("chat-ci"));
   expect(card).toBeDefined();
   const heading = card!.all().find(n => n.classList.contains("chat-plan-heading"));
-  expect(heading?.text()).toContain("CHECKS · 1 RUNNING · 1 PASSED");
+  expect(heading?.text()).toContain("Checks 1 running · 1 passed");
 
   // Only active run is visible before expanding completed runs.
   let rows = card!.all().filter(n => n.classList.contains("chat-ci-row"));

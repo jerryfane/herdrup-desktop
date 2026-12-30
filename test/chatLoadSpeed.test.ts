@@ -390,13 +390,12 @@ test("Detail.open fetches toolbar symbols concurrently via Promise.all instead o
  await settle();
 });
 
-test("renderPlan rebuilds cleanly when plan items change and preserves expanded state", async () => {
+test("the to-do follows the agent from topic to topic, and keeps what the reader opened", async () => {
  let plan = [
-  { text: "Step 1", status: "in_progress" },
-  { text: "Step 2", status: "pending" },
-  { text: "Step 3", status: "pending" },
-  { text: "Step 4", status: "pending" },
-  { text: "Step 5", status: "pending" },
+  { text: "Step 1", status: "in_progress", phase: "One" },
+  { text: "Step 2", status: "pending", phase: "Two" },
+  { text: "Step 3", status: "pending", phase: "Two" },
+  { text: "Step 4", status: "pending", phase: "Three" },
  ];
  let seq = 0;
  setupOwnerAnswers(() => makePage({ after: `p${++seq}`, session_id: "s-plan-2", plan }));
@@ -404,27 +403,19 @@ test("renderPlan rebuilds cleanly when plan items change and preserves expanded 
  await settle();
 
  openStatus(doc.body);
- const card1 = doc.body.all().find(n => n.className.includes("chat-plan"))!;
- expect(card1.dataset.open).toBe("false");
- // Expand the plan card.
- card1.all().find(n => n.className === "chat-plan-heading")!.click();
- expect(card1.dataset.open).toBe("true");
+ const card = () => doc.body.all().find(n => n.className.includes("chat-plan"))!;
+ const headings = () => card().all().filter(n => n.className === "chat-plan-heading");
+ const shown = () => [headings().map(n => n.text()), card().all().filter(n => n.className === "chat-plan-text").map(n => n.text())];
+ expect(shown()).toEqual([["One1 left", "Two2 left", "Three1 left"], ["Step 1"]]);
+ // The reader opens the last topic himself.
+ headings()[2]!.click();
+ expect(shown()[1]).toEqual(["Step 1", "Step 4"]);
 
- // Mutate plan -> card rebuilds with updated progress while preserving open="true".
- plan = [
-  { text: "Step 1", status: "completed", done: true },
-  { text: "Step 2", status: "in_progress" },
-  { text: "Step 3", status: "pending" },
-  { text: "Step 4", status: "pending" },
-  { text: "Step 5", status: "pending" },
- ];
+ plan = plan.map((item, i) => i === 0 ? { ...item, status: "completed" } : i === 1 ? { ...item, status: "in_progress" } : item);
  scheduledTimers.at(-1)!.run();
  await settle();
-
- const card2 = doc.body.all().find(n => n.className.includes("chat-plan"))!;
- expect(card2).not.toBe(card1);
- expect(card2.dataset.open).toBe("true");
- expect(card2.dataset.percent).toBe("20");
+ expect(shown()).toEqual([["Two2 left", "Three1 left"], ["Step 2", "Step 3", "Step 4"]]);
+ expect(card().text()).toContain("1 finished topic");
 });
 
 test("opening a cached agent paints immediately without waiting for Desk.ChatTranscript and refreshes incrementally", async () => {

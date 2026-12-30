@@ -657,31 +657,44 @@
 /* Swift Text retains a pixel-rounded intrinsic minimum. WebKit can floor its
    fractional line boxes; reserve that minimum without constraining wrapped text. */
 .chat-plan-heading, .chat-plan-row, .chat-plan-more, .chat-plan-phase,
-.chat-plan-complete, .chat-note-kicker, .chat-note-title,
+.chat-plan-all, .chat-note-kicker, .chat-note-title,
 .chat-question-title, .chat-question-open { min-height:round(up, 1lh, var(--pixel)); }
 /* The card (owner 2026-11-30): surface, a real hairline border (not an outline, so the one
    focus ring stays the only outline) and radius.card, as every card. */
-.chat-plan { box-sizing:border-box; display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
+.chat-plan { box-sizing:border-box; display:flex; flex-direction:column; padding:4px 16px; border:var(--size-hairline) solid var(--color-hairline); border-radius:var(--radius-card); background:var(--color-surface); }
 .agent-detail .chat-plan-heading, .agent-detail .chat-plan-more, .subagent-sheet .chat-plan-heading, .subagent-sheet .chat-plan-more { display:flex; align-items:center; text-align:left; padding:0; border:0; background:none; color:var(--color-text-faint); }
-/* The heading in the micro-label text role. */
-.agent-detail .chat-plan-heading, .subagent-sheet .chat-plan-heading { gap:6px; width:100%; font:var(--text-micro-label-weight) calc(var(--text-micro-label-size) * var(--chat-text-scale, 1))/var(--leading-machine) var(--text-micro-label-font); letter-spacing:var(--text-micro-label-tracking); text-transform:var(--text-micro-label-transform); }
+/* A heading in words: what it is, then what it says in short. */
+.agent-detail .chat-plan-heading, .subagent-sheet .chat-plan-heading { gap:8px; width:100%; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-plan-heading b { margin-right:4px; color:var(--color-text); font-weight:600; }
 .chat-plan-chevron { display:flex; align-items:center; justify-content:center; width:12px; height:12px; flex:none; }
-.chat-plan-complete { margin-left:auto; color:var(--chat-ok); font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); letter-spacing:0; text-transform:none; }
-.chat-plan-percent { margin-left:auto; color:var(--color-text-dim); font:600 calc(11.5px * var(--chat-text-scale, 1))/var(--leading-machine) var(--font-machine); font-variant-numeric:tabular-nums; letter-spacing:0; text-transform:none; }
-.chat-plan-progress { width:100%; height:3px; border-radius:999px; overflow:hidden; background:var(--color-hairline-quiet); }
+/* The to-do by topic (planTopics.ts, owner 2026-12-30, his pick 2). */
+.chat-plan-topic + .chat-plan-topic, .chat-plan-all + .chat-plan-topic { border-top:var(--size-hairline) solid var(--color-hairline); }
+.agent-detail .chat-plan-topic > .chat-plan-heading, .subagent-sheet .chat-plan-topic > .chat-plan-heading { gap:10px; min-height:40px; padding:6px 0; font-size:calc(15px * var(--chat-text-scale, 1)); }
+.chat-plan-topic > .chat-plan-heading > b { flex:1; min-width:0; margin:0; color:inherit; font-weight:500; }
+.chat-plan-topic > .chat-plan-heading:is([aria-expanded="true"], :hover) > b { color:var(--color-text); }
+.chat-plan-topic > .chat-plan-heading[aria-expanded="true"] > b { font-weight:600; }
+.chat-plan .chat-quiet-chevron { margin:-4px 2px 0 3px; transition:none; }
+.chat-plan [aria-expanded="false"] > .chat-quiet-chevron { margin-top:0; transform:rotate(-45deg); }
+.chat-plan-left { flex:none; min-width:46px; text-align:right; font-size:calc(13px * var(--chat-text-scale, 1)); font-variant-numeric:tabular-nums; }
+.chat-plan-topic > .chat-plan-heading + * ~ :last-child, .chat-plan-topic > .chat-plan-heading + :last-child { margin-bottom:8px; }
+.chat-plan-topic > .chat-plan-heading ~ * { margin-left:22px; }
+.chat-plan-all { margin:0; padding:10px 0; color:var(--color-text); font:500 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-plan-progress { flex:none; width:96px; height:4px; border-radius:999px; overflow:hidden; background:var(--color-surface-raised); }
 .chat-plan-progress-fill { display:block; height:100%; width:0; border-radius:inherit; background:var(--color-brand); transition:width var(--motion-pill-duration) var(--motion-pill-ease), background-color var(--motion-quick-duration) var(--motion-quick-ease); }
-.chat-plan-progress-fill.complete { background:var(--chat-ok); }
-.chat-plan-row { display:flex; align-items:flex-start; gap:8px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
-.chat-plan-marker { display:flex; justify-content:center; flex:none; width:15px; padding-top:3px; }
+.chat-plan-row { display:flex; align-items:flex-start; gap:10px; padding:6px 0; color:var(--color-text-dim); font:400 calc(15px * var(--chat-text-scale, 1))/1.34 var(--font-app); }
+.chat-plan-text { min-width:0; overflow-wrap:anywhere; }
+/* An empty ring is still to do, a filled one in progress, one with a line blocked, a tick done. */
+.chat-plan-mark { box-sizing:border-box; flex:none; width:14px; height:14px; margin-top:calc((1lh - 14px) / 2); border:1.5px solid var(--color-text-faint); border-radius:50%; }
+.chat-plan-row[data-state="in_progress"] > .chat-plan-mark { border:4px solid var(--status-working); background:var(--color-ground-machine); }
+.chat-plan-row[data-state="blocked"] > .chat-plan-mark { background:linear-gradient(var(--color-text-dim),var(--color-text-dim)) center/6px 1.5px no-repeat; }
+.chat-plan-row[data-state="completed"] > .chat-plan-mark { width:6px; height:11px; margin-left:4px; margin-right:4px; margin-top:calc((1lh - 14px) / 2); border:solid var(--color-text-faint); border-width:0 1.5px 1.5px 0; border-radius:0; transform:rotate(45deg); }
 .chat-plan-fallback { display:block; width:12px; height:12px; background:currentColor; mask:var(--plan-icon) center/contain no-repeat; }
-.chat-plan-row[data-state="completed"] .chat-plan-marker { color:var(--chat-ok); }
-.chat-plan-row[data-state="in_progress"] .chat-plan-marker { color:var(--status-working); }
-.chat-plan-row[data-state="completed"] { color:var(--color-text-faint); }
-.chat-plan-row[data-state="completed"] .chat-plan-text { text-decoration:line-through; text-decoration-color:color-mix(in srgb,var(--color-text-faint) 60%,transparent); }
-.chat-plan-row[data-state="in_progress"] .chat-plan-text { font-weight:600; }
-.chat-plan-phase { color:var(--color-text-dim); font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
-.chat-plan-phase.continued { padding-top:4px; }
-.agent-detail .chat-plan-more, .subagent-sheet .chat-plan-more { padding-left:23px; font:600 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-plan-row[data-state="in_progress"] { color:var(--color-text); }
+.chat-plan-row[data-state="in_progress"] > .chat-plan-text { font-weight:500; }
+.chat-plan-phase { margin:8px 0 2px; color:var(--color-text-faint); font:500 calc(13px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.agent-detail .chat-plan-more, .subagent-sheet .chat-plan-more { gap:6px; min-height:32px; color:var(--color-text-dim); font:400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.agent-detail .chat-plan-more:hover, .subagent-sheet .chat-plan-more:hover { color:var(--color-text); }
+.agent-detail .chat-plan-heading ~ .chat-plan-more, .subagent-sheet .chat-plan-heading ~ .chat-plan-more { margin-left:46px; }
 .chat-question { padding:12px; border:0; outline:1px solid var(--color-hairline); outline-offset:-1px; border-radius:16px; background:var(--color-surface); }
 .chat-question-title { margin:0 0 10px; font:600 calc(15px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); white-space:pre-wrap; overflow-wrap:anywhere; }
 .chat-question[data-state="open"] > .chat-question-title { margin:-1px 0 9px; line-height:calc(1em * var(--leading-app) + 2px); }

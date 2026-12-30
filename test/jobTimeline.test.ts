@@ -144,7 +144,7 @@ test("a job never takes another command's name", () => {
  expect(names([step("s1", 1, "Testing the relay", long), step("s2", 2, "Testing the relay", long), report("a", 3, "built", "job-1", long)])).toEqual(["Testing the relay"]);
 });
 test("other notes and a job that ended without a report stay as they were", () => {
- const note: Entry = { kind: "note", id: "n", ts_ms: MIN, source: "other", title: "Incoming IRC message from agent `Scout`:", body: "hi" };
+ const note: Entry = { kind: "note", id: "n", ts_ms: MIN, source: "other", title: "Late LSP diagnostics arrived after the edit returned:", body: "hi" };
  expect(rows([note, end("z", 2)]).map(row => `${row.kind}:${row.id}`)).toEqual(["entry:n", "entry:z"]);
  expect(rows([note, wait("w", 2), reply("r", 3)]).map(row => row.kind)).toEqual(["entry", "work", "entry"]);
 });

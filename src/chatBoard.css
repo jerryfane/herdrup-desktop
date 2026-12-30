@@ -56,6 +56,36 @@ button.chat-agent-meta { cursor: pointer; }
 .agent-detail .chat-job, .subagent-sheet .chat-job { gap: 7px; padding: 0; border: 0; background: none; }
 .chat-job > svg { flex: none; width: 15px; height: 15px; }
 .chat-job > .chat-quiet-chevron { margin: 0 3px 0 0; transform: rotate(-45deg); }
+.chat-job-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-job-time { flex: none; }
+/* What the agent's helpers wrote, as one card (helperTeam.ts, owner 2026-12-30, his pick 4). */
+.chat-team { box-sizing: border-box; padding: 12px 14px 4px; border: var(--size-hairline) solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-surface); color: var(--color-text-dim); font: 400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-team-head { margin: 0; padding-bottom: 8px; }
+.chat-team-head > b { margin-right: 4px; color: var(--color-text); font-weight: 600; }
+.chat-team-helper { border-top: var(--size-hairline) solid var(--color-hairline); }
+.chat-team-helper > summary { display: flex; align-items: center; gap: 12px; min-height: 56px; border-radius: var(--radius-control); cursor: pointer; list-style: none; user-select: none; }
+.chat-team-helper > summary::-webkit-details-marker { display: none; }
+.chat-team-face { position: relative; flex: none; width: 32px; height: 32px; }
+.chat-team-face > .tile { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; border-radius: 50%; color: var(--color-on-accent); font: 600 16px/1 var(--font-app); }
+.chat-team-badge { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--color-surface); color: var(--color-text-dim); }
+.chat-team-badge:not([data-state="running"], [data-state="completed"], [data-state="failed"]) { display: none; }
+.chat-team-badge > .activity-spinner { width: 10px; height: 10px; border-width: 2px; color: var(--status-working); }
+.chat-team-badge[data-state="completed"]::after { content: ""; box-sizing: border-box; width: 4.5px; height: 8px; margin-top: -2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.chat-team-badge[data-state="failed"]::after { content: "!"; color: var(--color-text); font: 700 11px/1 var(--font-app); }
+.chat-team-words { flex: 1; min-width: 0; }
+.chat-team-who { display: flex; align-items: baseline; gap: 8px; }
+.chat-team-who > b { min-width: 0; overflow: hidden; color: var(--color-text); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.chat-team-who > time { flex: none; color: var(--color-text-faint); font-size: calc(12px * var(--chat-text-scale, 1)); font-variant-numeric: tabular-nums; }
+/* The badge in words, for a screen reader. */
+.chat-team-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.chat-team-last { display: block; margin-top: 1px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-team-helper > summary:hover .chat-team-last { color: var(--color-text); }
+.chat-team-helper > summary > .chat-quiet-chevron { margin: 0 3px 0 0; transform: rotate(-45deg); }
+.chat-team-helper[open]:not([data-closing]) > summary > .chat-quiet-chevron { margin-top: -4px; transform: rotate(45deg); }
+.chat-team-helper[open]:not([data-closing]) .chat-team-last { display: none; }
+.chat-team-helper[open]:not([data-closing]) > summary { min-height: 44px; }
+.chat-team-body { display: flex; flex-direction: column; gap: 12px; padding: 0 20px 12px 44px; color: var(--color-text); font-size: calc(15px * var(--chat-text-scale, 1)); line-height: 1.47; }
+.chat-team-message[data-time]:not([data-time=""])::before { content: attr(data-time); display: block; margin-bottom: 2px; color: var(--color-text-faint); font-size: calc(12px * var(--chat-text-scale, 1)); font-variant-numeric: tabular-nums; }
 /* What a running job reports: its name, then one line per report on a thin rail (owner 2026-12-29, his pick 3). */
 .chat-timeline { color: var(--color-text-dim); font: 400 calc(14px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
 .chat-timeline-head { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 6px; }

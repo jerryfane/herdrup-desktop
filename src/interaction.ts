@@ -31,7 +31,7 @@ import { canListenInEnvironment } from "./browserSpeech";
 import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
 import { findPattern, markMatches, openToMatch } from "./chatFind";
-import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
+import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
@@ -52,8 +52,10 @@ import { HISTORY_ROWS, prependTerminalHistory, writeResetHistory } from "./termi
 import { animateHeight, easeOut, motionMode, motionSeconds, setPillVisible, SPEC } from "./motion";
 import { changeTextSize, onTextSizeChanged, textSize, type TextSurface } from "./textSize";
 import { changeChatShowDetails, changeFoldAgentMessages, chatShowDetails, defaultChatMode, foldAgentMessages, keepChatToolsOpen, onChatShowDetailsChanged, onFoldAgentMessagesChanged, type ChatMode } from "./chatPreference";
-import { jobWords } from "./chatJob";
+import { jobWords, noticeWords } from "./chatJob";
 import { jobMark, renderJobTimeline, rowHolding, transcriptRows } from "./jobTimeline";
+import { renderHelperTeam } from "./helperTeam";
+import { renderPlanTopics } from "./planTopics";
 import { isStepFailed, liveStepLabel, liveWorkLabel, shouldHideWorkingFooter, summarizeWorkSteps, unshownWorking } from "./activityWords";
 import { TopicsPane, type TopicComposer } from "./topicsView";
 import { CHAT_RECOVERY_INTERVAL_MS, chatAvailableFor, chatHarness, choiceOf, externalChatHarness, foldKey, inboxVisible, mayNavigate, nextTopicsOffer, ompHarness, picked, resolvedChoice, sendNote, topicsShown, withSidebar, type PageChoice, type TopicsOffer } from "./topicsModel";
@@ -62,7 +64,6 @@ import { carriedText, dismissedText, inboxRows, settledLine, suggestionFromEntry
 import chatTextIcon from "../third_party/phosphor/web/chat-text.svg?url";
 import envelopeIcon from "../third_party/phosphor/web/envelope.svg?url";
 import lightbulbIcon from "../third_party/phosphor/web/lightbulb.svg?url";
-import bellIcon from "../third_party/phosphor/web/bell.svg?url";
 import bellSlashIcon from "../third_party/phosphor/web/bell-slash.svg?url";
 import arrowDownIcon from "../third_party/phosphor/web/arrow-down.svg?url";
 import arrowUpIcon from "../third_party/phosphor/regular/arrow-up.svg?url";
@@ -72,9 +73,6 @@ import { createPromptHistoryClockButton, openPromptHistoryDialog, renderPromptHi
 import { promptLogButton, removePromptLogButton } from "./promptLog";
 import { showNewTerminal } from "./create";
 import { refreshTerminals, terminalsSupported } from "./terminals";
-import circleIcon from "../third_party/phosphor/web/circle-bold.svg?url";
-import pauseCircleIcon from "../third_party/phosphor/web/pause-circle-bold.svg?url";
-import arrowCircleIcon from "../third_party/phosphor/web/arrow-circle-right-fill.svg?url";
 import stopCircleIcon from "../third_party/phosphor/web/stop-circle-bold.svg?url";
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
 import { errorText, herdrErrorCode } from "./errors";
@@ -107,8 +105,11 @@ import { menuSelectionReader } from "./selectionCopy";
 const noteStyles: Record<string, { label: string; symbol: string; icon?: string }> = {
  gitmoot: { label: "Gitmoot", symbol: "envelope", icon: envelopeIcon },
  advisor: { label: "Advisor", symbol: "lightbulb", icon: lightbulbIcon },
- other: { label: "Agent", symbol: "bell", icon: bellIcon },
 };
+/** A board card's heading: "Checks" and what it says in short. Without a name the summary alone. */
+function headingWords(name: string, summary: string): Node[] {
+ return name ? [el("b", "", name), document.createTextNode(` ${summary}`)] : [document.createTextNode(summary)];
+}
 /** Why a question's answer (or Dismiss) was refused, shown on its card. */
 type AnswerProblem = {
  askID: string;
@@ -4834,7 +4835,7 @@ class Detail {
  }
  /** The Inbox's rows: the transcript's, with the agent's topic suggestions (herdrup #788). */
  chatRows(entries = this.entries): (ChatRow | SuggestionRow)[] {
-  return inboxRows(transcriptRows(entries, this.chat?.working), this.listedSuggestions, this.settledSuggestions);
+  return inboxRows(transcriptRows(entries, this.chat?.working, this.chat?.subagents), this.listedSuggestions, this.settledSuggestions);
  }
  /** A suggestion's card or line, or the "<Title> starts here" mark (ChatTopicSuggestion.swift).
   *  Owner picks 2026-11-24: the card is Before's (1182f1e4) outlined card with the message count's
@@ -5007,7 +5008,7 @@ class Detail {
    // work group is keyed by its first thought or step, which an older page extending the run
    // replaces (so may the first message of an agents' row be, unless it is one note's); a day's mark
    // goes with the earliest prompt of its day, so it keeps none.
-   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || row.kind === "job" || isAgentRow(row) && row.kind !== "messages" ? "loose" : "stable";
+   if (row.kind !== "day") node.dataset.anchor = row.kind === "work" || row.kind === "job" || row.kind === "team" || isAgentRow(row) && row.kind !== "messages" ? "loose" : "stable";
    for (const [key, d] of disclosures(node, row.id)) d.open = opened.has(key);
    if (old && row.kind === "entry" && row.entry.kind === "reply") longer.push([old, node]);
    return node;
@@ -5222,99 +5223,7 @@ class Detail {
   }
  }
  renderPlan(items: PlanItem[], container: HTMLElement = this.chatStatus.board, session = this.chat?.session_id): HTMLElement {
-  const sessionKey = session ?? "";
-  const signature = JSON.stringify([sessionKey, items]);
-  const previous = container.querySelector<HTMLElement>(".chat-plan");
-  if (previous?.dataset.signature === signature) return previous;
-  const card = el("section", "chat-plan chat-message");
-  card.dataset.signature = signature;
-  // ChatView.swift's ChatStyle.ok is distinct from the shared agent-state green.
-  card.style.setProperty("--chat-ok", "#7fc89a");
-  card.dataset.session = sessionKey;
-  const sameSession = previous?.dataset.session === sessionKey;
-  let open = sameSession && previous?.dataset.open === "true";
-  const prevDoneTexts = new Set<string>();
-  if (sameSession && previous) {
-   for (const r of previous.querySelectorAll<HTMLElement>('.chat-plan-row[data-state="completed"] .chat-plan-text')) {
-    if (r.textContent) prevDoneTexts.add(r.textContent);
-   }
-  }
-  const prevPct = sameSession && previous?.dataset.percent ? Number(previous.dataset.percent) : null;
-  const done = items.filter(planDone).length;
-  const pct = items.length ? Math.round((done / items.length) * 100) : 0;
-  card.dataset.percent = String(pct);
-  let animatedFillOnce = false;
-  const draw = () => {
-   card.dataset.open = String(open);
-   // draw() replaces the heading; focus moves to its replacement, as the subagents card's does (#132).
-   const toggle = button("", () => {
-    const from = card.getBoundingClientRect().height, focused = document.activeElement === toggle;
-    open = !open; draw(); animateHeight(card, from, "quick");
-    if (focused) card.querySelector<HTMLElement>(".chat-plan-heading")?.focus();
-   });
-   toggle.className = "chat-plan-heading";
-   toggle.setAttribute("aria-expanded", String(open));
-   toggle.setAttribute("aria-label", `To-do, ${done} of ${items.length} done (${pct}%)`);
-   const chevron = el("span", "chat-plan-chevron");
-   chevron.setAttribute("aria-hidden", "true");
-   void symbol(open ? "chevron.down" : "chevron.right", 10, "bold").then(icon => chevron.append(icon));
-   toggle.append(chevron, el("span", "", `TODO · ${done} OF ${items.length}`));
-   if (!open && done === items.length) toggle.append(el("span", "chat-plan-complete", "✓ All done"));
-   else toggle.append(el("span", "chat-plan-percent", `${pct}%`));
-   const bar = el("div", "chat-plan-progress");
-   bar.setAttribute("role", "progressbar");
-   bar.setAttribute("aria-valuemin", "0");
-   bar.setAttribute("aria-valuemax", "100");
-   bar.setAttribute("aria-valuenow", String(pct));
-   bar.setAttribute("aria-label", `Plan progress, ${pct}%`);
-   const fill = el("span", "chat-plan-progress-fill");
-   if (done === items.length && items.length > 0) fill.classList.add("complete");
-   if (!animatedFillOnce && prevPct !== null && prevPct !== pct && motionMode() !== "still") {
-    animatedFillOnce = true;
-    fill.style.width = `${prevPct}%`;
-    bar.append(fill);
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => { fill.style.width = `${pct}%`; });
-    else fill.style.width = `${pct}%`;
-   } else {
-    fill.style.width = `${pct}%`;
-    bar.append(fill);
-   }
-   card.replaceChildren(toggle, bar);
-   const shown = open ? items.map((_, index) => index) : planWindow(items);
-   shown.forEach((index, position) => {
-    const item = items[index]!, completed = planDone(item);
-    if (item.phase && (position === 0 || items[shown[position - 1]!]!.phase !== item.phase)) {
-     const phase = el("div", "chat-plan-phase", item.phase);
-     if (position > 0) phase.classList.add("continued");
-     card.append(phase);
-    }
-    const row = el("div", "chat-plan-row");
-    row.dataset.state = completed ? "completed" : item.status ?? "unknown";
-    row.setAttribute("aria-label", `${item.text}: ${completed ? "Done" : item.status === "in_progress" ? "In progress" : item.status === "blocked" ? "Blocked" : "Pending"}`);
-    const marker = el("span", "chat-plan-marker");
-    marker.setAttribute("aria-hidden", "true");
-    const name = completed ? "checkmark" : item.status === "in_progress" ? "arrow.right.circle.fill" : item.status === "blocked" ? "pause.circle" : "circle";
-    if (completed || appleSymbols()) {
-     void symbol(name, 12, "semibold").then(icon => marker.append(icon));
-    } else {
-     const icon = el("span", "chat-plan-fallback");
-     const image = item.status === "in_progress" ? arrowCircleIcon : item.status === "blocked" ? pauseCircleIcon : circleIcon;
-     icon.style.setProperty("--plan-icon", `url("${image}")`); marker.append(icon);
-    }
-    if (completed && sameSession && prevDoneTexts.size > 0 && !prevDoneTexts.has(item.text) && motionMode() === "full") {
-     marker.animate?.(
-      [{ transform: "scale(0.55)", opacity: 0.4 }, { transform: "scale(1.22)", opacity: 1, offset: 0.65 }, { transform: "scale(1)", opacity: 1 }],
-      { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-     );
-    }
-    row.append(marker, el("span", "chat-plan-text", item.text)); card.append(row);
-   });
-   if (items.length > shown.length && done !== items.length) {
-    const more = button(`+${items.length - shown.length} more`, () => { open = true; draw(); });
-    more.className = "chat-plan-more"; card.append(more);
-   }
-  };
-  draw(); return card;
+  return renderPlanTopics(items, session ?? "", container.querySelector<HTMLElement>(".chat-plan"));
  }
  /** ChatView.subagentsCard: omp's `task` subagents, each running one with what it does now and
   *  for how long, the finished ones folded into one line. An owner's row with a transcript opens
@@ -5331,7 +5240,7 @@ class Detail {
   const running = agents.filter(agent => agent.status === "running");
   const finished = agents.filter(agent => agent.status !== "running");
   const summary = subagentsSummary(agents);
-  const heading = (text: string, open: boolean, className: string, label: string, hint: string, toggle: () => void) => {
+  const heading = (name: string, words: string, open: boolean, className: string, label: string, hint: string, toggle: () => void) => {
    // draw() replaces the heading; focus moves to its replacement, so a keyboard user can toggle back (#132).
    const control = button("", () => {
     const from = card.getBoundingClientRect().height, focused = document.activeElement === control;
@@ -5342,7 +5251,8 @@ class Detail {
    control.setAttribute("aria-expanded", String(open)); control.setAttribute("aria-label", label); control.title = hint;
    const chevron = el("span", "chat-plan-chevron"); chevron.setAttribute("aria-hidden", "true");
    void symbol(open ? "chevron.down" : "chevron.right", 10, "bold").then(icon => chevron.append(icon));
-   control.append(chevron, el("span", "", text));
+   const text = el("span"); text.append(...headingWords(name, words));
+   control.append(chevron, text);
    return control;
   };
   const formatSubagentDetail = (node: HTMLElement, text: string, hasElapsed: boolean) => {
@@ -5383,12 +5293,12 @@ class Detail {
   };
   const draw = () => {
    const open = !this.subagentsClosed, showsFinished = this.subagentsFinishedShown;
-   card.replaceChildren(heading(`HELPERS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Helpers, ${summary}`,
+   card.replaceChildren(heading("Helpers", summary, open, "chat-plan-heading", `Helpers, ${summary}`,
     open ? "Hides the helpers" : "Shows the helpers", () => { this.subagentsClosed = !this.subagentsClosed; }));
    if (!open) return;
    card.append(...running.map(row));
    if (!finished.length) return;
-   card.append(heading(`${finished.length} finished`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} finished`,
+   card.append(heading("", `${finished.length} finished`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} finished`,
     showsFinished ? "Hides the finished helpers" : "Shows the finished helpers", () => { this.subagentsFinishedShown = !this.subagentsFinishedShown; }));
    if (showsFinished) card.append(...finished.map(row));
   };
@@ -5409,7 +5319,7 @@ class Detail {
   const pending = reviews.filter(review => !reviewIsFinished(review));
   const finished = reviews.filter(reviewIsFinished);
   const summary = reviewsSummary(reviews);
-  const heading = (text: string, open: boolean, className: string, label: string, hint: string, toggle: () => void) => {
+  const heading = (name: string, words: string, open: boolean, className: string, label: string, hint: string, toggle: () => void) => {
    const control = button("", () => {
     const from = card.getBoundingClientRect().height, focused = document.activeElement === control;
     toggle(); draw(); animateHeight(card, from, "quick");
@@ -5419,7 +5329,8 @@ class Detail {
    control.setAttribute("aria-expanded", String(open)); control.setAttribute("aria-label", label); control.title = hint;
    const chevron = el("span", "chat-plan-chevron"); chevron.setAttribute("aria-hidden", "true");
    void symbol(open ? "chevron.down" : "chevron.right", 10, "bold").then(icon => chevron.append(icon));
-   control.append(chevron, el("span", "", text));
+   const text = el("span"); text.append(...headingWords(name, words));
+   control.append(chevron, text);
    return control;
   };
   const row = (review: TranscriptReview) => {
@@ -5451,12 +5362,12 @@ class Detail {
   };
   const draw = () => {
    const open = !this.reviewsClosed, showsFinished = this.reviewsFinishedShown;
-   card.replaceChildren(heading(`REVIEWS · ${summary.toUpperCase()}`, open, "chat-plan-heading", `Reviews, ${summary}`,
+   card.replaceChildren(heading("Reviews", summary, open, "chat-plan-heading", `Reviews, ${summary}`,
     open ? "Hides the reviews" : "Shows the reviews", () => { this.reviewsClosed = !this.reviewsClosed; }));
    if (!open) return;
    card.append(...pending.map(row));
    if (!finished.length) return;
-   card.append(heading(`${finished.length} finished`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} finished`,
+   card.append(heading("", `${finished.length} finished`, showsFinished, "chat-plan-heading chat-subagents-finished", `${finished.length} finished`,
     showsFinished ? "Hides the finished reviews" : "Shows the finished reviews", () => { this.reviewsFinishedShown = !this.reviewsFinishedShown; }));
    if (showsFinished) card.append(...finished.map(row));
   };
@@ -5573,11 +5484,11 @@ class Detail {
    btn.append(chevron, label);
    return { btn, chevron, label, open: null, chevronGen: 0 };
   };
-  const patchHeading = (h: HeadingCtrl, text: string, open: boolean, ariaLabel: string, hint: string) => {
+  const patchHeading = (h: HeadingCtrl, name: string, summary: string, open: boolean, ariaLabel: string, hint: string) => {
    h.btn.setAttribute("aria-expanded", String(open));
    h.btn.setAttribute("aria-label", ariaLabel);
    h.btn.title = hint;
-   if (h.label.textContent !== text) h.label.textContent = text;
+   if (h.label.textContent !== (name ? `${name} ${summary}` : summary)) h.label.replaceChildren(...headingWords(name, summary));
    if (h.open !== open) {
     h.open = open;
     const gen = ++h.chevronGen;
@@ -5648,7 +5559,7 @@ class Detail {
    rows: new Map<string, RowCtrl>(),
    draw: () => {
     const open = !this.ciChecksClosedTopics.has(topic), showsFinished = this.ciChecksFinishedShownTopics.has(topic);
-    patchHeading(ctrl.mainHeading, `CHECKS · ${ctrl.summary.toUpperCase()}`, open, `Checks, ${ctrl.summary}`,
+    patchHeading(ctrl.mainHeading, "Checks", ctrl.summary, open, `Checks, ${ctrl.summary}`,
      open ? "Hides the CI checks" : "Shows the CI checks");
     const children: HTMLElement[] = [ctrl.mainHeading.btn];
     if (open) {
@@ -5662,7 +5573,7 @@ class Detail {
        if (this.ciChecksFinishedShownTopics.has(topic)) this.ciChecksFinishedShownTopics.delete(topic);
        else this.ciChecksFinishedShownTopics.add(topic);
       });
-      patchHeading(ctrl.finishedHeading, `${finished.length} completed`, showsFinished,
+      patchHeading(ctrl.finishedHeading, "", `${finished.length} completed`, showsFinished,
        `${finished.length} completed`, showsFinished ? "Hides the completed CI checks" : "Shows the completed CI checks");
       children.push(ctrl.finishedHeading.btn);
       if (showsFinished) {
@@ -6003,7 +5914,7 @@ class Detail {
     const expanded = openDisclosures(messages);
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = transcriptRows(entries, page?.working).map(row => {
+    const nodes = transcriptRows(entries, page?.working, page?.subagents).map(row => {
      const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
@@ -6085,7 +5996,7 @@ class Detail {
     const expanded = openDisclosures(messages);
     const subagentLive = !!page?.working && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = transcriptRows(entries, page?.working).map(row => {
+    const nodes = transcriptRows(entries, page?.working, page?.subagents).map(row => {
      const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, undefined, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
@@ -6465,19 +6376,26 @@ class Detail {
  private isSharedGuest(): boolean {
   return !!this.view?.guest && !opensOwnerDetails(true, this.ownerScope);
  }
- /** A background job's result: one line that says how it ended; a press shows what it wrote. */
- private renderJob(entry: Entry): HTMLElement {
-  // The line does not say which job it was: its command heads what it wrote.
-  const words = jobWords(entry), card = button("", () => this.openNote(entry, words.text, "Background job", entry.title ?? ""));
+ /** A quiet line for what only the agent needed: a press shows the whole note. */
+ private quietNote(entry: Entry, mark: "done" | "failed" | "unknown" | "notice", text: string, open: () => void): HTMLElement {
+  const card = button("", open);
   card.className = "chat-message chat-job";
   const chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
-  card.append(jobMark(words.outcome), el("span", "", words.text));
-  if (entry.ts_ms > 0) card.append(el("span", "", new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })));
+  card.append(jobMark(mark), el("span", "chat-job-text", text));
+  if (entry.ts_ms > 0) card.append(el("span", "chat-job-time", new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })));
   card.append(chevron); return card;
  }
  renderNote(entry: Entry): HTMLElement {
-  if (entry.source === "async_result") return this.renderJob(entry);
-  const style = noteStyles[entry.source ?? "other"] ?? noteStyles.other!;
+  if (entry.source === "async_result") {
+   // The line does not say which job it was: its command heads what it wrote.
+   const words = jobWords(entry);
+   return this.quietNote(entry, words.outcome, words.text, () => this.openNote(entry, words.text, "Background job", entry.title ?? ""));
+  }
+  const style = noteStyles[entry.source ?? ""];
+  if (!style) {
+   const text = noticeWords(entry);
+   return this.quietNote(entry, "notice", text, () => this.openNote(entry, text, "Notice", entry.title ?? ""));
+  }
   const icon = el("span", "chat-note-icon"); icon.setAttribute("aria-hidden", "true");
   if (appleSymbols() || !style.icon) {
    void symbol(style.symbol, 14, "medium").then(glyph => icon.append(glyph));
@@ -6596,6 +6514,7 @@ class Detail {
   if (row.kind === "day") return this.renderDay(row.ms);
   if (row.kind === "work") return this.renderWork(row, live, chatShowDetails(), working);
   if (row.kind === "job") return renderJobTimeline(row, (entry, title) => this.openNote(entry, title, "Background job", entry.title ?? ""));
+  if (row.kind === "team") return renderHelperTeam(row, this.agentMessageView(unfolded), !imageScope?.subagent, old);
   if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded), old);
   return this.renderEntry(row.entry, unfolded, imageScope);
  }

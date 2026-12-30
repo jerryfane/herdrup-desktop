@@ -285,7 +285,7 @@ test("Gitmoot review card renders pending rows, folds finished rows, and opens r
   const card = root.all().find(n => n.classList.contains("chat-reviews"));
   expect(card).not.toBeUndefined();
   const heading = card!.all().find(n => n.classList.contains("chat-plan-heading"));
-  expect(heading?.text()).toContain("REVIEWS · 1 RUNNING");
+  expect(heading?.text()).toContain("Reviews 1 running");
   // Only the pending row shows before unfolding finished.
   let rows = card!.all().filter(n => n.classList.contains("chat-review-row"));
   expect(rows.length).toBe(1);

@@ -303,12 +303,12 @@ function incomingLine(view: AgentMessageView, message: IncomingMessage): Line {
  return { root, stack, meta, name, note };
 }
 
-interface Fold { root: HTMLDetailsElement; summary: HTMLElement; keys: string[]; tell(): void }
+export interface AgentFold { root: HTMLDetailsElement; summary: HTMLElement; keys: string[]; tell(): void }
 /** The fold of a quiet row or a group. It remembers by its messages whether it is open, so it
  *  stays as the reader left it when a message joins it, leaves it or comes before its first. */
-function agentFold(view: AgentMessageView, className: string): Fold {
+export function agentFold(view: AgentMessageView, className: string): AgentFold {
  const root = el("details", `chat-fold ${className}`), summary = el("summary");
- const fold: Fold = { root, summary, keys: [], tell() {} };
+ const fold: AgentFold = { root, summary, keys: [], tell() {} };
  root.dataset.selfKept = "";
  root.append(summary);
  root.addEventListener("toggle", () => rememberFold(view, fold));
@@ -334,11 +334,11 @@ function agentFold(view: AgentMessageView, className: string): Fold {
 }
 /** Whether the reader has the fold open: one on its way closed is not. */
 const isOpen = (root: HTMLDetailsElement) => root.open && root.dataset.closing === undefined;
-function rememberFold(view: AgentMessageView, fold: Fold) {
+function rememberFold(view: AgentMessageView, fold: AgentFold) {
  for (const key of fold.keys) if (isOpen(fold.root)) view.unfolded.add(key); else view.unfolded.delete(key);
 }
 /** Gives the fold its messages: a new fold opens when the reader had one of them open. */
-function holdIn(view: AgentMessageView, fold: Fold, keys: string[]) {
+export function holdIn(view: AgentMessageView, fold: AgentFold, keys: string[]) {
  const fresh = !fold.keys.length;
  fold.keys = keys;
  if (fresh) fold.root.open = keys.some(key => view.unfolded.has(key));
