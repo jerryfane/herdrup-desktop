@@ -2128,7 +2128,7 @@ class Detail {
  /** `reveal`: bring the current match into view. Only the owner's own Find actions do; a redraw
   *  re-marks the matches where the reader left them (owner 2026-11-10: each poll snapped the
   *  chat back to a match while scrolling). */
- updateFind(reset = false, step = 0, reveal = true, again = false) {
+ updateFind(reset = false, step = 0, reveal = true) {
   const query = this.findInput.value;
   if (this.mode === "terminal") {
    if (!query) { this.search?.clearDecorations(); this.findCount.textContent = ""; return; }
@@ -2137,29 +2137,38 @@ class Detail {
    if (step < 0) this.search?.findPrevious(query, options); else this.search?.findNext(query, options);
    return;
   }
-  if (reset) {
-   this.findIndex = 0;
-   for (const mark of this.transcript.querySelectorAll("mark.pane-find-hit")) { const parent = mark.parentNode!; mark.replaceWith(document.createTextNode(mark.textContent ?? "")); parent.normalize(); }
-   this.findMatches = [];
-   if (query) {
-    const pattern = findPattern(query);
-    for (const row of this.transcript.children) this.findMatches.push(...markMatches(row, pattern));
-   }
-   syncAttachmentStripFind(this.transcript);
-   this.promptLayoutDirty = true;
-   this.fitPromptBubbles();
+  if (reset) { this.findIndex = 0; this.markFind(query); }
+  let marks = this.selectFind(query, this.findIndex + step);
+  if (!marks || !this.findOpen || !reveal) return;
+  let match = openToMatch(marks, this.transcript);
+  // The opened message was drawn anew, from more of its text: its matches are marked again, once.
+  if (!match.isConnected) {
+   this.markFind(query);
+   marks = this.selectFind(query, this.findIndex);
+   if (!marks) return;
+   match = openToMatch(marks, this.transcript);
   }
+  this.scrollChat(() => match.scrollIntoView({ block: "center" }));
+ }
+ /** Marks every match of `query` in the chat anew. */
+ private markFind(query: string) {
+  for (const mark of this.transcript.querySelectorAll("mark.pane-find-hit")) { const parent = mark.parentNode!; mark.replaceWith(document.createTextNode(mark.textContent ?? "")); parent.normalize(); }
+  this.findMatches = [];
+  if (query) {
+   const pattern = findPattern(query);
+   for (const row of this.transcript.children) this.findMatches.push(...markMatches(row, pattern));
+  }
+  syncAttachmentStripFind(this.transcript);
+  this.promptLayoutDirty = true;
+  this.fitPromptBubbles();
+ }
+ /** Makes the match at `index`, counted round, the current one and returns its marks. */
+ private selectFind(query: string, index: number) {
   const count = this.findMatches.length;
-  if (count) this.findIndex = (this.findIndex + step + count) % count;
-  this.findMatches.forEach((marks, index) => marks.forEach(mark => mark.classList.toggle("current", index === this.findIndex)));
+  if (count) this.findIndex = (index + count) % count;
+  this.findMatches.forEach((marks, at) => marks.forEach(mark => mark.classList.toggle("current", at === this.findIndex)));
   this.findCount.textContent = query ? count ? `${this.findIndex + 1} of ${count}` : "No matches" : "";
-  const marks = this.findMatches[this.findIndex];
-  if (marks && this.findOpen && reveal) {
-   const match = openToMatch(marks, this.transcript);
-   // The opened message was drawn anew, from more of its text: its matches are marked again, once.
-   if (!match.isConnected && !again) { this.updateFind(true, this.findIndex, true, true); return; }
-   this.scrollChat(() => match.scrollIntoView({ block: "center" }));
-  }
+  return this.findMatches[this.findIndex];
  }
  private async syncPromptHistoryControl() {
   const capsule = this.headerCapsule, more = this.more;

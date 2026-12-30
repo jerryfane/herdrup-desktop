@@ -32,6 +32,7 @@ const (
 	maxPageAssetBytes     = 10 << 20
 	maxPageConcurrency    = 8
 	maxPageTotalBytes     = 50 << 20
+	maxPageServedFiles    = 256 // names remembered per page to notice a change
 	pageAssetTimeout      = 15 * time.Second
 )
 
@@ -89,15 +90,20 @@ type pageServedFile struct {
 
 func (s *pageServed) add(relPath, version string, maxBytes int64) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	_, again := s.files[relPath]
+	if !again && len(s.files) >= maxPageServedFiles {
+		return
+	}
 	s.files[relPath] = pageServedFile{version: version, maxBytes: maxBytes, again: again}
-	s.mu.Unlock()
 }
 
 // changed reports whether a file the page asked for once reads differently now,
 // or can be read only now. A file that can't be read now says nothing about a
-// change.
+// change. The first change found ends the other reads.
 func (s *pageServed) changed(ctx context.Context, reader pageFileReader) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	s.mu.Lock()
 	files := maps.Clone(s.files)
 	s.mu.Unlock()
@@ -108,13 +114,17 @@ func (s *pageServed) changed(ctx context.Context, reader pageFileReader) bool {
 		if file.again {
 			continue
 		}
-		wg.Add(1)
 		sem <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
 		go func() {
 			defer func() { <-sem; wg.Done() }()
 			res, err := reader.ReadPageFile(ctx, relPath, file.maxBytes)
 			if err == nil && pageVersion(res.Data) != file.version {
 				found.Store(true)
+				cancel()
 			}
 		}()
 	}

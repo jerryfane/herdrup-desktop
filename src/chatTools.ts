@@ -663,11 +663,13 @@ export class ChatTools {
   }
  }
 
- private updateSiteTitle(id: string, host: string | null, port?: number) {
+ private updateSiteTitle(id: string, host: string | null, port?: number, siteId?: string) {
   const tab = this.openTabs.find(t => t.id === id);
   if (tab?.kind !== "site") return;
-  // A local site other than the tab's own, typed into its address bar.
-  const other = host === null && port && tab.port && port !== tab.port ? `localhost:${port}` : "";
+  // A local site other than the tab's own, typed into its address bar. A tab an agent opened knows
+  // its site by id only.
+  const own = tab.port ? port === tab.port : !tab.siteId || siteId === tab.siteId;
+  const other = host === null && port && !own ? `localhost:${port}` : "";
   tab.showingOtherSite = host !== null || other !== "";
   tab.title = host || other || tab.label || (tab.port ? `localhost:${tab.port}` : "Website");
   this.renderHeader();
@@ -751,7 +753,7 @@ export class ChatTools {
   if (!existing) {
    const factory = this.actions.openSiteViewer ?? openSiteTab;
    const viewer = factory(this.viewToken || this.paneId, this.hostId, opts.siteId, {
-    onSiteChanged: (host, port) => this.updateSiteTitle(id, host, port),
+    onSiteChanged: (host, port, siteId) => this.updateSiteTitle(id, host, port, siteId),
     initialUrl: opts.initialUrl,
     agentOpened: opts.agentOpened,
     embedControlsInHost: true,

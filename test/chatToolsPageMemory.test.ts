@@ -694,9 +694,14 @@ test("a page in the panel runs on across A -> B -> A, and ends with the panel or
  emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID: "pane-a", tool: "browser", url: "http://localhost:5173", requestedAtMs: 65 });
  await show("pane-a");
  await show("pane-b");
+ let resumed = 0;
+ const resume = answers["Desk.ResumeInteractivePage"]!;
+ answers["Desk.ResumeInteractivePage"] = (...args) => { resumed++; return resume(...args); };
  allow(true);
  await settle();
+ expect(resumed).toBe(0);
  expect([opened.length, closed.length, frames().length, frames().includes(frame)]).toEqual([2, 0, 2, true]);
+ answers["Desk.ResumeInteractivePage"] = resume;
 
  // A website asked for that may not open changes nothing: the last visit comes back as it was.
  answers["Desk.SiteSupported"] = () => false;

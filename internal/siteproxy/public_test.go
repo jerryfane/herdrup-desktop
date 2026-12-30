@@ -2,13 +2,33 @@ package siteproxy
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
+
+// A server that reads the first cookie of a name gets the one set first, also after a refresh. When
+// the jar is full, the one not set for longest goes.
+func TestARefreshedCookieKeepsItsPlace(t *testing.T) {
+	now := time.Now()
+	jar := newTabCookieJar()
+	jar.publicHost = "app.example.test"
+	jar.storeFromHeaders("/", []string{"sid=h1; Path=/", "sid=p1; Domain=example.test; Path=/", "sid=h2; Path=/"}, now)
+	if got := jar.cookieHeader("/", now); got != "sid=h2; sid=p1" {
+		t.Errorf("after a refresh the page sent %q", got)
+	}
+	for i := range maxTabCookies - 1 {
+		jar.storeFromHeaders("/", []string{fmt.Sprintf("c%d=1; Path=/", i)}, now)
+	}
+	if got := jar.cookieHeader("/", now); !strings.HasPrefix(got, "sid=h2; c0=1") {
+		t.Errorf("a full jar dropped the wrong cookie: %.40q", got)
+	}
+}
 
 // A site can hold a cookie of its own and one of its parent domain under one name:
 // expiring either leaves the other, in both orders, and no other tab sees any.

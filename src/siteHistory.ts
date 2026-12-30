@@ -181,7 +181,7 @@ export class SiteHistory {
       return this.open("/");
     }
     for (let i = 0; i < this.entries.length; i++) {
-      this.entries[i] = { path: this.entries[i]!.path, kind: "doc", loadId: null };
+      this.replaceEntry(i, { path: this.entries[i]!.path, kind: "doc", loadId: null });
     }
     this.maxSeenLoadId = 0;
     this.finishedLoadId = null;
@@ -670,11 +670,7 @@ export class SiteHistory {
   private applySpaEvent(kind: SpaEventKind, clean: string, loadId: number): boolean {
     if (kind === "replace") {
       if (this.index >= 0 && this.index < this.entries.length) {
-        this.entries[this.index] = {
-          path: clean,
-          kind: this.entries[this.index]!.kind,
-          loadId,
-        };
+        this.replaceEntry(this.index, { path: clean, kind: this.entries[this.index]!.kind, loadId });
       } else {
         this.entries = [{ path: clean, kind: "doc", loadId }];
         this.index = 0;

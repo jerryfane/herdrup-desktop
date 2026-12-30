@@ -1,7 +1,7 @@
 // What a background job reports while it runs, as one timeline in the chat (owner 2026-12-29, his
 // pick 3): omp writes a note for every new matching line, which used to be a card each.
 import { isStepFailed } from "./activityWords";
-import { jobWords, serviceEnd, serviceEnds } from "./chatJob";
+import { jobWords, noteParts, serviceEnd, serviceEnds } from "./chatJob";
 import { agentMessageRows } from "./agentMessages";
 import { helperTeams, movesOn } from "./helperTeam";
 import { chatShowDetails, foldAgentMessages } from "./chatPreference";
@@ -40,9 +40,8 @@ function reported(entry: Entry): readonly Report[] {
  if (known) return known;
  const found: Report[] = [], head = readHead(entry.title ?? "");
  if (head) {
-  const body = entry.body ?? "", lines = [...body.matchAll(PART)];
-  found.push({ ...head, entry: lines.length ? { ...entry, body: body.slice(0, lines[0]!.index).trim() } : entry });
-  lines.forEach((line, i) => found.push({ ...readHead(line[0])!, entry: { ...entry, id: `${entry.id}/${i + 1}`, title: line[0], body: body.slice(line.index + line[0].length, lines[i + 1]?.index).trim() } }));
+  const [first, ...rest] = noteParts(entry, PART);
+  found.push({ ...head, entry: first }, ...rest.map(part => ({ ...readHead(part.title!)!, entry: part })));
  }
  reports.set(entry, found);
  return found;
