@@ -100,6 +100,61 @@ func TestInteractivePageResumesUnderItsToken(t *testing.T) {
 	}
 }
 
+func TestInteractivePageKnowsWhichLoadedFilesChanged(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("app.js", "1")
+	write("live.json", "1")
+	d := newDesk(t.TempDir())
+	reader := &localDirPageReader{root: root}
+	page, err := d.registerPageForView("", "view1", "pane", root, "", "index.html", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The page asks for live.json again and again: that file it keeps current itself.
+	for _, name := range []string{"app.js", "live.json", "live.json"} {
+		req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
+		req.Host = page.Token
+		rec := httptest.NewRecorder()
+		d.pageHandlerForOS("linux").ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d", name, rec.Code)
+		}
+	}
+	changed := func() bool {
+		t.Helper()
+		d.closeSitesAndPagesForPane("view1", "pane")
+		if _, err := d.registerPageForView(page.Token, "view1", "pane", root, "", "index.html", reader); err != nil {
+			t.Fatal(err)
+		}
+		reg, ok := d.lookupPage(page.Token)
+		return ok && reg.served.changed(t.Context(), reg.reader)
+	}
+	write("live.json", "2")
+	if changed() {
+		t.Fatal("a file the page loads again by itself counts as changed")
+	}
+	write("app.js", "2")
+	if !changed() {
+		t.Fatal("a changed script is not noticed")
+	}
+	if err := os.Remove(filepath.Join(root, "app.js")); err != nil {
+		t.Fatal(err)
+	}
+	if changed() {
+		t.Fatal("a file that can't be read counts as changed")
+	}
+	d.CloseInteractivePage(page.Token)
+	if len(d.pages.entries) != 0 || len(d.pages.order) != 0 {
+		t.Fatal("a closed page is still known")
+	}
+}
+
 func TestInteractivePageServeAndHeaders(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

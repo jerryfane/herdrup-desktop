@@ -135,6 +135,13 @@ function joinUnderRoot(rootDir: string, relPath: string): string {
   return rootDir.endsWith("/") ? rootDir + relPath : `${rootDir}/${relPath}`;
 }
 
+/** True when `next` holds what the page that runs on `running` was made from. A file that can't be
+ *  read this time says nothing about a change. */
+export function sameSandboxBundle(running: SandboxBundle, next: SandboxBundle): boolean {
+  return running.html === next.html
+    && Object.entries(next.assets).every(([rel, asset]) => !running.assets[rel] || running.assets[rel].base64 === asset.base64);
+}
+
 /** Loads the entry HTML and referenced relative sibling assets pinned to its directory. */
 export async function loadWebSandboxBundle(
   entryPath: string,

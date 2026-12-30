@@ -13,8 +13,10 @@ import {
   loadWebSandboxBundle,
   mountWebSandboxFrame,
   parsePageHostMessage,
+  sameSandboxBundle,
   type PageAssetFetcher,
   type PageHostMessage,
+  type SandboxBundle,
 } from "./web/pageSandbox";
 import "./interactivePageViewer.css";
 
@@ -125,7 +127,7 @@ export function openInteractivePageViewer(
   let activeFrame: HTMLIFrameElement | null = null;
   let staticFallbackEl: HTMLElement | null = null;
   let hasReportedAlive = false;
-  let lastBundleHtml: string | null = null;
+  let lastBundle: SandboxBundle | null = null;
   let webDispose: (() => void) | null = null;
   let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
   let runawayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -173,9 +175,9 @@ export function openInteractivePageViewer(
     if (disposed || stopped || hasReportedAlive) return;
     teardownFrame();
     showBanner(message, { showSave: true });
-    if (lastBundleHtml !== null) {
+    if (lastBundle) {
       try {
-        staticFallbackEl = buildStaticHtmlPreview(lastBundleHtml);
+        staticFallbackEl = buildStaticHtmlPreview(lastBundle.html);
         viewport.append(staticFallbackEl);
       } catch {
         // Static preview is best-effort; Reload and Save remain visible in the banner.
@@ -246,7 +248,7 @@ export function openInteractivePageViewer(
     const seq = ++loadSeq;
     teardownFrame();
     hasReportedAlive = false;
-    lastBundleHtml = null;
+    lastBundle = null;
     stopped = false;
     loading = true;
     hideBanner();
@@ -262,7 +264,7 @@ export function openInteractivePageViewer(
         }
         const bundle = await loadWebSandboxBundle(file.path, options.webFetcher);
         if (disposed || stopped || seq !== loadSeq) return;
-        lastBundleHtml = bundle.html;
+        lastBundle = bundle;
         const mounted = mountWebSandboxFrame({
           sandboxUrl: options.sandboxUrl ?? DEFAULT_WEB_SANDBOX_URL,
           bundle,
@@ -326,16 +328,21 @@ export function openInteractivePageViewer(
     }
   }
 
-  /** Gives the page that ran on its file access back; loads it again if its file has changed or
-   *  can't be read (which then says why). */
+  /** Gives the page that ran on its file access back; loads it again if its file, or a script,
+   *  style or data file it was made from, has changed or its file can't be read (which then says
+   *  why). */
   async function resumePage() {
     const seq = ++loadSeq;
     let same = false;
     try {
       if (useWebSandbox) {
-        same = Boolean(options.webFetcher) && (await loadWebSandboxBundle(file.path, options.webFetcher!)).html === lastBundleHtml;
+        const running = lastBundle, next = options.webFetcher && await loadWebSandboxBundle(file.path, options.webFetcher);
+        same = Boolean(running && next && sameSandboxBundle(running, next));
       } else {
-        same = (await bridge.resumeInteractivePage(viewToken, file.path, activeToken)).version === activeVersion;
+        const token = activeToken;
+        same = (await bridge.resumeInteractivePage(viewToken, file.path, token)).version === activeVersion;
+        // The page ended meanwhile: its access was closed before this gave it back.
+        if (activeToken !== token) void bridge.closeInteractivePage(token).catch(() => {});
       }
     } catch {
       // Loading it again says what is wrong.

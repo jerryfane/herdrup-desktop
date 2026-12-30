@@ -1,7 +1,7 @@
 // What a background job reports while it runs, as one timeline in the chat (owner 2026-12-29, his
 // pick 3): omp writes a note for every new matching line, which used to be a card each.
 import { isStepFailed } from "./activityWords";
-import { jobWords, serviceEnd } from "./chatJob";
+import { jobWords, serviceEnd, serviceEnds } from "./chatJob";
 import { agentMessageRows } from "./agentMessages";
 import { helperTeams, movesOn } from "./helperTeam";
 import { chatShowDetails, foldAgentMessages } from "./chatPreference";
@@ -47,14 +47,15 @@ function reported(entry: Entry): readonly Report[] {
  reports.set(entry, found);
  return found;
 }
-/** The labels of the jobs an ending is about. */
-function endedLabels(entry: Entry): string[] {
+/** The labels of the jobs an ending is about, each with the note that says how it ended, if one
+ *  tells only that. */
+function endings(entry: Entry): { label: string; end?: Entry }[] {
  if (entry.kind !== "note") return [];
- const service = serviceEnd(entry)?.name;
- if (service) return [service];
+ const services = serviceEnds(entry);
+ if (services.length) return services.map(end => ({ label: serviceEnd(end)!.name, end }));
  if (entry.source !== "async_result") return [];
  const one = /^Background job (\S+) (?:\(|has )/.exec(entry.title ?? "")?.[1];
- return one ? [one] : [...(entry.body ?? "").matchAll(/^── Job (\S+) \(/gm)].map(match => match[1]!);
+ return one ? [{ label: one, end: entry }] : [...(entry.body ?? "").matchAll(/^── Job (\S+) \(/gm)].map(match => ({ label: match[1]! }));
 }
 
 /** The step that started a job, by its first report. Looked for again only once an older page has
@@ -71,16 +72,19 @@ function bareDetail(step: Entry): string {
  return known;
 }
 /** Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
- *  ("&&" runs it in the foreground, and so does "&>", which names a file for its output). A quote
- *  before the "&" is the command's own (`quoted`), or the line only mentions the command. */
-const inBackground = (whole: string, quoted: boolean) => new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}[\\s)${quoted ? `"'` : ""}]*&(?![&>])`);
+ *  ("&&" runs it in the foreground, and so does "&>", which names a file for its output). A quote or
+ *  a backslash before the "&" is one that `command` ends in, or the line only mentions the command. */
+function inBackground(whole: string, command: string): RegExp {
+ const close = [`"`, `'`, "\\"].filter(mark => /(?:\\n|[\s;)&\\"'])*$/.exec(command)![0].replaceAll("\\n", "").includes(mark)).join("").replace("\\", "\\\\");
+ return new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}(?:\\\\n|\\\\\\n|[\\s;)${close}])*&(?![&>])`);
+}
 const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
  *  says little. The newest step that is the command the title holds, or sent it to the
  *  background; where the title is cut, one that holds all of it will do. Not if it started another job
- *  (`claimed`: the job by a step's id) or one that fits as well began within RIVAL_MS before it.
- *  The start time comes from it too, so the label is better than a guess: of 282 real jobs 191 get
- *  their name, 5 another's, 86 the label (with an older step when the newest is claimed: 191, 8, 83). */
+ *  with this command (`claimed`) or one that fits as well began within RIVAL_MS before it.
+ *  The start time comes from it too, so the label is better than a guess: of 282 real jobs 192 get
+ *  their name, 5 another's, 85 the label. */
 function startedBy(entries: readonly Entry[], at: number, first: Entry, label: string, command: string, claimed: ReadonlyMap<string, string>): Entry | null {
  const oldest = entries[0]!.id, known = starts.get(first);
  if (known?.oldest === oldest) return known.step;
@@ -88,7 +92,7 @@ function startedBy(entries: readonly Entry[], at: number, first: Entry, label: s
  const whole = trimmed(command.split("…")[0]!);
  // Only a title that is not cut says where the command ends. A step that ran it in the foreground,
  // ran a longer one or only mentions it did not start the job.
- const background = command.includes("…") ? null : inBackground(whole, /["'][\s)&]*$/.test(command));
+ const background = command.includes("…") ? null : inBackground(whole, command);
  const wholes: Entry[] = [];
  if (whole.length >= MIN_COMMAND) for (let i = at - 1; i >= 0; i--) {
   const entry = entries[i]!;
@@ -96,12 +100,15 @@ function startedBy(entries: readonly Entry[], at: number, first: Entry, label: s
   if (bareDetail(entry).includes(whole) && (!background || trimmed(entry.detail) === whole || background.test(entry.detail))) wholes.push(entry);
  }
  // A step that started another job may have started this one too, or not: no guess at an older one.
- const newest = wholes[0] && (claimed.get(wholes[0].id) ?? label) === label ? wholes[0] : undefined;
+ const newest = wholes[0] && (claimed.get(claim(wholes[0], command)) ?? label) === label ? wholes[0] : undefined;
  const rival = newest && wholes.some(entry => entry.intent!.trim() !== newest.intent!.trim() && newest.ts_ms - entry.ts_ms < RIVAL_MS);
  const step = !newest || rival ? null : newest;
  starts.set(first, { oldest, step });
  return step;
 }
+
+/** One step can start several jobs, each with a command of its own. */
+const claim = (step: Entry, command: string) => `${step.id}\n${command}`;
 
 export interface JobTimelines {
  /** The timelines by the note with their first report, whose place in the chat they take. */
@@ -130,7 +137,7 @@ export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
     if (report.ended) started.delete(report.label);
     if (job?.last.command === report.command) { job.row.reports.push(report.entry); job.row.endMs = endMs; job.last = report; holders.set(report.entry.id, job.row.id); continue; }
     const step = known?.command === report.command ? known.step : startedBy(entries, at, report.entry, report.label, report.command, claimed);
-    if (step) claimed.set(step.id, report.label);
+    if (step) claimed.set(claim(step, report.command), report.label);
     if (!report.ended) started.set(report.label, { command: report.command, step });
     const row: JobRow = { kind: "job", id: report.entry.id, name: step?.intent?.trim() || report.label, reports: [report.entry], startMs: step?.ts_ms ?? 0, endMs, running: false };
     begun.push(row); holders.set(row.id, row.id); open.set(report.label, { row, last: report });
@@ -138,14 +145,17 @@ export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
    if (begun.length) rows.set(entry.id, begun); else held.add(entry);
    return;
   }
-  const ended = endedLabels(entry);
-  for (const label of ended) {
+  const ended = endings(entry);
+  let told = 0;
+  for (const { label, end } of ended) {
    started.delete(label);
    const row = open.get(label)?.row;
    if (!row) continue;
    row.endMs = entry.ts_ms; open.delete(label);
-   if (ended.length === 1) { row.end = entry; held.add(entry); holders.set(entry.id, row.id); }
+   if (end) { row.end = end; holders.set(end.id, row.id); told++; }
   }
+  // The timelines say all of it, or the note stays: it also tells of a job without one.
+  if (told && told === ended.length) held.add(entry);
   if (movesOn(entry)) open.clear();
  });
  if (working) for (const { row, last } of open.values()) row.running = !last.ended;

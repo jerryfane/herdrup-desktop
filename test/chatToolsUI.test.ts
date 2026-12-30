@@ -434,14 +434,14 @@ test("a reopened chat's panel takes over the page that ran on, and ends the ones
  second.restoreState({ openTabs: [{ kind: "file", file: page("/work/a.html") }], activeTabId: `file:${page("/work/a.html").id}` });
  expect(slotOf(second, "/work/a.html")).toBe(slot);
  expect(slot.hidden).toBe(false);
- expect(log.slice(1)).toEqual(["resume a.html t2"]);
+ expect(log.slice(1)).toEqual(["resume a.html t2", "dispose b.html"]);
  expect(findAll(second.element, ".panel-header").length).toBe(1);
 
  const again = second.dispose()!;
- expect([...again.files.keys()].sort()).toEqual(["/work/a.html", "/work/b.html"]);
+ expect([...again.files.keys()]).toEqual(["/work/a.html"]);
  log.length = 0;
  discardPanel(again);
- expect(log.sort()).toEqual(["dispose a.html", "dispose b.html"]);
+ expect(log).toEqual(["dispose a.html"]);
  expect(second.element.parentElement).toBe(null);
 });
 

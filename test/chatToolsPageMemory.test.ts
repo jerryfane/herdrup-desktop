@@ -680,11 +680,18 @@ test("a page in the panel runs on across A -> B -> A, and ends with the panel or
  expect(panel.hidden).toBe(false);
  expect([opened.length, closed.length]).toEqual([1, 0]);
 
+ // Another file asked for while the chat was closed: the page keeps its tab, and runs on.
+ await show("pane-b");
+ emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID: "pane-a", tool: "preview", path: "/work/other.html", requestedAtMs: 60 });
+ await show("pane-a");
+ expect([opened.length, closed.length, frames().length, frames().includes(frame)]).toEqual([2, 0, 2, true]);
+ expect(toolsEl()!.all().filter(n => n.classList.contains("panel-tab-label")).map(n => n.textContent)).toEqual(["M", "Other"]);
+
  // Closed by hand: the panel is forgotten, so nothing runs on.
  closePanelBtn().click();
  await show("pane-b");
  expect(frames().length).toBe(0);
- expect(closed).toEqual(["page-0"]);
+ expect(closed.sort()).toEqual(["page-0", "page-1"]);
 
  // At most three run on; forgetting the machine ends them.
  for (const pane of ["pane-a", "pane-c", "pane-d", "pane-e"]) { await show(pane); await openPage(pane); }

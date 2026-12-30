@@ -84,7 +84,7 @@ import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind 
 import { cachedGitmootMessage, forgetGitmootMessages, loadGitmootMessage, openGitmootNoteSheet } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools, discardPanel, hadKeyboardInput, type KeptPanel } from "./chatTools";
-import { defaultToolMemory as toolMemory, onToolMemoryForgotten } from "./chatToolsMemory";
+import { defaultToolMemory as toolMemory, onToolMemoryForgotten, removeToolMemoryMachine } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
 import {
@@ -247,7 +247,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
   const lostID = state.guest.ownerScope !== undefined
    ? `owner:${state.guest.access.endpoint.hostID}`
    : `guest:${grantKey(state.guest.access)}`;
-  toolMemory.removeMachine(lostID);
+  removeToolMemoryMachine(lostID);
  }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.
@@ -2128,7 +2128,7 @@ class Detail {
  /** `reveal`: bring the current match into view. Only the owner's own Find actions do; a redraw
   *  re-marks the matches where the reader left them (owner 2026-11-10: each poll snapped the
   *  chat back to a match while scrolling). */
- updateFind(reset = false, step = 0, reveal = true) {
+ updateFind(reset = false, step = 0, reveal = true, again = false) {
   const query = this.findInput.value;
   if (this.mode === "terminal") {
    if (!query) { this.search?.clearDecorations(); this.findCount.textContent = ""; return; }
@@ -2156,8 +2156,8 @@ class Detail {
   const marks = this.findMatches[this.findIndex];
   if (marks && this.findOpen && reveal) {
    const match = openToMatch(marks, this.transcript);
-   // The opened message was drawn anew, from more of its text: its matches are marked again.
-   if (!match.isConnected) { this.updateFind(true, this.findIndex); return; }
+   // The opened message was drawn anew, from more of its text: its matches are marked again, once.
+   if (!match.isConnected && !again) { this.updateFind(true, this.findIndex, true, true); return; }
    this.scrollChat(() => match.scrollIntoView({ block: "center" }));
   }
  }
