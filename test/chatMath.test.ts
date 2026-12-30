@@ -77,33 +77,33 @@ describe("in Markdown", () => {
  test("math in table cells, list items, headings and emphasis", () => {
   const table = "| Metric | Formula |\n|---|---|\n| CF | $\\frac{E}{8760 P}$ |\n| Area | \\(\\pi r^2\\) |";
   expect(spans(table)).toEqual(["$\\frac{E}{8760 P}$", "\\(\\pi r^2\\)"]);
-  expect(html(table)).toContain("<td><span class=\"chat-math\" data-tex=\"\\frac{E}{8760 P}\">$\\frac{E}{8760 P}$</span></td>");
+  expect(html(table)).toContain("<td><span class=\"chat-math\" data-source=\"\\frac{E}{8760 P}\">$\\frac{E}{8760 P}$</span></td>");
   expect(spans("- first $a_1$\n- second\n  1. nested $b^2$")).toEqual(["$a_1$", "$b^2$"]);
   expect(spans("## Rate $r$\n\n**bold $x*y$** and _it $z_1$_")).toEqual(["$r$", "$x*y$", "$z_1$"]);
   // An emphasis or strikethrough delimiter inside a formula does not close the one opened before it,
   // whatever the formula's delimiters (marked itself masks `\(` and `\[` as escapes).
-  expect(html("*a $b*c$ d*")).toBe("<p><em>a <span class=\"chat-math\" data-tex=\"b*c\">$b*c$</span> d</em></p>\n");
-  expect(html("_note \\(x_{i}\\) here_")).toBe("<p><em>note <span class=\"chat-math\" data-tex=\"x_{i}\">\\(x_{i}\\)</span> here</em></p>\n");
-  expect(html("*a \\(b*c\\) d*")).toBe("<p><em>a <span class=\"chat-math\" data-tex=\"b*c\">\\(b*c\\)</span> d</em></p>\n");
-  expect(html("*a \\[b*c\\] d*")).toBe("<p><em>a <span class=\"chat-math chat-math-display\" data-tex=\"b*c\">\\[b*c\\]</span> d</em></p>\n");
-  expect(html("~~a \\(b~~c\\) d~~")).toBe("<p><del>a <span class=\"chat-math\" data-tex=\"b~~c\">\\(b~~c\\)</span> d</del></p>\n");
+  expect(html("*a $b*c$ d*")).toBe("<p><em>a <span class=\"chat-math\" data-source=\"b*c\">$b*c$</span> d</em></p>\n");
+  expect(html("_note \\(x_{i}\\) here_")).toBe("<p><em>note <span class=\"chat-math\" data-source=\"x_{i}\">\\(x_{i}\\)</span> here</em></p>\n");
+  expect(html("*a \\(b*c\\) d*")).toBe("<p><em>a <span class=\"chat-math\" data-source=\"b*c\">\\(b*c\\)</span> d</em></p>\n");
+  expect(html("*a \\[b*c\\] d*")).toBe("<p><em>a <span class=\"chat-math chat-math-display\" data-source=\"b*c\">\\[b*c\\]</span> d</em></p>\n");
+  expect(html("~~a \\(b~~c\\) d~~")).toBe("<p><del>a <span class=\"chat-math\" data-source=\"b~~c\">\\(b~~c\\)</span> d</del></p>\n");
  });
 
  test("each element carries its formula's TeX and mode for the typesetter", () => {
-  const elements = (md: string) => [...html(md).matchAll(/class="(chat-math[^"]*)" data-tex="([^"]*)"/g)].map(m => ({ display: m[1]!.includes("chat-math-display"), tex: m[2] }));
+  const elements = (md: string) => [...html(md).matchAll(/class="(chat-math[^"]*)" data-source="([^"]*)"/g)].map(m => ({ display: m[1]!.includes("chat-math-display"), tex: m[2] }));
   expect(elements("$x$ \\(y\\) $$z$$ \\[w\\]")).toEqual([{ display: false, tex: "x" }, { display: false, tex: "y" }, { display: true, tex: "z" }, { display: true, tex: "w" }]);
   expect(elements("a\n\n$$\nE = mc^2\n$$")).toEqual([{ display: true, tex: "\nE = mc^2\n" }]);
  });
 
  test("display math alone on its lines is a block, even holding list or heading lines", () => {
   const out = html("Before:\n\n$$\n- a\n+ b\n$$\n\nAfter");
-  expect(out).toContain("<div class=\"chat-math chat-math-display\" data-tex=\"\n- a\n+ b\n\">$$\n- a\n+ b\n$$</div>");
+  expect(out).toContain("<div class=\"chat-math chat-math-display\" data-source=\"\n- a\n+ b\n\">$$\n- a\n+ b\n$$</div>");
   expect(out).not.toContain("<li>");
   expect(spans("text\n\\[\nx = 1\n\\]\nmore")).toEqual(["\\[\nx = 1\n\\]"]);
   // A paragraph whose first line is one character, and one after a heading with no blank line.
   expect(spans("a\n$$x$$\nb")).toEqual(["$$x$$"]);
   expect(html("# h\nb\n$$\ny\n$$")).toContain("<p>b</p>\n<div class=\"chat-math chat-math-display\"");
-  expect(html("Inline display $$x$$ here")).toContain("<span class=\"chat-math chat-math-display\" data-tex=\"x\">$$x$$</span>");
+  expect(html("Inline display $$x$$ here")).toContain("<span class=\"chat-math chat-math-display\" data-source=\"x\">$$x$$</span>");
  });
 
  // What a wall-clock limit on a long reply would guard (no quadratic blowup), counted instead of
@@ -161,7 +161,7 @@ describe("in Markdown", () => {
  test("a long paragraph's inline math search reads each line a bounded number of times", () => {
   const line = (k: number) => `Item ${k} costs $${k} with **bold** and _italic_ words, see [link ${k}](https://example.com/${k})\n`;
   const paragraph = (n: number) => Array.from({ length: n }, (_, k) => line(k)).join("") + "so $x^2$ ends it.\n";
-  const inline = "<span class=\"chat-math\" data-tex=\"x^2\">";
+  const inline = "<span class=\"chat-math\" data-source=\"x^2\">";
   const short = countStarts(paragraph(100), inline), long = countStarts(paragraph(400), inline);
   expect(long).toBeLessThan(short * 4 * 1.25);
  });
@@ -169,7 +169,7 @@ describe("in Markdown", () => {
  test("a long paragraph's emphasis and strikethrough reads each line a bounded number of times", () => {
   const line = (k: number) => `call some_function_${k} with snake_case_arg and *emphasis* or ~~struck~~ text, $x_${k % 10}$ too\n`;
   const paragraph = (n: number) => Array.from({ length: n }, (_, k) => line(k)).join("") + "so *$a*b$ ends* it.\n";
-  const em = "<em><span class=\"chat-math\" data-tex=\"a*b\">";
+  const em = "<em><span class=\"chat-math\" data-source=\"a*b\">";
   const short = countEmphasis(paragraph(100), em), long = countEmphasis(paragraph(400), em);
   expect(long).toBeLessThan(short * 4 * 1.25);
  });
@@ -177,10 +177,10 @@ describe("in Markdown", () => {
  test("texts marked masks alike keep their own math, in one reply, one instance or another", () => {
   // marked masks `\(` and `\{` (and `\$`) to the same `++`: only the math of the text itself counts.
   const pairs = [
-   ["_sum \\(a_\\) done_", "<p><em>sum <span class=\"chat-math\" data-tex=\"a_\">\\(a_\\)</span> done</em></p>\n"],
+   ["_sum \\(a_\\) done_", "<p><em>sum <span class=\"chat-math\" data-source=\"a_\">\\(a_\\)</span> done</em></p>\n"],
    ["_sum \\{a_\\} done_", "<p><em>sum {a</em>} done_</p>\n"],
    ["*a* \\$x\\$ _b \\$c_\\$ d_", "<p><em>a</em> $x$ <em>b $c</em>$ d_</p>\n"],
-   ["*a* \\(x\\) _b \\(c_\\) d_", "<p><em>a</em> <span class=\"chat-math\" data-tex=\"x\">\\(x\\)</span> <em>b <span class=\"chat-math\" data-tex=\"c_\">\\(c_\\)</span> d</em></p>\n"],
+   ["*a* \\(x\\) _b \\(c_\\) d_", "<p><em>a</em> <span class=\"chat-math\" data-source=\"x\">\\(x\\)</span> <em>b <span class=\"chat-math\" data-source=\"c_\">\\(c_\\)</span> d</em></p>\n"],
   ] as const;
   const shared = new Marked(chatMathExtension);
   for (const order of [[0, 1, 2, 3], [3, 2, 1, 0]]) for (const k of order) {
@@ -192,7 +192,7 @@ describe("in Markdown", () => {
  });
 
  test("math source is escaped in the HTML", () => {
-  expect(html("$a<b>&c$")).toContain("<span class=\"chat-math\" data-tex=\"a&#60;b&#62;&#38;c\">$a&#60;b&#62;&#38;c$</span>");
+  expect(html("$a<b>&c$")).toContain("<span class=\"chat-math\" data-source=\"a&#60;b&#62;&#38;c\">$a&#60;b&#62;&#38;c$</span>");
  });
 
  test("a backslash before ( or [ without its closer stays a Markdown escape", () => {

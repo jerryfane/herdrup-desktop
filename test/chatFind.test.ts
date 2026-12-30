@@ -45,11 +45,11 @@ test("a folded message reads as one paragraph of what is drawn, cut between word
  expect(start(`<p>Run:</p><div class="gcode"><div class="gcode-head"><span class="gcode-lang">bash</span></div><pre>cd app\nbun test</pre></div>`).text).toBe("Run: cd app bun test");
  // A formula reads the same before and after it is typeset.
  for (const tex of [String.raw`\frac{a}{b}`, String.raw`\sqrt{x}`, String.raw`\sqrt{x}+y`]) {
-  const formula = (inside: string) => start(`<p>Speedup is <span class="chat-math" data-tex="${tex}">${inside}</span>, now.</p>`).text;
+  const formula = (inside: string) => start(`<p>Speedup is <span class="chat-math" data-source="${tex}">${inside}</span>, now.</p>`).text;
   expect([formula(`$${tex}$`), formula(katex.renderToString(tex, { output: "htmlAndMathml" }))]).toEqual([`Speedup is ${tex}, now.`, `Speedup is ${tex}, now.`]);
  }
  // One without any text, such as a lone rule, keeps its list mark (#1656).
- expect(start(`<ul><li>a</li><li><span class="chat-math" data-tex="\\rule{1em}{1em}"><span class="katex-html"><span></span></span></span></li></ul>`).text).toBe(String.raw`- a - \rule{1em}{1em}`);
+ expect(start(`<ul><li>a</li><li><span class="chat-math" data-source="\\rule{1em}{1em}"><span class="katex-html"><span></span></span></span></li></ul>`).text).toBe(String.raw`- a - \rule{1em}{1em}`);
  // A diagram says its source once it is drawn too, not the style sheet in it, and folds alike.
  const flow = `graph TD\nA[Start] -- ${"word ".repeat(40)}-- B[End]`;
  const code = start(`<p>Plan</p><div class="chat-code"><div class="gcode-head">mermaid</div><pre>${flow}</pre></div><p>Done</p>`);

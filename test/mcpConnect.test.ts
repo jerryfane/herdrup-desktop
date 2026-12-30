@@ -209,7 +209,7 @@ test("McpSettings stops copying a missing Store launcher and recovers when it re
   const settings = new McpSettings(() => {}, {
     mcpConfig: async () => available
       ? { binaryPath, binaryPresent: true, configJson }
-      : { binaryPath: "", binaryPresent: false, configJson: "" },
+      : { binaryPath: "", binaryPresent: false, configJson: "", unavailable: "Check App execution aliases." },
     accountState: async () => ({ signedIn: false }),
     mcpConnectionsOffered: async () => false,
     mcpConnectionsList: async () => [],

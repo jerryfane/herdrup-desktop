@@ -465,7 +465,7 @@
  background: transparent;
  box-shadow: none;
  color: var(--color-text);
- font: 500 12px/1.2 var(--font-app);
+ font: var(--text-pill-detail-weight) var(--text-pill-detail-size)/1.2 var(--text-pill-detail-font);
  white-space: normal;
  text-align: center;
  cursor: pointer;
@@ -474,7 +474,7 @@
 .chat-tools button.panel-other-row:hover { background: var(--color-surface-raised); }
 .chat-tools button.panel-other-row:focus-visible { outline: var(--size-focus-ring) solid var(--color-brand); outline-offset: -2px; }
 @container (min-width: 480px) {
- .chat-tools button.panel-other-row { flex-direction: row; gap: var(--space-stack-small); font-size: 13px; }
+ .chat-tools button.panel-other-row { flex-direction: row; gap: var(--space-stack-small); }
 }
 
 /* Floating bottom controls capsule */

@@ -208,7 +208,6 @@ func (d *Desk) PairRequestOffered(ctx context.Context) (bool, error) {
 // (d.pairStartMu): a later one asks only once the earlier one is installed,
 // so the request installed here is always the service's newest.
 func (d *Desk) PairRequestStart(ctx context.Context) (PairRequestView, error) {
-	d.firstSteps.recordConnectTried()
 	round, ok, err := d.account.Round()
 	if err != nil || !ok {
 		return PairRequestView{}, errSignedOutHere(err)

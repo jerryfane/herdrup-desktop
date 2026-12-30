@@ -1508,7 +1508,6 @@ func (d *Desk) Connect(m Machine, password string) error {
 	if err != nil {
 		return err
 	}
-	d.firstSteps.recordConnectTried()
 	d.start(saved, password)
 	return nil
 }

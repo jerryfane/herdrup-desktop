@@ -501,6 +501,8 @@ and `HERDRUP_NO_TELEMETRY=1` send to the relay, unless `HERDRUP_USAGE_PING_URL`
 names a stub endpoint, which then replaces the relay.
 For new installs only, the same switch also counts first steps such as connecting
 during the first 14 days. Each step is accepted once, with at most five attempts.
+The steps and what is left to send are kept in `first-steps.json` beside
+`usage-ping.json`; `HERDRUP_FIRST_STEP_URL` names a stub endpoint for them.
 Turning sharing off clears unsent steps. No agent names or message content are sent.
 The browser guest counts itself daily as `"app":"web"` but does not send first steps
 or crash reports (Web guest).

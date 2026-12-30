@@ -51,7 +51,7 @@ func envDisabled(name string) bool {
 // reports to the relay: a release build, not a smoke or reference run, not a
 // Go test binary, not under CI, and not silenced by HERDRUP_NO_TELEMETRY.
 func releaseTelemetry() bool {
-	if release != "1" || smokeEnabled() || os.Getenv("HERDRUP_REF_STATE") != "" || inTest() {
+	if release != "1" || smokeEnabled() || inTest() {
 		return false
 	}
 	if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" {

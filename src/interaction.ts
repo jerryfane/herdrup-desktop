@@ -5011,6 +5011,7 @@ class Detail {
   const drawn = rowsFrom(rows, start);
   const freeWorking = unshownWorking(drawn, live, this.chat?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
+  const hold = (opening: boolean) => this.holdChat(opening);
   const nodes = drawn.map(row => {
    const old = existingById.get(row.id) ?? null;
    const rowLive = row.kind === "work" && row.live && live;
@@ -5018,7 +5019,7 @@ class Detail {
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
-    : isAgentRow(row) ? agentRowSignature(row, this.agentMessageView(this.unfoldedRelays))
+    : isAgentRow(row) ? agentRowSignature(row, this.agentMessageView(this.unfoldedRelays, hold))
     : row.kind === "mark" ? row : rowShown(row, now));
    if (old?.dataset.signature === signature) return old;
    let capturedFocus: AskCardFocus | null = null;
@@ -5030,7 +5031,7 @@ class Detail {
     skipControlRestore = state?.focusOther === "chat" || state?.focusOption?.surface === "chat";
    }
    const node = row.kind === "suggestion" || row.kind === "mark" ? this.renderSuggestionRow(row, true)
-    : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live, undefined, rowWorking, old);
+    : row.kind === "entry" && row.entry.kind === "ask" ? this.renderQuestion(row.entry, this.chat?.pending_ask) : this.renderRow(row, this.unfoldedRelays, live, undefined, rowWorking, old, hold);
    if (row.kind === "entry" && row.entry.kind === "ask") {
     captureAsk(row.entry.id, old, node);
     if (capturedFocus) askRestores.push({ askID: row.entry.id, node, captured: capturedFocus, skipControlRestore });
@@ -6466,7 +6467,8 @@ class Detail {
   if (!message) throw new Error("The machine returned no message.");
   return message;
  };
- private agentMessageView(unfolded: Set<string>): AgentMessageView {
+ /** What agent messages are drawn with. `hold` keeps the scroller they stand in still while one opens. */
+ private agentMessageView(unfolded: Set<string>, hold?: AgentMessageView["hold"]): AgentMessageView {
   const cacheScope = this.target.machineID || this.token;
   return {
    name: this.view?.name || this.target.paneID,
@@ -6477,7 +6479,7 @@ class Detail {
    markdown: text => markdown(text),
    unfolded,
    open: (entry, trigger) => this.openGitmootNote(entry, trigger),
-   ...(unfolded === this.unfoldedRelays ? { hold: (opening: boolean) => this.holdChat(opening) } : {}),
+   hold,
   };
  }
  openGitmootNote(entry: Entry, trigger?: HTMLElement | null) {
@@ -6557,12 +6559,12 @@ class Detail {
   return row;
  }
  /** `old`, the row's node on the page, is what a row of agent messages is drawn into. */
- renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }, working?: TranscriptWorking | null, old?: HTMLElement | null): HTMLElement {
+ renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }, working?: TranscriptWorking | null, old?: HTMLElement | null, hold?: AgentMessageView["hold"]): HTMLElement {
   if (row.kind === "day") return this.renderDay(row.ms);
   if (row.kind === "work") return this.renderWork(row, live, chatShowDetails(), working);
   if (row.kind === "job") return renderJobTimeline(row, (entry, title) => this.openNote(entry, title, "Background job", entry.title ?? ""));
-  if (row.kind === "team") return renderHelperTeam(row, this.agentMessageView(unfolded), !imageScope?.subagent, old);
-  if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded), old);
+  if (row.kind === "team") return renderHelperTeam(row, this.agentMessageView(unfolded, hold), !imageScope?.subagent, old);
+  if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded, hold), old);
   return this.renderEntry(row.entry, unfolded, imageScope);
  }
  /** Who reads this chat (ChatView.swift ChatViewer). */

@@ -8,8 +8,8 @@
  *  style sheet, and a word marked in it is no longer drawn. */
 const UNSEARCHED = "[data-find-skip], .katex-mathml, svg";
 
-/** What is drawn from a source, a formula or a diagram, and the attributes that keep it. */
-const DRAWN = ".chat-math, .chat-diagram", SOURCES = ["data-tex", "data-source"];
+/** Where an element drawn from a source, a formula or a diagram, keeps that source. */
+const DRAWN_SOURCE = "data-source";
 
 /** Labels around a message's text that a folded one leaves out: buttons, a code block's language. */
 const LABELS = "button, .gcode-head";
@@ -138,8 +138,8 @@ export function findText(row: Node): { text: string; nodes: FindTextNode[] } {
     walk(element, label || element.matches(LABELS));
     // What is drawn from a source says it, in one piece: a formula's glyphs are placed by CSS and read
     // in another order, and a drawing may hold no text at all.
-    const source = element.matches(DRAWN) ? SOURCES.map(name => element.getAttribute(name)).find(one => one !== null) : undefined;
-    if (source !== undefined) {
+    const source = element.getAttribute(DRAWN_SOURCE);
+    if (source !== null) {
      for (const part of nodes.slice(from)) { part.before = ""; part.short = ""; }
      nodes.splice(from, 0, { node: null, start, end: start, before: lead, short: source });
      before = "";
