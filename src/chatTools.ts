@@ -15,6 +15,7 @@ import {
  type ViewerControl,
 } from "./chatFiles";
 import { openSiteTab, type OpenSiteTabOptions, type SiteInfo } from "./liveBrowser";
+import { fileTabId } from "./chatToolsMemory";
 import { ChatToolFiles, noticeBanner } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
@@ -604,9 +605,8 @@ export class ChatTools {
 
  private ensureFileTab(file: ChatFile): Extract<PanelTab, { kind: "file" }> {
   const bound = this.bindViewToken(file);
-  const id = `file:${bound.id}`;
-  // By path: a reply's card, the server's list and an older saved panel each give a file their own id.
-  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "file" }> => t.kind === "file" && t.file.path === bound.path);
+  const id = fileTabId(bound.path);
+  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "file" }> => t.kind === "file" && t.id === id);
   if (existing) return existing;
   const kept = this.keptFiles.get(bound.path);
   this.keptFiles.delete(bound.path);
@@ -729,8 +729,7 @@ export class ChatTools {
   const bound = this.bindViewToken(file);
   const existing = this.ensureFileTab(bound);
   existing.viewer?.dispose();
-  // The tab keeps its id, which the saved panel names as the open one.
-  existing.file = { ...bound, id: existing.file.id };
+  existing.file = bound;
   existing.title = bound.title || nameOf(bound.path);
   existing.icon = kindIcon(bound.kind);
   this.mountFileViewer(existing);
@@ -884,7 +883,8 @@ export class ChatTools {
  }
 
  restoreState(plan: PanelState) {
-  const activeTabId = this.restoreTabs(plan);
+  this.restoreTabs(plan);
+  const { activeTabId } = plan;
   if (activeTabId === "start") {
    this.openStartPage({ focus: false });
   } else if (activeTabId && this.openTabs.some(t => t.id === activeTabId)) {
@@ -894,10 +894,8 @@ export class ChatTools {
   }
  }
 
- /** All of `plan` but which tab is active: returns that tab's id, as an older panel could save one
-  *  file under two ids. */
- private restoreTabs(plan: PanelState): string | undefined {
-  let activeTabId = plan.activeTabId;
+ /** All of `plan` but which tab is active. */
+ private restoreTabs(plan: PanelState): void {
   if (plan.scrollPositions) {
    for (const [k, v] of Object.entries(plan.scrollPositions)) {
     this.scrollPositions.set(k, v);
@@ -914,14 +912,7 @@ export class ChatTools {
   }
   for (const item of plan.openTabs ?? []) {
    if (item.kind === "file") {
-    if (isSecretFilePath(item.file.path)) continue;
-    const savedId = `file:${item.file.id}`, { id } = this.ensureFileTab(item.file);
-    if (id === savedId) continue;
-    const scroll = this.scrollPositions.get(savedId);
-    this.scrollPositions.delete(savedId);
-    // The place in the tab that was open wins.
-    if (scroll !== undefined && (savedId === plan.activeTabId || !this.scrollPositions.has(id))) this.scrollPositions.set(id, scroll);
-    if (savedId === plan.activeTabId) activeTabId = id;
+    if (!isSecretFilePath(item.file.path)) this.ensureFileTab(item.file);
    } else if (item.kind === "site") {
     this.ensureRememberedSiteTab(item.port, item.label);
    } else if (item.kind === "tool") {
@@ -937,7 +928,6 @@ export class ChatTools {
   // A page without a tab could not be stopped.
   for (const { viewer, slot } of this.keptFiles.values()) { viewer.dispose(); slot.remove(); }
   this.keptFiles.clear();
-  return activeTabId;
  }
 
  update(entries: readonly Entry[], more: boolean) {

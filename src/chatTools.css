@@ -1,3 +1,14 @@
+/* What lies on a page in the panel, from the bottom up. liveBrowser.css draws all but the bar: the
+   bar stays above comment mode's press layer, so Reload, Back and Comment itself stay pressable. */
+:root {
+ --layer-comment-press: 20;
+ --layer-panel-bar: 25;
+ --layer-comment-pill: 30;
+ --layer-comment-batch: 32;
+ --layer-comment-box: 35;
+ --layer-comment-preview: 40;
+}
+
 /* Only the detail makes room. The machine sidebar and the window's split remain untouched. */
 .tools-divider { position: absolute; z-index: 8; right: calc(var(--tools-width) - 5px); top: 28px; bottom: calc(28px - var(--home-inset, 0px)); width: 10px; cursor: col-resize; touch-action: none; display: grid; place-items: center; }
 .tools-divider::after { content: ""; width: 3px; height: 40px; background: var(--color-text-faint); opacity: .42; border-radius: 999px; }
@@ -483,9 +494,7 @@
  left: 50%;
  bottom: var(--space-screen-inset);
  transform: translateX(-50%);
- /* Above comment mode's press layer (20, liveBrowser.css), so Reload, Back and Comment itself stay
-    pressable; below its box, list and dialog (30 and up). */
- z-index: 25;
+ z-index: var(--layer-panel-bar);
  box-sizing: border-box;
  display: inline-flex;
  align-items: center;

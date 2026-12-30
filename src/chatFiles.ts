@@ -1,6 +1,7 @@
 import { openViewer, thumbnail, thumbnailFailed } from "./chatFileViewers";
 import { buildChatFileCard, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
 import { isSecretFilePath, isSecretFilename } from "./chatFilePolicy";
+import { joinTreePath, treeFolders, type TreeFolder } from "./chatTreeFiles";
 import {
   setActiveChatFileToken,
   setChatFileSource,
@@ -70,6 +71,8 @@ export interface ChatFile {
   paneId: string;
   hostId: string;
   viewToken?: string;
+  /** Where the file is when it is not at `path`: a file tree can be read two ways (see TreeFolder). */
+  otherPath?: string;
 }
 
 export interface ViewerControl {
@@ -172,6 +175,7 @@ interface FileSpan {
  end: number;
  raw: string;
  path: string;
+ other?: string;
 }
 
 function hasControlOrBidi(s: string): boolean {
@@ -440,7 +444,10 @@ function shouldSkipElement(el: HTMLElement): boolean {
  return false;
 }
 
-function createFileLink(doc: Document, raw: string, path: string, open: (path: string) => void): HTMLAnchorElement {
+/** Opens a named file. `other` is its second possible path, see TreeFolder. */
+type OpenNamedFile = (path: string, other?: string) => void;
+
+function createFileLink(doc: Document, { raw, path, other }: FileSpan, open: OpenNamedFile): HTMLAnchorElement {
  const link = doc.createElement("a");
  link.className = "chat-file-link";
  link.setAttribute("role", "button");
@@ -448,25 +455,28 @@ function createFileLink(doc: Document, raw: string, path: string, open: (path: s
  link.textContent = raw;
  link.title = path;
  link.setAttribute("data-file-path", path);
- if (link.dataset) link.dataset.filePath = path;
+ if (link.dataset) {
+  link.dataset.filePath = path;
+  if (other) link.dataset.fileOther = other;
+ }
  link.addEventListener("click", (e: Event) => {
   e.preventDefault();
   e.stopPropagation();
-  open(path);
+  open(path, other);
  });
  link.addEventListener("keydown", (e: Event) => {
   const key = (e as KeyboardEvent).key;
   if (key === "Enter" || key === " ") {
    e.preventDefault();
    e.stopPropagation();
-   open(path);
+   open(path, other);
   }
  });
  boundLinks.add(link);
  return link;
 }
 
-function decorateAnchor(anchor: HTMLElement, open: (path: string) => void): void {
+function decorateAnchor(anchor: HTMLElement, open: OpenNamedFile): void {
  if (boundLinks.has(anchor) || hasAnyClass(anchor, ["chat-file-link"])) return;
  const href = anchor.getAttribute?.("href") ?? "";
  if (!href) return;
@@ -486,7 +496,7 @@ function decorateAnchor(anchor: HTMLElement, open: (path: string) => void): void
  boundLinks.add(anchor);
 }
 
-function replaceTextNode(doc: Document, textNode: Node, spans: readonly FileSpan[], open: (path: string) => void): void {
+function replaceTextNode(doc: Document, textNode: Node, spans: readonly FileSpan[], open: OpenNamedFile): void {
  const parent = textNode.parentNode;
  if (!parent) return;
  const text = textNode.textContent ?? "";
@@ -495,7 +505,7 @@ function replaceTextNode(doc: Document, textNode: Node, spans: readonly FileSpan
   if (span.start > cursor) {
    parent.insertBefore(doc.createTextNode(text.slice(cursor, span.start)), textNode);
   }
-  parent.insertBefore(createFileLink(doc, span.raw, span.path, open), textNode);
+  parent.insertBefore(createFileLink(doc, span, open), textNode);
   cursor = span.end;
  }
  if (cursor < text.length) {
@@ -504,34 +514,23 @@ function replaceTextNode(doc: Document, textNode: Node, spans: readonly FileSpan
  parent.removeChild(textNode);
 }
 
-/** A `:::tree` file row: the folder its name lies in, and whether that name was already read. */
-interface TreePlace {
- dir: string;
- named: boolean;
-}
-
-function pathInFolder(dir: string, path: string): string {
- if (/^(?:\/|~\/|[A-Za-z]:)/.test(path) || path.startsWith(dir)) return path;
- return dir + path;
-}
-
 /** Safely decorate rendered chat row filenames with `.chat-file-link` clickable accessible
  *  controls without altering surrounding text, code blocks/copy controls, or external links. */
-export function linkChatFiles(container: HTMLElement, open: (path: string) => void, cwd = ""): void {
+export function linkChatFiles(container: HTMLElement, open: OpenNamedFile, cwd = ""): void {
  if (!container) return;
- const cwdName = cwd.split("/").filter(Boolean).pop();
  const doc = container.ownerDocument ?? (typeof document !== "undefined" ? document : null);
  if (!doc) return;
 
- const walk = (el: HTMLElement, tree: TreePlace | null) => {
+ const folders = new Map<Element, TreeFolder>();
+ /** `row`: the tree row being read, until its name was. */
+ const walk = (el: HTMLElement, row: { folder: TreeFolder; named: boolean } | null) => {
   if (shouldSkipElement(el)) return;
-  const dir = el.getAttribute?.("data-file-dir");
-  if (dir) {
-   const root = el.getAttribute("data-file-root");
-   tree = { dir: root && cwdName && root === `${cwdName}/` ? dir.slice(root.length) : dir, named: false };
-  }
+  if (hasAnyClass(el, ["chat-tree"])) for (const [label, folder] of treeFolders(el, cwd)) folders.set(label, folder);
+  const folder = folders.get(el);
+  if (folder) row = { folder, named: false };
   const tag = el.tagName.toLowerCase();
   if (tag === "a") {
+   if (row) row.named = true;
    decorateAnchor(el, open);
    return;
   }
@@ -540,15 +539,20 @@ export function linkChatFiles(container: HTMLElement, open: (path: string) => vo
    if (child.nodeType === 3) {
     const text = child.textContent ?? "";
     const spans = scanFileSpans(text);
-    if (tree && !tree.named && text.trim()) {
-     tree.named = true;
+    if (row && !row.named && text.trim()) {
+     row.named = true;
      const first = spans[0];
      // Only the row's own name lies in the folder, not a file its remark mentions.
-     if (first && !text.slice(0, first.start).trim()) first.path = pathInFolder(tree.dir, first.path);
+     if (first && !text.slice(0, first.start).trim()) {
+      const { dir, other } = row.folder, name = first.path;
+      first.path = joinTreePath(dir, name);
+      const second = other === undefined ? first.path : joinTreePath(other, name);
+      if (second !== first.path) first.other = second;
+     }
     }
     if (spans.length > 0) replaceTextNode(doc, child, spans, open);
    } else if (child.nodeType === 1) {
-    walk(child as HTMLElement, tree);
+    walk(child as HTMLElement, row);
    }
   }
  };
@@ -619,7 +623,7 @@ export { formatChatFileTitle };
 /** Build a ChatFile descriptor from a normalized path and optional metadata. */
 export function chatFileFromPath(
  path: string,
- meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; size?: number; exists?: boolean; mime?: string; title?: string } = {},
+ meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; size?: number; exists?: boolean; mime?: string; title?: string; otherPath?: string } = {},
 ): ChatFile {
  const mime = meta.mime || guessChatFileMime(path);
  const paneId = meta.paneId ?? "";
@@ -635,7 +639,21 @@ export function chatFileFromPath(
   paneId,
   hostId: meta.hostId ?? "",
   ...(meta.viewToken ? { viewToken: meta.viewToken } : {}),
+  ...(meta.otherPath ? { otherPath: meta.otherPath } : {}),
  };
+}
+
+/** `file` at the one of its two possible paths where the agent's machine has it. */
+export async function locateChatFile(
+ token: string,
+ file: ChatFile,
+ stat: (token: string, path: string) => Promise<unknown> = async (t, path) => Desk.chatFileStat(t, path),
+): Promise<ChatFile> {
+ const { otherPath, ...first } = file;
+ if (!otherPath || isSecretFilePath(otherPath)) return first;
+ const isThere = (path: string) => stat(token, path).then(() => true, () => false);
+ if (await isThere(file.path) || !await isThere(otherPath)) return first;
+ return chatFileFromPath(otherPath, { paneId: file.paneId, hostId: file.hostId, viewToken: file.viewToken, namedAt: file.namedAt });
 }
 
 /** Collect deduplicated ChatFile entries for all `.chat-file-link` elements inside a reply. */
@@ -649,12 +667,13 @@ export function collectReplyChatFiles(
   const path = el.dataset.filePath || el.getAttribute("data-file-path") || "";
   if (!path || seen.has(path) || isSecretFilePath(path)) continue;
   seen.add(path);
-  const resolved = meta.resolveFile?.(path);
+  const otherPath = el.dataset.fileOther;
+  const resolved = meta.resolveFile?.(path) ?? (otherPath ? meta.resolveFile?.(otherPath) : undefined);
   if (resolved) {
    if (isSecretFilePath(resolved.path)) continue;
    files.push(resolved.viewToken || !meta.viewToken ? resolved : { ...resolved, viewToken: meta.viewToken });
   } else {
-   files.push(chatFileFromPath(path, meta));
+   files.push(chatFileFromPath(path, { ...meta, otherPath }));
   }
  }
  return files;

@@ -91,6 +91,7 @@ import { ChatToolTerminals } from "./chatToolTerminals";
 import {
  attachReplyFileCards,
  chatFileFromPath,
+ locateChatFile,
  classifyChatFileKind,
  linkChatFiles,
  setActiveChatFileToken,
@@ -670,6 +671,8 @@ class Detail {
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
  private tools?: ChatTools;
+ /** Counts the files opened from the chat: one whose place is still being looked up gives way to a later one. */
+ private fileOpening = 0;
  /** Whose panel `tools` is (agentToolKey), also once the chat is closed. */
  private toolsKey: string | null = null;
  private toolTerminals?: ChatToolTerminals;
@@ -5044,13 +5047,17 @@ class Detail {
    if (this.toolsToggle && (row.kind === "work" || (row.kind === "entry" && (row.entry.kind === "user" || row.entry.kind === "reply")))) {
     const paneId = this.view?.paneID ?? this.target.paneID;
     const hostId = this.target.machineID;
-    const openFile = (file: ChatFile) => {
+    const openFile = (named: ChatFile) => {
      if (this.disposed) return;
      setActiveChatFileToken(this.token);
-     this.chatTools().openChatFile(file);
+     const opening = ++this.fileOpening;
+     const open = (file: ChatFile) => { if (!this.disposed && opening === this.fileOpening) this.chatTools().openChatFile(file); };
+     if (named.otherPath) void locateChatFile(this.token, named).then(open);
+     else open(named);
     };
     const resolveFile = (path: string) => this.tools?.findChatFile(path);
-    linkChatFiles(node, path => openFile(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token })), this.view?.cwd);
+    linkChatFiles(node, (path, other) => openFile(resolveFile(path) ?? (other ? resolveFile(other) : undefined)
+     ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token, otherPath: other })), this.view?.cwd);
     if (row.kind === "entry" && row.entry.kind === "reply") {
      attachReplyFileCards(node, { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile }, openFile);
     }

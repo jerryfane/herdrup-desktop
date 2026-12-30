@@ -125,8 +125,14 @@ function sanitizeTab(raw: unknown): RememberedTab | null {
  return null;
 }
 
+/** A file's tab. By path: a reply's card and the server's list each give a file their own id. */
+export const fileTabId = (path: string): string => `file:${path}`;
+
+/** A tab id holds at most a path and its kind. */
+const MAX_TAB_ID = 4096 + 16;
+
 function tabIdOf(tab: RememberedTab): string {
- if (tab.kind === "file") return `file:${tab.file.id}`;
+ if (tab.kind === "file") return fileTabId(tab.file.path);
  if (tab.kind === "preview") return `preview:${tab.path}`;
  if (tab.kind === "site") return `site:port:${tab.port}`;
  return `tool:${tab.tool}`;
@@ -161,12 +167,22 @@ function sanitizeScrollPositions(raw: unknown): Record<string, number> | undefin
  let count = 0;
  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
   if (count >= 32) break;
-  if (typeof k !== "string" || !k || k.length > 256) continue;
+  if (typeof k !== "string" || !k || k.length > MAX_TAB_ID) continue;
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) continue;
   out[k] = Math.round(v);
   count++;
  }
  return count > 0 ? out : undefined;
+}
+
+/** An older app named a file's tab after the file's id, so one file could have two: `[old id, id]`. */
+function olderFileTabIds(tabs: unknown): Map<string, string> {
+ const ids = new Map<string, string>();
+ for (const tab of Array.isArray(tabs) ? tabs : []) {
+  const clean = sanitizeTab(tab);
+  if (clean?.kind === "file") ids.set(`file:${clean.file.id}`, tabIdOf(clean));
+ }
+ return ids;
 }
 
 function sanitizeEntry(raw: unknown, maxTabs: number): RememberedTools | null {
@@ -178,11 +194,20 @@ function sanitizeEntry(raw: unknown, maxTabs: number): RememberedTools | null {
  const terminalID = typeof r.terminalID === "string" && r.terminalID.trim() ? r.terminalID.trim().slice(0, 128) : undefined;
  const rawPreview = typeof r.previewPath === "string" ? stripUrlQuery(r.previewPath) : "";
  const previewPath = rawPreview && rawPreview.length <= 4096 && !isSecretFilePath(rawPreview) ? rawPreview : undefined;
- const activeTabId = typeof r.activeTabId === "string" && r.activeTabId.trim() ? r.activeTabId.trim().slice(0, 256) : undefined;
+ const savedActive = typeof r.activeTabId === "string" && r.activeTabId.trim() ? r.activeTabId.trim().slice(0, MAX_TAB_ID) : undefined;
+ const older = olderFileTabIds(r.openTabs);
+ const activeTabId = savedActive && (older.get(savedActive) ?? savedActive);
  const openTabs = Array.isArray(r.openTabs) ? capTabs(r.openTabs as RememberedTab[], maxTabs, activeTabId) : undefined;
  const width = typeof r.width === "number" && Number.isFinite(r.width) && r.width >= 200 && r.width <= 4000 ? Math.round(r.width) : undefined;
  const expanded = typeof r.expanded === "boolean" ? r.expanded : undefined;
- const scrollPositions = sanitizeScrollPositions(r.scrollPositions);
+ const savedScroll = sanitizeScrollPositions(r.scrollPositions);
+ let scrollPositions = savedScroll;
+ if (savedScroll && older.size) {
+  scrollPositions = {};
+  for (const [id, top] of Object.entries(savedScroll)) scrollPositions[older.get(id) ?? id] ??= top;
+  // The place in the tab that was open wins.
+  if (activeTabId && savedActive! in savedScroll) scrollPositions[activeTabId] = savedScroll[savedActive!]!;
+ }
  return {
   open: r.open,
   tab,

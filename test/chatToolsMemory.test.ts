@@ -93,6 +93,22 @@ describe("ChatToolsMemory", () => {
   expect(mem.planRestore(m1B)).toEqual({ kind: "none" });
  });
 
+ test("a panel an older app saved reopens on the file that was open, at its place", () => {
+  const file = (id: string, path: string) => ({ kind: "file", file: { id, path, title: id, kind: "pdf", mime: "application/pdf", namedAt: 1, exists: true, paneId: "p1", hostId: "m1" } });
+  const saved = {
+   open: true, tab: "preview", activeTabId: "file:af_server",
+   // One file under two ids: a reply's card and the server's list.
+   openTabs: [file("cf-1", "/work/one.pdf"), file("af_server", "/work/one.pdf"), file("cf-2", "/work/two.pdf")],
+   scrollPositions: { "file:cf-1": 10, "file:af_server": 480, "file:cf-2": 30, start: 5 },
+  };
+  let stored = JSON.stringify({ v: 1, entries: [[m1A, saved]] });
+  const storage = { getItem: () => stored, setItem: (_: string, v: string) => { stored = v; }, removeItem: () => {} };
+  const entry = new ChatToolsMemory(64, { storage }).get(m1A);
+  expect(entry?.openTabs?.map(t => t.kind === "file" && t.file.path)).toEqual(["/work/one.pdf", "/work/two.pdf"]);
+  expect(entry?.activeTabId).toBe("file:/work/one.pdf");
+  expect(entry?.scrollPositions).toEqual({ "file:/work/one.pdf": 480, "file:/work/two.pdf": 30, start: 5 });
+ });
+
  test("persists across reopen, enforces entry/tab/byte bounds, strips secrets/tokens/query strings, survives corrupt data, and clears on sign-out or machine removal", () => {
   const backing = new Map<string, string>();
   const storage = {

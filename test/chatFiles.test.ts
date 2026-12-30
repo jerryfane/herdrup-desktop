@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { linkChatFiles } from "../src/chatFiles";
-import { treeFolder } from "../src/chatVisualBlocks";
+import { chatFileFromPath, linkChatFiles, locateChatFile } from "../src/chatFiles";
+import { hydrateVisualDirectives } from "../src/chatVisualBlocks";
 
 /** Minimal standard-DOM node tree (nodeType 1 / 3) for testing browser-DOM traversal in Bun. */
 class StdNode {
@@ -9,8 +9,10 @@ class StdNode {
  constructor(
   readonly nodeType: 1 | 3,
   readonly ownerDocument: StdDocument,
-  public textContent: string = "",
+  private own: string = "",
  ) {}
+ get textContent(): string { return this.own + this.childNodes.map(c => c.textContent).join(""); }
+ set textContent(text: string) { this.childNodes.length = 0; this.own = text; }
 }
 
 class StdElement extends StdNode {
@@ -25,6 +27,16 @@ class StdElement extends StdNode {
  }
  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+ readonly classList = { add: (name: string) => { this.className = `${this.className} ${name}`.trim(); } };
+ append(...nodes: StdNode[]) { for (const node of nodes) { node.parentNode?.removeChild(node); this.appendChild(node); } }
+ /** Only what a directive block asks for: `:scope > TAG` and `section[data-directive="NAME"]`. */
+ querySelectorAll(selector: string): StdElement[] {
+  const child = /^:scope > (\w+)$/.exec(selector)?.[1], name = /^section\[data-directive="(\w+)"\]$/.exec(selector)?.[1];
+  if (child) return this.childNodes.filter((c): c is StdElement => c.nodeType === 1 && (c as StdElement).tagName === child.toUpperCase());
+  if (name) return this.findAll(el => el.getAttribute("data-directive") === name);
+  throw new Error(`unknown selector ${selector}`);
+ }
+ querySelector(selector: string): StdElement | null { return this.querySelectorAll(selector)[0] ?? null; }
  appendChild<T extends StdNode>(node: T): T {
   node.parentNode = this;
   this.childNodes.push(node);
@@ -90,47 +102,82 @@ test("shell variable expressions in command output are not openable files", () =
  expect(box.findAll(el => el.className === "chat-file-link").map(el => el.fullText())).toEqual(["artifacts/receipt.txt"]);
 });
 
-test("a file in a tree opens from the folder it stands in", () => {
- const open = (dir: string | null, text: string, cwd?: string, root?: string) => {
-  const doc = new StdDocument();
-  const label = doc.createElement("span");
-  if (dir !== null) label.setAttribute("data-file-dir", dir);
-  if (root) label.setAttribute("data-file-root", root);
-  const code = doc.createElement("code");
-  code.appendChild(doc.createTextNode(text));
-  label.appendChild(code);
-  const opened: string[] = [];
-  linkChatFiles(label as unknown as HTMLElement, path => opened.push(path), cwd);
-  for (const link of label.findAll(el => el.className === "chat-file-link")) link.click();
-  expect(label.fullText()).toBe(text);
-  return opened;
+/** A `:::tree` block as the app draws it. A row is a name, or a folder's label and the rows in it;
+ *  "[name](href)" is a link. */
+type TreeRow = string | [string, ...TreeRow[]];
+
+/** What each file link in the tree opens: its path, or its two possible paths. */
+function openedFrom(rows: TreeRow[], cwd?: string): (string | [string, string])[] {
+ const doc = new StdDocument(), G = globalThis as unknown as { document: unknown }, before = G.document;
+ const list = (items: TreeRow[]): StdElement => {
+  const ul = doc.createElement("ul");
+  for (const item of items) {
+   const [label, ...nested] = typeof item === "string" ? [item] : item;
+   const li = doc.createElement("li"), link = /^\[(.*)\]\((.*)\)(.*)$/.exec(label);
+   if (link) {
+    const a = doc.createElement("a");
+    a.setAttribute("href", link[2]!);
+    a.append(doc.createTextNode(link[1]!));
+    li.append(a, doc.createTextNode(link[3]!));
+   } else li.append(doc.createTextNode(label));
+   if (nested.length) li.append(list(nested));
+   ul.append(li);
+  }
+  return ul;
  };
- expect(open(null, "december.md")).toEqual(["december.md"]);
- expect(open("reports/2026/", "december.md")).toEqual(["reports/2026/december.md"]);
- expect(open("/srv/app/", "main.go:12")).toEqual(["/srv/app/main.go"]);
+ const reply = doc.createElement("div"), section = doc.createElement("section");
+ section.setAttribute("data-directive", "tree");
+ section.append(list(rows));
+ reply.append(section);
+ G.document = doc;
+ try { hydrateVisualDirectives(reply as unknown as HTMLElement); } finally { G.document = before; }
+ const opened: (string | [string, string])[] = [];
+ linkChatFiles(reply as unknown as HTMLElement, (path, other) => opened.push(other ? [path, other] : path), cwd);
+ for (const link of reply.findAll(el => el.className === "chat-file-link")) link.click();
+ return opened;
+}
+
+test("a file in a tree opens from the folder it stands in", () => {
+ expect(openedFrom([["reports/", ["2026/ (this year)", "december.md"], "notes.md"], "README.md"]))
+  .toEqual(["reports/2026/december.md", "reports/notes.md", "README.md"]);
+ expect(openedFrom([["./", ["src/", "main.ts"]]])).toEqual(["src/main.ts"]);
+ expect(openedFrom([[".", "main.ts"]])).toEqual(["main.ts"]);
+ expect(openedFrom([["docs", "a.md"], "b.md"])).toEqual(["docs/a.md", "b.md"]);
+ expect(openedFrom([["/srv/app/", "main.go:12"]], "/home/me/app")).toEqual(["/srv/app/main.go"]);
  // Written with its folder already, or from elsewhere.
- expect(open("reports/", "reports/a.md")).toEqual(["reports/a.md"]);
- expect(open("reports/", "/tmp/a.md")).toEqual(["/tmp/a.md"]);
+ expect(openedFrom([["reports/", "reports/a.md", "/tmp/a.md"], "b.md"])).toEqual(["reports/a.md", "/tmp/a.md", "b.md"]);
+ expect(openedFrom([["src/", ["src/components/", "Button.tsx"], ["src/", "deep.ts"]], "b.md"]))
+  .toEqual(["src/components/Button.tsx", "src/src/deep.ts", "b.md"]);
  // A file the remark names is not in that folder.
- expect(open("src/", "main.ts (was old/app.ts)")).toEqual(["src/main.ts", "old/app.ts"]);
- expect(open("src/", "from old/app.ts")).toEqual(["old/app.ts"]);
- // A tree that starts at the working folder itself.
- expect(open("shop/src/", "main.ts", "/home/me/shop", "shop/")).toEqual(["src/main.ts"]);
- expect(open("shop/src/", "main.ts", "/home/me/shop")).toEqual(["shop/src/main.ts"]);
- expect(open("shop/src/", "main.ts", "/home/me/other", "shop/")).toEqual(["shop/src/main.ts"]);
+ expect(openedFrom([["src/", "main.ts (was old/app.ts)", "from old/app.ts", "[main.ts](src/main.ts) replaces app.ts"], "b.md"]))
+  .toEqual(["src/main.ts", "old/app.ts", "old/app.ts", "src/main.ts", "app.ts", "b.md"]);
+ // An unclear folder adds nothing.
+ expect(openedFrom([["../b/", "x.md"], ["three new files", ["sub/", "y.md"], ["/srv/", "z.md"]]])).toEqual(["x.md", "y.md", "/srv/z.md"]);
 });
 
-test("a tree's folder names add up, and an unclear one adds nothing", () => {
- expect(treeFolder("", "reports/")).toBe("reports/");
- expect(treeFolder("reports/", "2026/ (this year)")).toBe("reports/2026/");
- expect(treeFolder("", "./")).toBe("");
- expect(treeFolder("", ".")).toBe("");
- expect(treeFolder("", "docs")).toBe("docs/");
- expect(treeFolder("a/", "/srv/app/")).toBe("/srv/app/");
- expect(treeFolder("a/", "../b/")).toBeNull();
- expect(treeFolder("a/", "three new files")).toBeNull();
- expect(treeFolder(null, "sub/")).toBeNull();
- expect(treeFolder(null, "/srv/")).toBe("/srv/");
+test("a tree's only top folder is the project folder or lies in it", () => {
+ const tree: TreeRow[] = [["shop/", ["src/", "main.ts"], "package.json"]];
+ expect(openedFrom(tree, "/home/me/shop")).toEqual([["src/main.ts", "shop/src/main.ts"], ["package.json", "shop/package.json"]]);
+ // A worktree under another name, and a guest who is not told the folder.
+ expect(openedFrom(tree, "/home/me/wt-12")).toEqual([["shop/src/main.ts", "src/main.ts"], ["shop/package.json", "package.json"]]);
+ expect(openedFrom(tree)).toEqual([["shop/src/main.ts", "src/main.ts"], ["shop/package.json", "package.json"]]);
+ // The app opens no path from the home folder.
+ expect(openedFrom([["~/me/shop/", ["src/", "main.ts"]]], "/home/me/shop")).toEqual(["src/main.ts"]);
+ expect(openedFrom([["~/other/", ["src/", "main.ts"]]], "/home/me/shop")).toEqual(["main.ts"]);
+ expect(openedFrom([["~/", "main.ts"]], "/home/me/shop")).toEqual(["main.ts"]);
+});
+
+test("a file with two possible places opens where it is", async () => {
+ const file = chatFileFromPath("shop/src/main.ts", { paneId: "p1", viewToken: "t", otherPath: "src/main.ts" });
+ const at = async (...there: string[]) => {
+  const asked: string[] = [];
+  const found = await locateChatFile("t", file, async (_token, path) => { asked.push(path); if (!there.includes(path)) throw new Error("not found"); });
+  return [found.path, found.id === chatFileFromPath(found.path, { paneId: "p1" }).id, asked.length];
+ };
+ expect(await at("shop/src/main.ts", "src/main.ts")).toEqual(["shop/src/main.ts", true, 1]);
+ expect(await at("src/main.ts")).toEqual(["src/main.ts", true, 2]);
+ // In neither place, or the machine is away: the likelier one, whose viewer says what is wrong.
+ expect(await at()).toEqual(["shop/src/main.ts", true, 2]);
 });
 
 test("linkChatFiles decorates filenames, inline code, and local anchors while preserving text, code copy, and external links", () => {

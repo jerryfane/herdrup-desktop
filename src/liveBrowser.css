@@ -248,7 +248,7 @@
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
-  z-index: 30;
+  z-index: var(--layer-comment-pill);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -308,7 +308,7 @@
 .lb-comment-overlay {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  z-index: var(--layer-comment-press);
   cursor: crosshair;
   background: transparent;
 }
@@ -331,7 +331,7 @@
 
 .lb-comment-popover {
   position: absolute;
-  z-index: 35;
+  z-index: var(--layer-comment-box);
   width: 296px;
   padding: 14px;
   border-radius: var(--radius-card);
@@ -410,7 +410,7 @@
   position: absolute;
   top: 12px;
   right: 12px;
-  z-index: 32;
+  z-index: var(--layer-comment-batch);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -433,7 +433,7 @@
 .lb-comment-preview-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 40;
+  z-index: var(--layer-comment-preview);
   display: flex;
   align-items: center;
   justify-content: center;

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { Desk, events } from "../src/mygo";
+import { fileTabId } from "../src/chatToolsMemory";
 
 const G = globalThis as {
  document?: unknown;
@@ -421,7 +422,7 @@ test("a reopened chat's panel takes over the page that ran on, and ends the ones
  first.openChatFile(page("/work/a.html"));
  first.openChatFile(page("/work/b.html"));
  first.openChatFile(page("/work/notes.txt"));
- const slotOf = (tools: typeof first, path: string) => findAll(tools.element, ".panel-file-slot").find(s => s.dataset.tabId === `file:${page(path).id}`)!;
+ const slotOf = (tools: typeof first, path: string) => findAll(tools.element, ".panel-file-slot").find(s => s.dataset.tabId === fileTabId(path))!;
  const slot = slotOf(first, "/work/a.html");
  log.length = 0;
  const kept = first.dispose();
@@ -431,7 +432,7 @@ test("a reopened chat's panel takes over the page that ran on, and ends the ones
 
  const second = panel("t2", kept);
  expect(second.element).toBe(first.element);
- second.restoreState({ openTabs: [{ kind: "file", file: page("/work/a.html") }], activeTabId: `file:${page("/work/a.html").id}` });
+ second.restoreState({ openTabs: [{ kind: "file", file: page("/work/a.html") }], activeTabId: fileTabId("/work/a.html") });
  expect(slotOf(second, "/work/a.html")).toBe(slot);
  expect(slot.hidden).toBe(false);
  expect(log.slice(1)).toEqual(["resume a.html t2", "dispose b.html"]);
@@ -873,7 +874,7 @@ test("secret files (.env, id_rsa, secrets.json, server.key) are hidden from star
    { kind: "file", file: envFile },
    { kind: "preview", path: "/work/id_rsa" },
   ],
-  activeTabId: `file:${envFile.id}`,
+  activeTabId: fileTabId(envFile.path),
  });
  expect(findAll(tools.element, ".panel-tab-btn").length).toBe(0);
  expect(findAll(tools.element, 'button[aria-label="Share"]').length).toBe(0);
@@ -907,7 +908,7 @@ test("a file has one tab under any id, and the active tab stays in view when the
  let remembered: { ids: string[]; active: string } = { ids: [], active: "" };
  const actions: ConstructorParameters<typeof ChatTools>[0] = {
   changed() {},
-  tabsChanged: (tabs, active) => { remembered = { ids: tabs.map(t => t.kind === "file" ? `file:${t.file.id}` : t.kind), active }; },
+  tabsChanged: (tabs, active) => { remembered = { ids: tabs.map(t => t.kind === "file" ? fileTabId(t.file.path) : t.kind), active }; },
   openViewer: () => ({ element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} }),
   read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
   jump() {}, latest() {}, reuse() {}, earlier: async () => false,
@@ -926,17 +927,15 @@ test("a file has one tab under any id, and the active tab stays in view when the
  // The saved panel finds its active tab again.
  expect(remembered.ids).toContain(remembered.active);
 
- // A panel saved while a file could have two tabs reopens on the file that was open, at its place.
+ // It reopens on the file that was open, at its place.
  const saved = new ChatTools(actions, { token: "t1" } as never, root);
- const two = { ...chatFileFromPath("/work/two.pdf", { paneId: "p1" }) };
  saved.restoreState({
-  openTabs: [{ kind: "file", file: card }, { kind: "file", file: { ...card, id: "af_server" } }, { kind: "file", file: two }],
-  activeTabId: "file:af_server",
-  scrollPositions: { [`file:${card.id}`]: 10, "file:af_server": 480 },
+  openTabs: [{ kind: "file", file: card }, { kind: "file", file: chatFileFromPath("/work/two.pdf", { paneId: "p1" }) }],
+  activeTabId: fileTabId(card.path),
+  scrollPositions: { [fileTabId(card.path)]: 480 },
  } as never);
- expect(findAll(saved.element, ".panel-tab").length).toBe(2);
- expect(saved.activeTabId).toBe(`file:${card.id}`);
- const place = findAll(saved.element, ".panel-file-slot").find(s => s.dataset.tabId === `file:${card.id}`)!;
+ expect(saved.activeTabId).toBe(fileTabId(card.path));
+ const place = findAll(saved.element, ".panel-file-slot").find(s => s.dataset.tabId === fileTabId(card.path))!;
  expect((place as unknown as { scrollTop: number }).scrollTop).toBe(480);
  saved.dispose();
 
@@ -994,7 +993,7 @@ test("restored background tabs do not load until activated, and remembered site 
    { kind: "file", file: f2 },
    { kind: "site", port: 5173, label: "Vite" },
   ],
-  activeTabId: `file:${f1.id}`,
+  activeTabId: fileTabId(f1.path),
  });
 
  // Only the active tab (f1) should have loaded; f2 and the site tab must not load in the background.
