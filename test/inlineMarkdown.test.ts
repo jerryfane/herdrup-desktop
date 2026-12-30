@@ -91,3 +91,12 @@ test("copied text keeps type arguments that share a name with an HTML tag (#1482
  expect(table).toContain("List<Button>");
  expect(copy("long<wbr>word")).toBe("longword");
 });
+
+test("copied text drops a drawing's tags and optional closing tags, and keeps them as type arguments (#1475, #1505)", () => {
+ const copy = (text: string) => (readableMarkdown(text) as unknown as FakeElement).text();
+ for (const text of ["List<LI> and Vec<li>", "Row<TR> holds Cell<TD>", "Open <path> or <text> first"]) expect(copy(text)).toBe(text);
+ expect(copy("A <font color=\"red\">red</font> and <center>middle</center> word")).toBe("A red and middle word");
+ expect(copy("Terms:<dl><dt>one<dd>two</dl>")).toBe("Terms:onetwo");
+ expect(copy("Cells:<table><tr><td>a<td>b</table>")).toBe("Cells:ab");
+ expect(copy("Icon <svg viewBox=\"0 0 1 1\"><path d=\"M0 0\"/><text>hi</text></svg> done, see <path>")).toBe("Icon hi done, see <path>");
+});

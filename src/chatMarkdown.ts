@@ -37,6 +37,8 @@ const HTML_TAGS = new Set([
  "search", "section", "select", "slot", "small", "source", "span", "strong", "style", "sub",
  "summary", "sup", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead",
  "time", "title", "tr", "track", "u", "ul", "var", "video", "wbr",
+ // No longer standard, still understood by every browser.
+ "acronym", "big", "center", "font", "marquee", "nobr", "strike", "tt",
 ]);
 /** For single lines: a tag is text there ("Promise<string>"), so it is shown, not dropped. */
 export const inlineMarked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, {
@@ -45,17 +47,31 @@ export const inlineMarked = new Marked(chatMathExtension, chatReplyImageExtensio
  },
 });
 /** Tags without a closing tag that are no type argument. `p` is left out: "FC<P>" is one. */
-const UNCLOSED_TAGS = new Set(["br", "hr", "wbr", "img", "li"]);
+const UNCLOSED_TAGS = new Set(["br", "hr", "wbr", "img"]);
+/** Tags whose closing tag is optional, by what they stand in: elsewhere "List<LI>" is a type argument. */
+const OPTIONAL_CLOSE: Record<string, readonly string[]> = {
+ li: ["ul", "ol", "menu"], dt: ["dl"], dd: ["dl"],
+ thead: ["table"], tbody: ["table"], tfoot: ["table"], tr: ["table"], td: ["table"], th: ["table"],
+};
 /** Turns type arguments that share a name with an HTML tag ("Promise<object>") into text: a bare
- *  opening tag right after a word that nothing closes. "H<sub>2</sub>O" stays a tag. */
+ *  opening tag right after a word that nothing closes. "H<sub>2</sub>O" stays a tag. A drawing's
+ *  own tags are dropped only inside its <svg>: elsewhere "<path>" stands for something to fill in. */
 function keepTypeArguments(tokens: Token[]): Token[] {
+ const open = new Map<string, number>();
+ const isOpen = (name: string) => (open.get(name) ?? 0) > 0;
  return tokens.map((token, index) => {
   if ("tokens" in token && token.tokens) token.tokens = keepTypeArguments(token.tokens);
   if (token.type !== "html") return token;
-  const name = /^<([a-z][a-z0-9]*)>$/i.exec(token.raw)?.[1]?.toLowerCase();
-  if (!name || UNCLOSED_TAGS.has(name) || !/\w$/.test(tokens[index - 1]?.raw ?? "")) return token;
-  const closed = tokens.slice(index + 1).some(later => later.type === "html" && later.raw.toLowerCase().startsWith(`</${name}`));
-  return closed ? token : { type: "text", raw: token.raw, text: token.raw, escaped: false } as Tokens.Text;
+  const tag = /^<(\/?)([a-z][a-z0-9]*)/i.exec(token.raw), name = tag?.[2]?.toLowerCase();
+  if (!tag || !name) return token;
+  const inDrawing = isOpen("svg");
+  if (!inDrawing && token.raw.toLowerCase() === `<${name}>` && /\w$/.test(tokens[index - 1]?.raw ?? "")
+   && !UNCLOSED_TAGS.has(name) && !OPTIONAL_CLOSE[name]?.some(isOpen)
+   && !tokens.slice(index + 1).some(later => later.type === "html" && later.raw.toLowerCase().startsWith(`</${name}`))) {
+   return { type: "text", raw: token.raw, text: token.raw, escaped: false } as Tokens.Text;
+  }
+  if (!token.raw.endsWith("/>")) open.set(name, (open.get(name) ?? 0) + (tag[1] ? -1 : 1));
+  return inDrawing && !HTML_TAGS.has(name) ? { ...token, text: "" } : token;
  });
 }
 /** For readable reply copy/selection: drops HTML comments and formatting tags the chat does not

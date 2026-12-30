@@ -4278,13 +4278,12 @@ class Detail {
   this.lastChatRecoveryAt = Date.now();
   let transientError = false;
   try {
-   const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", "", "", ""));
+   // Only whether the chat can be read. Its page lands through refreshChat once Chat shows: a new
+   // session drops there what belongs to the old one.
+   await Desk.chatTranscript(this.token, "", "", "", "");
    if (this.disposed || this.reconnecting || generation !== this.generation || !this.chatRecoveryNeeded) return;
    this.chatRecoveryNeeded = false;
    this.clearChatRecoveryTimer();
-   this.chat = page;
-   this.entries = page.entries ?? [];
-   this.setPaging(page.before, false);
    this.chatAvailable = true;
    const view = this.view;
    if (view && !this.plainTerminal && ((!view.guest && !webGuest) || !!this.lastGuestChat?.paneShowTool || !!this.lastGuestChat?.guestTools)) {
@@ -5959,8 +5958,9 @@ class Detail {
     const expanded = openDisclosures(messages);
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = transcriptRows(entries, page?.working, page?.subagents).map(row => {
-     const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, undefined, drawn.get(row.id));
+    const rows = transcriptRows(entries, page?.working, page?.subagents), working = unshownWorking(rows, reviewLive, page?.working);
+    const nodes = rows.map(row => {
+     const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id }, working, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
      return node;
@@ -6041,8 +6041,9 @@ class Detail {
     const expanded = openDisclosures(messages);
     const subagentLive = !!page?.working && !this.guestPaused;
     const drawn = drawnRows(messages);
-    const nodes = transcriptRows(entries, page?.working, page?.subagents).map(row => {
-     const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, undefined, drawn.get(row.id));
+    const rows = transcriptRows(entries, page?.working, page?.subagents), working = unshownWorking(rows, subagentLive, page?.working);
+    const nodes = rows.map(row => {
+     const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" }, working, drawn.get(row.id));
      node.dataset.id = row.id;
      for (const [key, d] of disclosures(node, row.id)) d.open = expanded.has(key);
      return node;
