@@ -68,35 +68,30 @@ function bareDetail(step: Entry): string {
  if (known === undefined) details.set(step, known = bare(step.detail ?? ""));
  return known;
 }
-const MIN_COMMAND = 8, MIN_LINE = 12, RIVAL_MS = 5 * 60_000;
+const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
  *  says little. The newest step with all of the command the title holds that started no other job
- *  (`claimed`: the job by a step's id), unless one that fits as well began within RIVAL_MS before it;
- *  without any, the only step with the command's first line. The start time comes from it too, so
- *  the label is better than a guess: of 394 real jobs 283 get their name, 12 another's, 99 the
- *  label (the first matching line alone: 285, 23 and 86). */
+ *  (`claimed`: the job by a step's id), unless one that fits as well began within RIVAL_MS before it.
+ *  The start time comes from it too, so the label is better than a guess: of 278 real jobs 196 get
+ *  their name, 8 another's, 74 the label (also taking a step another job claimed, or the only one
+ *  with the command's first line: 197, 12 and 69). */
 function startedBy(entries: readonly Entry[], at: number, first: Entry, label: string, command: string, claimed: ReadonlyMap<string, string>): Entry | null {
  const oldest = entries[0]!.id, known = starts.get(first);
  if (known?.oldest === oldest) return known.step;
  const trimmed = (text: string) => bare(text).replace(/^\(+/, "").replace(/[)&]+$/, "");
- const whole = trimmed(command.split("…")[0]!), line = trimmed(command.split(/\\n|\n|…/)[0]!);
+ const whole = trimmed(command.split("…")[0]!);
  let wholes: Entry[] = [];
- const lines: Entry[] = [];
  if (whole.length >= MIN_COMMAND) for (let i = at - 1; i >= 0; i--) {
   const entry = entries[i]!;
   if (entry.kind !== "step" || !entry.intent?.trim() || !entry.detail) continue;
-  const detail = bareDetail(entry);
-  if (detail.includes(whole)) wholes.push(entry);
-  else if (line.length >= MIN_LINE && detail.includes(line)) lines.push(entry);
+  if ((claimed.get(entry.id) ?? label) === label && bareDetail(entry).includes(whole)) wholes.push(entry);
  }
- // The very command beats a longer one that holds it.
- const exact = wholes.filter(entry => trimmed(bareDetail(entry)) === whole);
+ // The very command, alone or on a line of its own, beats a longer one that holds it.
+ const exact = wholes.filter(entry => trimmed(bareDetail(entry)) === whole || entry.detail!.split("\n").some(line => trimmed(line) === whole));
  if (exact.length) wholes = exact;
- const free = wholes.filter(entry => (claimed.get(entry.id) ?? label) === label);
- if (free.length) wholes = free;
  const newest = wholes[0];
  const rival = newest && wholes.some(entry => entry.intent!.trim() !== newest.intent!.trim() && newest.ts_ms - entry.ts_ms < RIVAL_MS);
- const step = !newest ? (lines.length === 1 ? lines[0]! : null) : rival ? null : newest;
+ const step = !newest || rival ? null : newest;
  starts.set(first, { oldest, step });
  return step;
 }

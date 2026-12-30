@@ -119,6 +119,8 @@ test("a job never takes another command's name", () => {
  // bash prints a command again with its own line breaks and spaces.
  const loop = step("s1", 1, "Counting to three", "for i in 1 2 3; do sleep 2; echo \"MARK $i\"; done");
  expect(names([loop, report("a", 2, "MARK 1", "job-1", "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone")])).toEqual(["Counting to three"]);
+ // Only the first line is the same, and the step that started the job is on an older page: no guess.
+ expect(names([status, report("a", 3, "built", "job-1", "cd /work/herdrup-desktop\\nbun test --all")])).toEqual(["job-1"]);
  // Two commands that begin alike, and the title is cut before they differ: no guess.
  const long = "/usr/local/bin/fleet-job auto --spare 300s -- env PATH=/opt/swift/usr/bin swift test";
  const relay = step("s1", 1, "Testing the relay", `${long} --filter Relay`), chat = step("s2", 2, "Testing the chat", `${long} --filter Chat`);
@@ -127,6 +129,12 @@ test("a job never takes another command's name", () => {
  const all = step("s1", 1, "Running all tests", "bun run test"), one = step("s2", 20, "Testing the timeline only", "bun run test test/jobTimeline.test.ts");
  expect(names([all, one, report("a", 21, "built", "job-1", "bun run test")])).toEqual(["Running all tests"]);
  expect(names([all, step("s2", 2, "Testing once more", "bun run test"), report("a", 3, "built", "job-1", "bun run test")])).toEqual(["job-1"]);
+ // Started from a script, which counts as the very command: the newest start, not an earlier plain run.
+ const script = step("s2", 20, "Second run", "cd /work\n(bun run test) &\necho started");
+ expect(names([all, script, report("a", 21, "built", "job-1", "bun run test")])).toEqual(["Second run"]);
+ expect(names([all, report("a", 2, "built", "job-1", "bun run test"), script, report("b", 21, "built", "job-2", "bun run test")])).toEqual(["Running all tests", "Second run"]);
+ // The only step that fits started another job: no guess.
+ expect(names([all, report("a", 2, "built", "job-1", "bun run test"), report("b", 21, "built", "job-2", "bun run test")])).toEqual(["Running all tests", "job-2"]);
  // Started again long after: the newest start, and each job keeps the step that started it.
  const later = step("s3", 20, "Testing the relay again", `${long} --filter Relay2`);
  expect(names([relay, report("a", 2, "built", "job-1", long), later, report("b", 21, "built", "job-2", long)])).toEqual(["Testing the relay", "Testing the relay again"]);
