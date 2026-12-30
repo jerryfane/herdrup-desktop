@@ -892,6 +892,52 @@ test("secret files (.env, id_rsa, secrets.json, server.key) are hidden from star
  tools.dispose();
 });
 
+test("a file has one tab under any id, and the active tab stays in view when the strip shrinks", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const observers: { run: () => void; targets: unknown[] }[] = [];
+ G.ResizeObserver = class {
+  targets: unknown[] = [];
+  constructor(readonly run: () => void) { observers.push(this); }
+  observe(target: unknown) { this.targets.push(target); }
+  disconnect() { this.targets.length = 0; }
+ };
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ let remembered: { ids: string[]; active: string } = { ids: [], active: "" };
+ const tools = new ChatTools({
+  changed() {},
+  tabsChanged: (tabs, active) => { remembered = { ids: tabs.map(t => t.kind === "file" ? `file:${t.file.id}` : t.kind), active }; },
+  openViewer: () => ({ element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} }),
+  read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
+  jump() {}, latest() {}, reuse() {}, earlier: async () => false,
+  terminalView: { element: document.createElement("div"), selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+
+ const card = chatFileFromPath("/work/one.pdf", { paneId: "p1", title: "One" });
+ tools.openChatFile(card);
+ tools.openChatFile(chatFileFromPath("/work/two.pdf", { paneId: "p1" }));
+ tools.openChatFile({ ...card, id: "af_server", title: "Report One" });
+ const tabs = findAll(tools.element, ".panel-tab");
+ expect(tabs.length).toBe(2);
+ expect(tabs[0]!.text()).toContain("Report One");
+ // The saved panel finds its active tab again.
+ expect(remembered.ids).toContain(remembered.active);
+
+ const strip = findAll(tools.element, ".panel-tablist")[0]! as unknown as { clientWidth: number; scrollLeft: number };
+ const active = tabs.find(t => t.dataset.active === "true")! as unknown as { offsetLeft: number; offsetWidth: number };
+ Object.assign(active, { offsetLeft: 100, offsetWidth: 80 });
+ Object.assign(strip, { clientWidth: 120, scrollLeft: 0 });
+ const header = findAll(tools.element, ".panel-header")[0];
+ const own = observers.filter(o => o.targets.includes(header));
+ expect(own.length).toBe(1);
+ own[0]!.run();
+ expect(strip.scrollLeft).toBe(60);
+ tools.dispose();
+ expect(own[0]!.targets).toEqual([]);
+});
+
 test("restored background tabs do not load until activated, and remembered site tabs reconnect by port or show honest not-running state", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const { chatFileFromPath } = await import("../src/chatFiles");

@@ -1,11 +1,12 @@
 import { defineConfig } from "vite";
 import { katexFonts } from "./scripts/katexFonts.ts";
+import { noLookbehind } from "./scripts/noLookbehind.ts";
 import { pdfjsAssets } from "./scripts/pdfjsAssets.ts";
 import { uiTypography } from "./scripts/uiTypography.ts";
 
 export default defineConfig({
   css: { postcss: { plugins: [uiTypography()] } },
-  plugins: [katexFonts(), pdfjsAssets("/")],
+  plugins: [katexFonts(), pdfjsAssets("/"), noLookbehind()],
   build: {
     // The page's font-src 'self' refuses a data: font, so fonts stay files however small (some
     // of KaTeX's are under the 4 KB inline limit).

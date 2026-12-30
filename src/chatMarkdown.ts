@@ -293,7 +293,6 @@ export function inlineMarkdown(text: string): HTMLSpanElement {
 /** How many drawings `token` leaves open: its <svg> tags minus its </svg> tags. Code spans do not count. */
 function openDrawings(token: Token): number {
  const tags = "tokens" in token && token.tokens ? token.tokens.filter(part => part.type === "html").map(part => part.raw).join("") : token.raw;
- // No lookbehind: a WebKit before 16.4 cannot parse one, and then loads none of the page.
  return (tags.match(/<svg(?:\s(?:[^>]*[^>/])?)?>/gi)?.length ?? 0) - (tags.match(/<\/svg/gi)?.length ?? 0);
 }
 
@@ -310,9 +309,10 @@ function joinDrawings(tokens: Token[]): Token[] {
   while (open > 0 && ++end < tokens.length && inDrawing(tokens[end]!)) open += openDrawings(tokens[end]!);
   const drawn = /<svg\s+[^>]/i.test(first.raw) || tokens.slice(start + 1, end + 1).every(token => /^\s*(?:<|$)/.test(token.raw));
   if (end === start || open > 0 || !drawn) { joined.push(first); continue; }
-  // The space between the drawing's own tags is not text; labels (<text>, <tspan>) stay apart.
+  // The space between two of a drawing's tags is not text. A label keeps its own, and stays apart from the next.
   const raw = tokens.slice(start, end + 1).map(token => token.raw).join("").trimEnd()
-   .replace(/<svg[^]*<\/svg/i, drawing => drawing.replace(/\s+/g, " ").replace(/ (?=<(?!text|tspan))/gi, "").replace(/> (?!<)/g, ">"));
+   .replace(/<svg[^]*?<\/svg/gi, drawing => drawing.replace(/\s+/g, " ")
+    .replace(/<text[ >][^]*?<\/text ?> ?|(<[^>]*>) (?=<)/gi, (label: string, tag?: string) => tag ?? `${label.trimEnd()} `));
   joined.push({ type: "html", raw, text: raw, block: true, pre: false } as Tokens.HTML);
   start = end;
  }

@@ -246,6 +246,8 @@ export class ChatTools {
  private readonly keptFiles: KeptPanel["files"];
  /** Ends this panel's listeners on elements that may outlive it. */
  private readonly listening = new AbortController();
+ /** The tab strip shrinks with the panel or the window. */
+ private readonly headerSize = new ResizeObserver(() => this.scrollActiveTabIntoView());
  private readonly preview = part("section", "tool-pane");
  private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
  private readonly floatBar = part("div", "panel-float-controls");
@@ -389,6 +391,7 @@ export class ChatTools {
 
   this.renderStartPage();
   this.renderHeader();
+  this.headerSize.observe(this.header);
   this.removeDivider = mountToolsDivider(root, this.element, {
    initialWidth: actions.initialWidth,
    onWidthChange: w => this.actions.widthChanged?.(w),
@@ -602,7 +605,8 @@ export class ChatTools {
  private ensureFileTab(file: ChatFile): Extract<PanelTab, { kind: "file" }> {
   const bound = this.bindViewToken(file);
   const id = `file:${bound.id}`;
-  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "file" }> => t.id === id && t.kind === "file");
+  // By path: a reply's card, the server's list and an older saved panel each give a file their own id.
+  const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "file" }> => t.kind === "file" && t.file.path === bound.path);
   if (existing) return existing;
   const kept = this.keptFiles.get(bound.path);
   this.keptFiles.delete(bound.path);
@@ -725,7 +729,8 @@ export class ChatTools {
   const bound = this.bindViewToken(file);
   const existing = this.ensureFileTab(bound);
   existing.viewer?.dispose();
-  existing.file = bound;
+  // The tab keeps its id, which the saved panel names as the open one.
+  existing.file = { ...bound, id: existing.file.id };
   existing.title = bound.title || nameOf(bound.path);
   existing.icon = kindIcon(bound.kind);
   this.mountFileViewer(existing);
@@ -963,6 +968,7 @@ export class ChatTools {
   if (this.disposed) return null;
   this.disposed = true;
   this.listening.abort();
+  this.headerSize.disconnect();
   this.unsubSiteListChanged?.();
   this.unsubSiteListChanged = null;
   this.cancelActiveLoad();
