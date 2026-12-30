@@ -5050,7 +5050,7 @@ class Detail {
      this.chatTools().openChatFile(file);
     };
     const resolveFile = (path: string) => this.tools?.findChatFile(path);
-    linkChatFiles(node, path => openFile(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token })));
+    linkChatFiles(node, path => openFile(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token })), this.view?.cwd);
     if (row.kind === "entry" && row.entry.kind === "reply") {
      attachReplyFileCards(node, { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile }, openFile);
     }

@@ -125,6 +125,8 @@ test("copied text drops a drawing's tags and optional closing tags, and keeps th
  expect(labels("<g><text>Low</text></g>\n\n<g><text>High</text></g>")).toBe("Low High");
  expect(labels("<text>Total <tspan>5</tspan> items</text>")).toBe("Total 5 items");
  expect(labels("<text><tspan>See</tspan> <tspan>docs</tspan> now</text>")).toBe("See docs now");
+ expect(labels("<title>Sales</title>\n\n<desc>By month</desc>\n<text>Low</text>")).toBe("Sales By month Low");
+ expect(labels("<foreignObject><p><b>big</b> <i>world</i></p></foreignObject>\n\n<text>Low</text>")).toBe("big world Low");
  // Text between two drawings is the reply's own.
  expect(copy(`${svg}\n\n</svg> Home\n\n${svg}\n\n</svg> Search`).trim()).toMatch(/^Home\s+Search$/);
  // Named, not drawn: prose between, never closed, around a code block, or in code itself.

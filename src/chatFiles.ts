@@ -504,15 +504,32 @@ function replaceTextNode(doc: Document, textNode: Node, spans: readonly FileSpan
  parent.removeChild(textNode);
 }
 
+/** A `:::tree` file row: the folder its name lies in, and whether that name was already read. */
+interface TreePlace {
+ dir: string;
+ named: boolean;
+}
+
+function pathInFolder(dir: string, path: string): string {
+ if (/^(?:\/|~\/|[A-Za-z]:)/.test(path) || path.startsWith(dir)) return path;
+ return dir + path;
+}
+
 /** Safely decorate rendered chat row filenames with `.chat-file-link` clickable accessible
  *  controls without altering surrounding text, code blocks/copy controls, or external links. */
-export function linkChatFiles(container: HTMLElement, open: (path: string) => void): void {
+export function linkChatFiles(container: HTMLElement, open: (path: string) => void, cwd = ""): void {
  if (!container) return;
+ const cwdName = cwd.split("/").filter(Boolean).pop();
  const doc = container.ownerDocument ?? (typeof document !== "undefined" ? document : null);
  if (!doc) return;
 
- const walk = (el: HTMLElement) => {
+ const walk = (el: HTMLElement, tree: TreePlace | null) => {
   if (shouldSkipElement(el)) return;
+  const dir = el.getAttribute?.("data-file-dir");
+  if (dir) {
+   const root = el.getAttribute("data-file-root");
+   tree = { dir: root && cwdName && root === `${cwdName}/` ? dir.slice(root.length) : dir, named: false };
+  }
   const tag = el.tagName.toLowerCase();
   if (tag === "a") {
    decorateAnchor(el, open);
@@ -523,14 +540,20 @@ export function linkChatFiles(container: HTMLElement, open: (path: string) => vo
    if (child.nodeType === 3) {
     const text = child.textContent ?? "";
     const spans = scanFileSpans(text);
+    if (tree && !tree.named && text.trim()) {
+     tree.named = true;
+     const first = spans[0];
+     // Only the row's own name lies in the folder, not a file its remark mentions.
+     if (first && !text.slice(0, first.start).trim()) first.path = pathInFolder(tree.dir, first.path);
+    }
     if (spans.length > 0) replaceTextNode(doc, child, spans, open);
    } else if (child.nodeType === 1) {
-    walk(child as HTMLElement);
+    walk(child as HTMLElement, tree);
    }
   }
  };
 
- walk(container);
+ walk(container, null);
 }
 
 const MIME_BY_EXT: Record<string, string> = {

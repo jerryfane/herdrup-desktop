@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { linkChatFiles } from "../src/chatFiles";
+import { treeFolder } from "../src/chatVisualBlocks";
 
 /** Minimal standard-DOM node tree (nodeType 1 / 3) for testing browser-DOM traversal in Bun. */
 class StdNode {
@@ -87,6 +88,49 @@ test("shell variable expressions in command output are not openable files", () =
  box.appendChild(doc.createTextNode("$S/apple-receipt.txt or artifacts/receipt.txt"));
  linkChatFiles(box as unknown as HTMLElement, () => {});
  expect(box.findAll(el => el.className === "chat-file-link").map(el => el.fullText())).toEqual(["artifacts/receipt.txt"]);
+});
+
+test("a file in a tree opens from the folder it stands in", () => {
+ const open = (dir: string | null, text: string, cwd?: string, root?: string) => {
+  const doc = new StdDocument();
+  const label = doc.createElement("span");
+  if (dir !== null) label.setAttribute("data-file-dir", dir);
+  if (root) label.setAttribute("data-file-root", root);
+  const code = doc.createElement("code");
+  code.appendChild(doc.createTextNode(text));
+  label.appendChild(code);
+  const opened: string[] = [];
+  linkChatFiles(label as unknown as HTMLElement, path => opened.push(path), cwd);
+  for (const link of label.findAll(el => el.className === "chat-file-link")) link.click();
+  expect(label.fullText()).toBe(text);
+  return opened;
+ };
+ expect(open(null, "december.md")).toEqual(["december.md"]);
+ expect(open("reports/2026/", "december.md")).toEqual(["reports/2026/december.md"]);
+ expect(open("/srv/app/", "main.go:12")).toEqual(["/srv/app/main.go"]);
+ // Written with its folder already, or from elsewhere.
+ expect(open("reports/", "reports/a.md")).toEqual(["reports/a.md"]);
+ expect(open("reports/", "/tmp/a.md")).toEqual(["/tmp/a.md"]);
+ // A file the remark names is not in that folder.
+ expect(open("src/", "main.ts (was old/app.ts)")).toEqual(["src/main.ts", "old/app.ts"]);
+ expect(open("src/", "from old/app.ts")).toEqual(["old/app.ts"]);
+ // A tree that starts at the working folder itself.
+ expect(open("shop/src/", "main.ts", "/home/me/shop", "shop/")).toEqual(["src/main.ts"]);
+ expect(open("shop/src/", "main.ts", "/home/me/shop")).toEqual(["shop/src/main.ts"]);
+ expect(open("shop/src/", "main.ts", "/home/me/other", "shop/")).toEqual(["shop/src/main.ts"]);
+});
+
+test("a tree's folder names add up, and an unclear one adds nothing", () => {
+ expect(treeFolder("", "reports/")).toBe("reports/");
+ expect(treeFolder("reports/", "2026/ (this year)")).toBe("reports/2026/");
+ expect(treeFolder("", "./")).toBe("");
+ expect(treeFolder("", ".")).toBe("");
+ expect(treeFolder("", "docs")).toBe("docs/");
+ expect(treeFolder("a/", "/srv/app/")).toBe("/srv/app/");
+ expect(treeFolder("a/", "../b/")).toBeNull();
+ expect(treeFolder("a/", "three new files")).toBeNull();
+ expect(treeFolder(null, "sub/")).toBeNull();
+ expect(treeFolder(null, "/srv/")).toBe("/srv/");
 });
 
 test("linkChatFiles decorates filenames, inline code, and local anchors while preserving text, code copy, and external links", () => {

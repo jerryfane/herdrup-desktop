@@ -309,10 +309,10 @@ function joinDrawings(tokens: Token[]): Token[] {
   while (open > 0 && ++end < tokens.length && inDrawing(tokens[end]!)) open += openDrawings(tokens[end]!);
   const drawn = /<svg\s+[^>]/i.test(first.raw) || tokens.slice(start + 1, end + 1).every(token => /^\s*(?:<|$)/.test(token.raw));
   if (end === start || open > 0 || !drawn) { joined.push(first); continue; }
-  // The space between two of a drawing's tags is not text. A label keeps its own, and stays apart from the next.
+  // The space between two of a drawing's tags is not text. A label (its title too) keeps its own, and stays apart from the next.
   const raw = tokens.slice(start, end + 1).map(token => token.raw).join("").trimEnd()
    .replace(/<svg[^]*?<\/svg/gi, drawing => drawing.replace(/\s+/g, " ")
-    .replace(/<text[ >][^]*?<\/text ?> ?|(<[^>]*>) (?=<)/gi, (label: string, tag?: string) => tag ?? `${label.trimEnd()} `));
+    .replace(/<(text|title|desc|foreignObject)[ >][^]*?<\/\1 ?> ?|(<[^>]*>) (?=<)/gi, (label: string, _name?: string, tag?: string) => tag ?? `${label.trimEnd()} `));
   joined.push({ type: "html", raw, text: raw, block: true, pre: false } as Tokens.HTML);
   start = end;
  }

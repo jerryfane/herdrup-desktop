@@ -884,18 +884,20 @@ export class ChatTools {
  }
 
  restoreState(plan: PanelState) {
-  this.restoreTabs(plan);
-  if (plan.activeTabId === "start") {
+  const activeTabId = this.restoreTabs(plan);
+  if (activeTabId === "start") {
    this.openStartPage({ focus: false });
-  } else if (plan.activeTabId && this.openTabs.some(t => t.id === plan.activeTabId)) {
-   this.activateTab(plan.activeTabId, { focus: false });
+  } else if (activeTabId && this.openTabs.some(t => t.id === activeTabId)) {
+   this.activateTab(activeTabId, { focus: false });
   } else if (this.openTabs.length > 0) {
    this.activateTab(this.openTabs[this.openTabs.length - 1]!.id, { focus: false });
   }
  }
 
- /** All of `plan` but which tab is active. */
- private restoreTabs(plan: PanelState) {
+ /** All of `plan` but which tab is active: returns that tab's id, as an older panel could save one
+  *  file under two ids. */
+ private restoreTabs(plan: PanelState): string | undefined {
+  let activeTabId = plan.activeTabId;
   if (plan.scrollPositions) {
    for (const [k, v] of Object.entries(plan.scrollPositions)) {
     this.scrollPositions.set(k, v);
@@ -912,7 +914,14 @@ export class ChatTools {
   }
   for (const item of plan.openTabs ?? []) {
    if (item.kind === "file") {
-    if (!isSecretFilePath(item.file.path)) this.ensureFileTab(item.file);
+    if (isSecretFilePath(item.file.path)) continue;
+    const savedId = `file:${item.file.id}`, { id } = this.ensureFileTab(item.file);
+    if (id === savedId) continue;
+    const scroll = this.scrollPositions.get(savedId);
+    this.scrollPositions.delete(savedId);
+    // The place in the tab that was open wins.
+    if (scroll !== undefined && (savedId === plan.activeTabId || !this.scrollPositions.has(id))) this.scrollPositions.set(id, scroll);
+    if (savedId === plan.activeTabId) activeTabId = id;
    } else if (item.kind === "site") {
     this.ensureRememberedSiteTab(item.port, item.label);
    } else if (item.kind === "tool") {
@@ -928,6 +937,7 @@ export class ChatTools {
   // A page without a tab could not be stopped.
   for (const { viewer, slot } of this.keptFiles.values()) { viewer.dispose(); slot.remove(); }
   this.keptFiles.clear();
+  return activeTabId;
  }
 
  update(entries: readonly Entry[], more: boolean) {
