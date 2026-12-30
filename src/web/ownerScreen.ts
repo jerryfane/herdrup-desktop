@@ -118,7 +118,7 @@ export function ownerLayout(phase: OwnerPhase): OwnerLayout {
   case "failed": return { view: "guide", phase, retry: retryWith("Try again") };
   // The other tab may finish the approval (then Try again here opens the list, asking nothing), or
   // be closed (then Try again starts a new request): neither is promised a new code.
-  case "elsewhere": return { view: "guide", phase, retry: { action: "Try again", text: "Finish there, then click Try again." } };
+  case "elsewhere": return { view: "guide", phase, retry: { action: "Try again", text: "Finish or close that tab, then click Try again." } };
  }
 }
 

@@ -62,10 +62,13 @@ func firstStepURL() string {
 }
 
 // priorAppDataNames settle that an earlier version ran here: a saved or
-// shared computer, or the keys made for one. Every release since the usage
-// count also left its own file (usagePing.path), which hasPriorAppData reads
-// first.
-var priorAppDataNames = []string{"machines.json", "machine.json", "identities", "shared-connections.json", "guest-identity"}
+// shared computer, the keys made for one, or what the app keeps without any.
+// Most releases also left the usage count's file (usagePing.path), which
+// hasPriorAppData reads first; Android's did so only from .35 on.
+var priorAppDataNames = []string{
+	"machines.json", "machine.json", "identities", "shared-connections.json", "guest-identity",
+	"prompts.json", "notifications.json", "account-sync.json", "voice.json", "push-origins.json", "host-keys.json", "open-folders.json",
+}
 
 type firstStepPending struct {
 	Step     string `json:"step"`

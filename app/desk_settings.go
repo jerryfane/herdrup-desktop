@@ -483,7 +483,9 @@ func (d *Desk) LogoutSettingsAccount(ctx context.Context, token, id string) (str
 	if err != nil {
 		return "", err
 	}
-	pane, err := view.client.BackgroundPane(ctx)
+	opening, opened := context.WithTimeout(ctx, logoutTimeout)
+	pane, err := view.client.BackgroundPane(opening)
+	opened()
 	if err != nil {
 		return "", err
 	}

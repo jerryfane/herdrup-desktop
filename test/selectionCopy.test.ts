@@ -342,4 +342,15 @@ test("chat message menu Copy copies selected text remembered on open even if men
  fx.emit("chat:menu", { id: menuOpens[7]!.id, item: "Copy" });
  await fx.flush();
  expect(copied[7]).toBe("beta");
+
+ // Selected with a pen, then the menu key, which goes to whatever has the focus.
+ activeSelection = null;
+ first.dispatchEvent(Object.assign(new Event("pointerdown", { bubbles: true, cancelable: true }), { pointerType: "pen", button: 0, ctrlKey: false }));
+ activeSelection = beta();
+ fx.doc.body.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "ContextMenu" }));
+ first.dispatchEvent(new Event("contextmenu", { bubbles: true, cancelable: true }));
+ await fx.flush();
+ fx.emit("chat:menu", { id: menuOpens[8]!.id, item: "Copy" });
+ await fx.flush();
+ expect(copied[8]).toBe("beta");
 });

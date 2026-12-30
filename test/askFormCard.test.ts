@@ -533,6 +533,13 @@ test("Enter on an unpicked single-choice option picks it before continuing, and 
  firstOption.onkeydown?.({ key: "Enter", isComposing: false, preventDefault() {} } as KeyboardEvent);
  expect(state.draft.mode?.options).toEqual(["fast"]);
  expect(state.step).toBe(1);
+
+ // An option may have an empty value: it is an answer like any other.
+ form.fields[0]!.options![0]!.value = "";
+ state.draft = {}; state.step = 0;
+ byClass(render(), "ask-form-option")[0]!.onkeydown?.({ key: "Enter", isComposing: false, preventDefault() {} } as KeyboardEvent);
+ expect(state.draft.mode?.options).toEqual([""]);
+ expect(state.step).toBe(1);
 });
 
 test("askFormAnswered keeps row question titles on multi-field forms even when one matches intro", () => {

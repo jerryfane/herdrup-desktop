@@ -90,7 +90,7 @@ export class McpSettings {
   private liveCounts: Record<string, MCPGrantSummary> = {};
   private readonly metaByCid = new Map<string, HTMLElement>();
   private editingCid: string | null = null;
-  private busyCid: string | null = null;
+  private readonly busyCids = new Set<string>();
   private refreshSeq = 0;
   private listEpoch = 0;
   private accountHint: string | undefined = undefined;
@@ -256,7 +256,7 @@ export class McpSettings {
     const now = Date.now();
     for (const conn of sorted) {
       const ended = conn.ended_ms != null;
-      const busy = this.busyCid === conn.cid;
+      const busy = this.busyCids.has(conn.cid);
       const row = el("div", "settings-mcp-conn-row");
 
       const main = el("div", "settings-mcp-conn-main");
@@ -372,7 +372,7 @@ export class McpSettings {
   private clearConnections(endScope: boolean): void {
     if (endScope) {
       this.listEpoch++;
-      this.busyCid = null;
+      this.busyCids.clear();
       this.accountHint = undefined;
     }
     this.connections = [];
@@ -417,12 +417,12 @@ export class McpSettings {
    *  turning off (`clearConnections(true)`) drops the outcome. */
   private async change(conn: MCPConnection, call: () => Promise<unknown>): Promise<void> {
     const list = this.listEpoch;
-    this.busyCid = conn.cid;
+    this.busyCids.add(conn.cid);
     this.renderConnections();
     let failure: { error: unknown } | null = null;
     try { await call(); } catch (error) { failure = { error }; }
     if (list !== this.listEpoch) return;
-    if (this.busyCid === conn.cid) this.busyCid = null;
+    this.busyCids.delete(conn.cid);
     if (failure) {
       this.report(failure.error);
       this.renderConnections();
@@ -496,7 +496,7 @@ export class McpSettings {
     const nextHint = acctResult.value.displayHint;
     if (this.accountHint !== undefined && nextHint !== undefined && this.accountHint !== nextHint) {
       this.listEpoch++;
-      this.busyCid = null;
+      this.busyCids.clear();
     }
     if (nextHint !== undefined) this.accountHint = nextHint;
 

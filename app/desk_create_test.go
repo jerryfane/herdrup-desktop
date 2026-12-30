@@ -126,7 +126,7 @@ func TestANamedAgentWhoseLabelFailsStartsAndSaysSo(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			result, err := d.CreateAgent(ctx, "create", "/home/ci/My Project", "omp", "", "Board Pack")
-			if err != nil || result.Phase != "started" || result.PaneID == "" || result.Message != "Agent started, but its label could not be set" {
+			if err != nil || result.Phase != "started" || result.PaneID == "" || result.Message != "Agent started, but its label was not confirmed" {
 				t.Fatalf("creation: %+v %v", result, err)
 			}
 			if ctx.Err() != nil {

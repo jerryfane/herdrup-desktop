@@ -575,6 +575,31 @@ test("a rename or revoke still settles when the page refreshes while it is in fl
   expect(allText(root)).not.toContain("Work Claude");
 });
 
+test("a second row's revoke leaves the first one busy until its own answer", async () => {
+  installFakeDom();
+  const row = (cid: string, label: string) => ({ cid, label, client_name: "Claude", machines: [{ id: "m1", name: "Mac" }], status: "active", created_ms: 1, last_used_ms: 1 });
+  const pending = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let asked = 0;
+  const settings = new McpSettings(() => {}, {
+    mcpConfig: async () => ({ binaryPath: "", binaryPresent: true, configJson: "" }),
+    accountState: async () => ({ signedIn: true }),
+    mcpConnectionsOffered: async () => true,
+    mcpConnectionsList: async () => [row("c1", "Work"), row("c2", "Home")],
+    mcpConnectionRename: async () => {},
+    mcpConnectionRevoke: () => pending[asked++]!.promise,
+    copyText: async () => {},
+  } as never);
+  const root = settings.root as unknown as FakeElement;
+  const free = () => findAll(root, el => el.className.includes("settings-mcp-inline-btn")).filter(b => b.textContent === "Revoke" && !b.disabled);
+  await settings.refreshRemote();
+  free()[0]!.onclick!({} as never);
+  free()[0]!.onclick!({} as never);
+  expect(free()).toHaveLength(0);
+  pending[1]!.reject(new Error("unreachable"));
+  await new Promise(r => setTimeout(r, 5));
+  expect(free()).toHaveLength(1);
+});
+
 test("a brief offline refresh during an in-flight revoke keeps busy state and settles when it finishes", async () => {
   installFakeDom();
   let list = [{ cid: "c1", label: "Work Claude", client_name: "Claude", machines: [{ id: "m1", name: "Mac" }], status: "active", created_ms: 1, last_used_ms: 1 }];

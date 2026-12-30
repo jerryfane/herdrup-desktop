@@ -12,6 +12,7 @@ import { HISTORY_ROWS, prependTerminalHistory, writeResetHistory } from "./termi
 import { terminalFontFamily } from "./terminalFont";
 import { textSize } from "./textSize";
 import { orderToolTerminals } from "./chatToolTerminalsScope";
+import type { TerminalCacheSnapshot } from "./terminalListModel";
 import "./chatToolTerminals.css";
 
 export const TOOL_TERMINAL_TOKEN_PREFIX = "tool-terminal:";
@@ -36,6 +37,8 @@ export interface ChatToolTerminalsOptions {
  canType: boolean;
  canList: boolean;
  canCreate: boolean;
+ /** Asks for the scope's terminal list again, through the list every view shares. */
+ refreshList(scope: { machineID: string; session: string }): Promise<TerminalCacheSnapshot | undefined>;
  reconnectAgent(): void;
  expandAgent(): void;
  onActiveChange(opts?: { focus?: boolean }): void;
@@ -142,7 +145,6 @@ export class ChatToolTerminals {
  private creating = false;
  private disposed = false;
  private serverSupported = true;
- private listSeq = 0;
  private copyTimer: ReturnType<typeof setTimeout> | undefined;
  private globalNotice: { text: string; isError: boolean; canRetry?: () => void } | null = null;
  private caps: ChatToolTerminalsCapabilities;
@@ -382,15 +384,11 @@ export class ChatToolTerminals {
 
  async refreshTerminals(): Promise<void> {
   if (this.disposed || !this.caps.canList) return;
-  const seq = ++this.listSeq;
-  try {
-   const listed = await Desk.terminals(this.options.target.machineID, this.options.target.session);
-   if (this.disposed || seq !== this.listSeq || !this.caps.canList) return;
-   this.applyListedTerminals(listed.panes, listed.supported);
-  } catch (error) {
-   if (this.disposed || seq !== this.listSeq) return;
-   this.showGlobalNotice(`Couldn't load terminals: ${errorText(error)}`, true, () => void this.refreshTerminals());
-  }
+  const { machineID, session } = this.options.target;
+  const list = await this.options.refreshList({ machineID, session: normSession(session) });
+  if (this.disposed || !this.caps.canList || !list?.loaded) return;
+  if (list.error !== null) this.showGlobalNotice(`Couldn't load terminals: ${errorText(list.error)}`, true, () => void this.refreshTerminals());
+  else this.applyListedTerminals(list.panes, list.supported);
  }
 
  async createShell(): Promise<void> {

@@ -494,7 +494,10 @@ export function initGuestHome(sidebar: HTMLElement, detail: HTMLElement, deps: G
    const active = document.activeElement as HTMLElement | null;
    const held = active?.dataset.shareId && navigation.contains(active) ? active.dataset : null;
    navigation.replaceChildren(...parts);
-   if (held) parts.find(item => item.dataset.shareId === held.shareId && item.dataset.paneId === held.paneId)?.focus({ preventScroll: true });
+   if (held) {
+    const rows = parts.filter(item => item.dataset.shareId === held.shareId);
+    (rows.find(item => item.dataset.paneId === held.paneId) ?? rows[0])?.focus({ preventScroll: true });
+   }
    for (const selectedRow of activeNodes) {
     if (selectedRow.classList.contains("selected")) {
      const surface = node("div", "row-selection");

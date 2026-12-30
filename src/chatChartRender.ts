@@ -166,20 +166,21 @@ function updateIndicator(layer: SVGGElement, layout: ChartLayout, hit: ChartHitT
 }
 
 /** Builds an interactive, responsive, accessible chart figure element from a parsed ChartModel.
- *  `tableEl` (the already-prepared `.chat-table`) is kept inside and toggled by "Show as table". */
-export function buildChartElement(chart: ChartModel, tableEl: HTMLElement | null): HTMLElement {
+ *  `tableEl` (the already-prepared `.chat-table`) is kept inside and toggled by "Show as table".
+ *  `titleText` is the chart's title with its Markdown drawn. */
+export function buildChartElement(chart: ChartModel, tableEl: HTMLElement | null, titleText: HTMLElement | null): HTMLElement {
   const root = document.createElement("figure");
   root.className = "chat-chart";
   root.dataset.chartType = chart.type;
 
   // Header: title on left, unit on right (matches v2-A.png `.ct`).
-  if (chart.title || chart.unit) {
+  if (titleText || chart.unit) {
     const head = document.createElement("div");
     head.className = "chat-chart-head";
-    if (chart.title) {
+    if (titleText) {
       const title = document.createElement("div");
       title.className = "chat-chart-title";
-      title.textContent = chart.title;
+      title.append(titleText);
       head.append(title);
     }
     if (chart.unit) {
@@ -254,17 +255,14 @@ export function buildChartElement(chart: ChartModel, tableEl: HTMLElement | null
   copyBtn.textContent = "Copy";
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   copyBtn.addEventListener("click", () => {
-    const text = chart.tableMarkdown;
-    if (Desk && typeof Desk.gramCopyText === "function") {
-      void Promise.resolve(Desk.gramCopyText(text)).catch(() => {});
-    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
-    copyBtn.textContent = "Copied";
-    clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
-      copyBtn.textContent = "Copy";
-    }, 1600);
+    const show = (label: string) => {
+      copyBtn.textContent = label;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyBtn.textContent = "Copy";
+      }, 1600);
+    };
+    void Desk.gramCopyText(chart.tableMarkdown).then(() => show("Copied"), () => show("Couldn't copy"));
   });
   actions.append(copyBtn);
   foot.append(actions);
@@ -297,7 +295,7 @@ export function buildChartElement(chart: ChartModel, tableEl: HTMLElement | null
 
     const layout = layoutChart(chart, clamped);
     currentLayout = layout;
-    stage.setAttribute("aria-label", chart.title ? `${chart.title}. ${layout.summary}` : layout.summary);
+    stage.setAttribute("aria-label", titleText ? `${titleText.textContent}. ${layout.summary}` : layout.summary);
 
     const svg = svgEl("svg");
     svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);

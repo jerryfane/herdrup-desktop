@@ -622,8 +622,9 @@ func TestMCPConnectApproveRollbackFailureReported(t *testing.T) {
 	}
 }
 
-func TestMCPConnectConsistentMachineLabel(t *testing.T) {
-	longNick := "My Very Long Production Workstation Name Exceeding Share Limit"
+// The person reads the machine's name in full; herdr and the gateway get it as they take it.
+func TestMCPConnectSendsALabelHerdrTakes(t *testing.T) {
+	longNick := "My Very Long\u200b Production Workstation Name " + strings.Repeat("x", 40)
 	m1 := Machine{Nickname: longNick, Host: "work.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
 	tr1 := &fakeMCPTransport{
 		mcpGrants: true,
@@ -652,8 +653,8 @@ func TestMCPConnectConsistentMachineLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
-	if listed[0].MachineLabel != longNick || gotApprove.Machines[0].MachineLabel != listed[0].MachineLabel {
-		t.Fatalf("label mismatch: list=%q approve=%q", listed[0].MachineLabel, gotApprove.Machines[0].MachineLabel)
+	if sent := gotApprove.Machines[0].MachineLabel; listed[0].MachineLabel != longNick || sent != shareLabel(longNick) || sent == longNick {
+		t.Fatalf("labels: list=%q approve=%q", listed[0].MachineLabel, sent)
 	}
 }
 

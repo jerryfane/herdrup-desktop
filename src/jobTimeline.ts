@@ -79,6 +79,8 @@ function inBackground(whole: string, command: string): RegExp {
  const continued = close.includes("\\") ? "" : "\\\\\\n|";
  return new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}(?:\\\\n|${continued}[\\s;)${close}])*&(?![&>])`);
 }
+/** omp leaves this out of a title when a command begins with it. */
+const CD = /^\s*cd\s+(?:"[^"]*"|'[^']*'|\\.|[^\s;&|"'\\])+\s*&&/;
 const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
  *  says little. The newest step that is the command the title holds, or sent it to the
@@ -98,7 +100,7 @@ function startedBy(entries: readonly Entry[], at: number, first: Entry, label: s
  if (whole.length >= MIN_COMMAND) for (let i = at - 1; i >= 0; i--) {
   const entry = entries[i]!;
   if (entry.kind !== "step" || !entry.intent?.trim() || !entry.detail) continue;
-  if (bareDetail(entry).includes(whole) && (!background || trimmed(entry.detail) === whole || background.test(entry.detail))) wholes.push(entry);
+  if (bareDetail(entry).includes(whole) && (!background || trimmed(entry.detail) === whole || trimmed(entry.detail.replace(CD, "")) === whole || background.test(entry.detail))) wholes.push(entry);
  }
  // A step that started another job may have started this one too, or not: no guess at an older one.
  const taken = wholes[0] && claimed.get(wholes[0].id)?.some(job => job.label !== label && sameCommand(job.command, command));

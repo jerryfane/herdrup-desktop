@@ -16,7 +16,7 @@ import { events } from "../src/web/events";
 import { registerFiles } from "../src/web/files";
 import { setLink, type GuestAccess, type WebLink } from "../src/web/link";
 import { setSharedAgents } from "../src/web/view";
-import { revoked } from "../src/webguest/errors";
+import { HerdrAPIError, revoked } from "../src/webguest/errors";
 import type { Access as TransportAccess } from "../src/webguest/transport";
 
 const store = new Map<string, string>();
@@ -547,7 +547,8 @@ test("a share revoked while its Gram is watched is withdrawn at once, shown or h
   () => ({ gram: true, push: false, multiRequest: true }),
   method => {
    asked.push(grant.guestID);
-   if (taken.has(grant.guestID)) throw revoked();
+   // A session that was open is told by herdr's own error, a new one is refused.
+   if (taken.has(grant.guestID)) throw grant === shown ? new HerdrAPIError("guest_revoked", "this share was revoked", null) : revoked();
    if (method === "agent.list") return { type: "agent_list", agents: [{ terminal_id: grant.agentTarget, name: grant.agentName }] };
    if (method === "gram.list") return { messages: [{ id: "m1", direction: "agent_to_owner", from: grant.agentName, text: "hi", created_unix_ms: 1000, read: false }], has_more: false };
    throw new Error("unexpected " + method);

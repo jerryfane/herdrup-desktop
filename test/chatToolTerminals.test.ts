@@ -5,7 +5,8 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { FakeDocument, type FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import type * as ChatToolTerminalsMod from "../src/chatToolTerminals";
-import type { TerminalPane } from "../src/mygo";
+import { Desk, type TerminalPane } from "../src/mygo";
+import { TerminalListCache } from "../src/terminalListModel";
 
 type Handler = (...args: unknown[]) => unknown;
 const G = globalThis as Record<string, unknown>;
@@ -32,6 +33,8 @@ describe("ChatToolTerminals", () => {
  let realFit: typeof FitAddon.prototype.fit;
  let mod: typeof ChatToolTerminalsMod;
 
+ let lists: TerminalListCache;
+ const refreshList = (scope: { machineID: string; session: string }) => lists.refresh(scope, { force: true });
  const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
  };
@@ -106,6 +109,7 @@ describe("ChatToolTerminals", () => {
   FitAddon.prototype.fit = function () {};
 
   mod = await importPage(() => import("../src/chatToolTerminals"));
+  lists = new TerminalListCache((machineID, session) => Desk.terminals(machineID, session));
  });
 
  afterEach(() => {
@@ -161,7 +165,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => { agentReconnects++; },
-   expandAgent: () => { agentExpands++; },
+   expandAgent: () => { agentExpands++; }, refreshList,
    onActiveChange: () => { activeChanges++; },
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
@@ -278,7 +282,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   ctrl.setVisible(true);
@@ -346,7 +350,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => { agentReconnects++; },
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   ctrl.setVisible(true);
@@ -431,7 +435,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
@@ -492,7 +496,7 @@ describe("ChatToolTerminals", () => {
     target: { machineID: "m1", session: "", paneID: "pane-agent" },
     agentPaneID: "pane-agent", agentTitle: "Agent",
     canType: true, canList: true, canCreate: true,
-    reconnectAgent: () => {}, expandAgent: () => {}, onActiveChange: () => {},
+    reconnectAgent: () => {}, expandAgent: () => {}, refreshList, onActiveChange: () => {},
    });
    doc.body.append(ctrl.element as unknown as FakeElement);
    ctrl.setVisible(true);
@@ -550,7 +554,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
@@ -586,7 +590,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(noneCtrl.element as unknown as FakeElement);
@@ -644,7 +648,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   await withDir.createShell();
@@ -658,7 +662,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   await withoutDir.createShell();
@@ -692,7 +696,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
@@ -771,7 +775,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
@@ -845,7 +849,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
@@ -905,6 +909,36 @@ describe("ChatToolTerminals", () => {
   ctrl.dispose();
  });
 
+ test("a list asked for before a terminal was created does not hide the new one", async () => {
+  const build = { paneID: "pane-build", label: "Build" }, fresh = { paneID: "pane-new", label: "Terminal 1" };
+  const slow = Promise.withResolvers<{ panes: TerminalPane[]; supported: boolean }>();
+  let asked = 0;
+  handlers["Desk.Terminals"] = () => asked++ ? { panes: [build, fresh], supported: true } : slow.promise;
+  const ctrl = new mod.ChatToolTerminals({
+   target: { machineID: "m1", session: "", paneID: "pane-agent" },
+   agentPaneID: "pane-agent",
+   agentTitle: "Agent",
+   canType: true,
+   canList: true,
+   canCreate: true,
+   reconnectAgent: () => {},
+   expandAgent: () => {}, refreshList,
+   onActiveChange: () => {},
+  });
+  doc.body.append(ctrl.element as unknown as FakeElement);
+  lists.onChange(({ scope, snapshot }) => ctrl.onTerminalsUpdated(scope, snapshot));
+  ctrl.setVisible(true);
+  await settle();
+  // Another view asks as well, for a terminal just created.
+  void refreshList({ machineID: "m1", session: "" });
+  await settle();
+  slow.resolve({ panes: [build], supported: true });
+  await settle();
+  const tabs = (ctrl.element as unknown as FakeElement).all().filter(n => n.getAttribute("role") === "tab").map(t => t.dataset.terminalKey);
+  expect(tabs).toEqual(["__agent__", "pane-build", "pane-new"]);
+  ctrl.dispose();
+ });
+
  test("shell terminals report visibility to pause polling when deselected or hidden", async () => {
   handlers["Desk.Terminals"] = async () => ({
    panes: [{ paneID: "pane-shell", label: "Shell", cwd: "/root" }],
@@ -924,7 +958,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);
@@ -1003,7 +1037,7 @@ describe("ChatToolTerminals", () => {
    canList: true,
    canCreate: true,
    reconnectAgent: () => {},
-   expandAgent: () => {},
+   expandAgent: () => {}, refreshList,
    onActiveChange: () => {},
   });
   doc.body.append(ctrl.element as unknown as FakeElement);

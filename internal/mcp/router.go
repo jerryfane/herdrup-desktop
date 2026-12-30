@@ -474,9 +474,12 @@ func answered(err error) bool {
 		file        *fs.PathError
 		syntax      *json.SyntaxError
 		mismatch    *json.UnmarshalTypeError
+		tag         *engine.ResultTagError
+		decode      *engine.DecodeError
 	)
 	return errors.As(err, &api) || errors.As(err, &unsupported) || bridge.Permanent(err) ||
-		errors.As(err, &file) || errors.As(err, &syntax) || errors.As(err, &mismatch)
+		errors.As(err, &file) || errors.As(err, &syntax) || errors.As(err, &mismatch) ||
+		errors.As(err, &tag) || errors.As(err, &decode)
 }
 
 // repeatRead runs read with a live ra.client, and once more on a new

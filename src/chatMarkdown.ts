@@ -239,7 +239,8 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
    if (!Number.isInteger(idx) || idx < 0 || idx >= charts.length || used.has(idx)) continue;
    used.add(idx);
    const tableEl = slot.querySelector<HTMLElement>(".chat-table");
-   slot.replaceWith(buildChartElement(charts[idx]!, tableEl));
+   const chart = charts[idx]!;
+   slot.replaceWith(buildChartElement(chart, tableEl, chart.title ? inline(chart.title) : null));
   }
  }
  if (body.querySelector('section[data-directive="stats"], section[data-directive="steps"], section[data-directive="tree"]')) {

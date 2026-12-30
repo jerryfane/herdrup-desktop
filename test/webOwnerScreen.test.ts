@@ -97,7 +97,7 @@ test("another tab holding the request: the words promise no new code (that tab m
  const retry = l.view === "guide" ? l.retry : null;
  expect(retry?.action).toBe("Try again");
  expect(retry?.text).not.toContain("new code");
- expect(retry?.text).toBe("Finish there, then click Try again.");
+ expect(retry?.text).toBe("Finish or close that tab, then click Try again.");
 });
 
 test("Copy falls back to its manual selection when the clipboard refuses and when there is none", async () => {

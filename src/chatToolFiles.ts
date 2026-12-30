@@ -15,6 +15,22 @@ function part<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?:
  return node;
 }
 
+/** One line about what went wrong, with a button that puts it away; an empty text hides it. */
+export function noticeBanner() {
+ const element = part("div", "ctf-banner"), text = part("span", "ctf-banner-text");
+ element.setAttribute("role", "alert");
+ element.hidden = true;
+ const show = (message: string) => { text.textContent = message; element.hidden = !message; };
+ const dismiss = part("button", "tool-micro-btn");
+ dismiss.type = "button";
+ dismiss.title = "Dismiss notice";
+ dismiss.setAttribute("aria-label", "Dismiss notice");
+ dismiss.append(part("span", "tool-icon ti-close"));
+ dismiss.onclick = () => show("");
+ element.append(text, dismiss);
+ return { element, show };
+}
+
 /** Merge a newly fetched page into existing items, preserving order and deduplicating by message ID. */
 export function mergeGramFiles(existing: readonly GramAgentFile[], incoming: readonly GramAgentFile[]): GramAgentFile[] {
  const safeExisting = existing.filter(item => !isSecretFilePath(item.name));
@@ -91,8 +107,7 @@ export class ChatToolFiles {
  private readonly searchInput = part("input", "tool-search");
  private readonly gridBtn = part("button", "cfp-seg-btn", "Grid");
  private readonly listBtn = part("button", "cfp-seg-btn", "List");
- private readonly bannerEl = part("div", "ctf-banner");
- private readonly bannerText = part("span", "ctf-banner-text");
+ private readonly banner = noticeBanner();
  private readonly listEl = part("div", "ctf-scroll");
 
  private viewMode: FilesViewMode = "grid";
@@ -148,22 +163,12 @@ export class ChatToolFiles {
 
   toolbar.append(this.searchInput, viewToggle, this.refreshBtn);
 
-  this.bannerEl.setAttribute("role", "alert");
-  this.bannerEl.hidden = true;
-  const dismiss = part("button", "tool-micro-btn");
-  dismiss.type = "button";
-  dismiss.title = "Dismiss notice";
-  dismiss.setAttribute("aria-label", "Dismiss notice");
-  dismiss.append(part("span", "tool-icon ti-close"));
-  dismiss.onclick = () => this.clearBanner();
-  this.bannerEl.append(this.bannerText, dismiss);
-
   this.listEl.setAttribute("role", "list");
 
   const footer = part("footer", "tool-footer");
   footer.append(this.countEl);
 
-  this.element.append(toolbar, this.bannerEl, this.listEl, footer);
+  this.element.append(toolbar, this.banner.element, this.listEl, footer);
   this.render();
  }
 
@@ -228,13 +233,11 @@ export class ChatToolFiles {
  }
 
  private showBanner(message: string) {
-  this.bannerText.textContent = message;
-  this.bannerEl.hidden = false;
+  this.banner.show(message);
  }
 
  private clearBanner() {
-  this.bannerText.textContent = "";
-  this.bannerEl.hidden = true;
+  this.banner.show("");
  }
 
  private async reload() {

@@ -327,8 +327,9 @@ function clearReconnectedEntries<T>(
     nextKeys?.add(id);
     const before = prevByKey.get(id);
     if (!before || changed(before, after)) {
-      const wasUnsupported = map.delete(id);
-      if (wasUnsupported || isReachable(after)) {
+      // One that went away answers nothing new: it is asked again once it is back.
+      if (isReachable(after)) {
+        map.delete(id);
         cleared.push(id);
       }
     }
@@ -341,7 +342,7 @@ function clearReconnectedEntries<T>(
   return { map, cleared };
 }
 
-/** Clears cached unsupported peers whose live `PeerSummary.reachability` changed (from
+/** Clears cached unsupported peers whose live `PeerSummary.reachability` became `"reachable"` (from
  *  `boardChanged` -> `Desk.peers()`), and also reports peers that transitioned to `"reachable"`
  *  even when `previous` is empty so `readPeers` stamps `unsupportedClearedSeq` and blocks a stale
  *  first-probe `missingFeature` from poisoning a peer that upgraded mid-probe (herdrup#1451 parity).
@@ -363,8 +364,9 @@ export function clearReconnectedPeers(
   );
 }
 
-/** Clears cached unsupported peers whose saved-machine status or reachability changed (e.g. peer
- *  restarted/upgraded and reconnected) or that were removed from `nextSaved`. Also reports saved
+/** Clears cached unsupported peers that are reachable after a change of their saved-machine status
+ *  or reachability (e.g. peer restarted/upgraded and reconnected) or that were removed from
+ *  `nextSaved`. Also reports saved
  *  machines that transitioned to `federationReachability === "reachable"` even when `previous` is
  *  empty so `machineStatusChanged` stamps `unsupportedClearedSeq` for idle saved machines absent
  *  from `Desk.peers()` (#1325). */

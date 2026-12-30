@@ -68,6 +68,8 @@ test("two-finger touch pinch zooms instead of replacing a single-pointer drag", 
  const imgEl = {
   offsetWidth: 400,
   offsetHeight: 300,
+  clientWidth: 400,
+  clientHeight: 300,
   naturalWidth: 800,
   naturalHeight: 600,
   style: { transform: "" },
@@ -114,6 +116,20 @@ test("two-finger touch pinch zooms instead of replacing a single-pointer drag", 
  const drawn = imgEl.style.transform;
  emit("pointermove", { pointerId: 3, pointerType: "pen", clientX: 50, clientY: 50 });
  expect(imgEl.style.transform).toBe(drawn);
+});
+
+test("a long narrow picture with a border still zooms to its own full size", () => {
+ const listeners = new Map<string, (ev: unknown) => void>();
+ const stage = {
+  addEventListener: (type: string, fn: (ev: unknown) => void) => { listeners.set(type, fn); },
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+  classList: { add() {}, remove() {}, toggle() {} },
+ } as unknown as HTMLElement;
+ const style = { transform: "" };
+ const image = { offsetWidth: 12, offsetHeight: 400, clientWidth: 10, clientHeight: 398, naturalWidth: 1000, naturalHeight: 39800, style, getBoundingClientRect: () => ({ left: 194, top: 0, width: 12, height: 400 }) } as unknown as HTMLImageElement;
+ attachImageZoom(stage, image);
+ for (let i = 0; i < 40; i++) listeners.get("wheel")!({ ctrlKey: true, deltaX: 0, deltaY: -200, deltaMode: 0, clientX: 200, clientY: 200, preventDefault() {} });
+ expect(style.transform).toContain("scale(100)");
 });
 
 test("a zoomed picture pans to every edge of a stage with uneven padding", () => {

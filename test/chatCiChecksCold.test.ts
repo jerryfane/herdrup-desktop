@@ -2011,7 +2011,8 @@ test("a GitHub link the browser cannot open says why in the checks window", asyn
   card.all().find(n => n.classList.contains("chat-ci-row"))!.click();
   await settle();
   const sheet = ciSheet()!;
-  const notice = sheet.all().find(n => n.classList.contains("ci-sheet-notice"))!;
+  // The check's own notice, then why a link did not open.
+  const notice = sheet.all().filter(n => n.classList.contains("ci-sheet-notice"))[1]!;
   const link = (name: string) => sheet.all().find(n => n.tagName === "a" && n.classList.contains(name))!;
   expect(notice.hidden).toBe(true);
 

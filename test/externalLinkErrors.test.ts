@@ -94,8 +94,17 @@ test("a file preview shows why its link did not open until a link is clicked aga
 
   await click();
   expect(alerts()).toEqual([REASON]);
+  doc.body.all().find(n => n.getAttribute("aria-label") === "Dismiss notice" && n.parentElement?.shown())!.click();
+  expect(alerts()).toEqual([]);
+
+  // The first link's refusal arrives after the second link opened.
+  const first = Promise.withResolvers<void>();
+  Desk.openExternalURL = () => first.promise;
+  await click();
   Desk.openExternalURL = async () => {};
   await click();
+  first.reject(new Error(REASON));
+  await Bun.sleep(0);
   expect(alerts()).toEqual([]);
   tools.dispose();
 });

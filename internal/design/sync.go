@@ -384,6 +384,9 @@ func VerifyUpstream(ctx context.Context, root string, fetch Fetcher) []error {
 		data, err := fetch(ctx, prov.Commit, f.Source)
 		if err != nil {
 			errs = append(errs, err)
+			if ctx.Err() != nil {
+				return errs // Every further file would only repeat that the time is up.
+			}
 			continue
 		}
 		if got := sum(data); got != f.SHA256 {

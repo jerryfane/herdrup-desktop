@@ -863,6 +863,21 @@ func TestWaitForReplyEndsOnAnAnsweredError(t *testing.T) {
 			t.Fatalf("wait_for_reply = %s; want herdr's error", text)
 		}
 	})
+	t.Run("reply of another type", func(t *testing.T) {
+		fake, _, srv, agent := ownMachineRouter(t, func(_ *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
+			if method == "agent.list" {
+				return map[string]any{"type": "something_else"}, nil
+			}
+			return nil, nil
+		})
+		text, isErr := callTool(t, srv, "wait_for_reply", map[string]any{"agent": agent, "timeout_seconds": 5})
+		if !isErr || !strings.Contains(text, "something_else") {
+			t.Fatalf("wait_for_reply = %s; want what herdr answered", text)
+		}
+		if got := fake.Conns(); got != 1 {
+			t.Fatalf("connections = %d, want the first one kept", got)
+		}
+	})
 	t.Run("changed host key", func(t *testing.T) {
 		_, router, srv, agent := ownMachineRouter(t, func(fake *fakeherdr.Server, method string) (any, *fakeherdr.APIError) {
 			if method == "agent.list" {

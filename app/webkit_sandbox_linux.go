@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +78,18 @@ func clearWebKitSandboxOff() {
 	}
 	_ = os.Unsetenv(webkitSandboxOff)
 	webkitSandboxDisabledByUs = false
+}
+
+// childEnv is the environment for a program we start ourselves: ours, without
+// our own sandbox-off switch. A value set by the user is kept.
+func childEnv() []string {
+	webkitSandboxMu.Lock()
+	defer webkitSandboxMu.Unlock()
+	env := os.Environ()
+	if webkitSandboxDisabledByUs {
+		env = slices.DeleteFunc(env, func(v string) bool { return strings.HasPrefix(v, webkitSandboxOff+"=") })
+	}
+	return env
 }
 
 // withoutWebKitSandboxOff runs fn with our own sandbox-off switch unset so

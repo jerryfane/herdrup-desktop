@@ -663,7 +663,7 @@ func (d *Desk) MCPConnectApprove(
 			Label:        label,
 			DevicePub:    devicePub,
 			Agents:       ch.targets,
-			MachineLabel: ch.label,
+			MachineLabel: inviteLabel(ch.machine),
 		})
 		done()
 		cancel()
@@ -682,7 +682,7 @@ func (d *Desk) MCPConnectApprove(
 			NodePub:      res.NodePub,
 			RelayURL:     strings.TrimRight(res.RelayURL, "/"),
 			GrantID:      res.GrantID,
-			MachineLabel: ch.label,
+			MachineLabel: inviteLabel(ch.machine),
 			AgentCount:   agentCount,
 		})
 	}

@@ -395,7 +395,6 @@ func TestTelemetryOnlyFromReleaseBuildsOutsideCI(t *testing.T) {
 	t.Cleanup(func() { smoke, release, inTest = savedSmoke, savedRelease, savedInTest })
 	t.Setenv("HERDRUP_USAGE_PING_URL", "")
 	t.Setenv("HERDRUP_CRASH_REPORT_URL", "")
-	t.Setenv("HERDRUP_REF_STATE", "")
 	t.Setenv("HERDRUP_NO_TELEMETRY", "")
 	t.Setenv("GITHUB_ACTIONS", "")
 	t.Setenv("CI", "")
@@ -435,8 +434,6 @@ func TestTelemetryOnlyFromReleaseBuildsOutsideCI(t *testing.T) {
 	t.Setenv("HERDRUP_NO_TELEMETRY", "")
 	smoke = "1"
 	check("smoke build", "", "")
-	t.Setenv("HERDRUP_REF_STATE", "/tmp/ref.json")
-	check("reference capture", "", "")
 	t.Setenv("HERDRUP_USAGE_PING_URL", "http://127.0.0.1:9/v1/ping")
 	t.Setenv("HERDRUP_CRASH_REPORT_URL", "http://127.0.0.1:9/v1/crash")
 	check("stubbed capture", "http://127.0.0.1:9/v1/ping", "http://127.0.0.1:9/v1/crash")

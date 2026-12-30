@@ -133,6 +133,9 @@ test("a job never takes another command's name", () => {
  expect(names([loop, uncut("a", 2, "for i in 1 2 3;\\ndo\\n    sleep 2; echo \"MARK $i\";\\ndone", "job-1")])).toEqual(["Counting to three"]);
  // Only the first line is the same, and the step that started the job is on an older page: no guess.
  expect(names([status, uncut("a", 3, "cd /work/herdrup-desktop\\nbun test --all", "job-1")])).toEqual(["job-1"]);
+ // omp leaves a leading "cd dir &&" out of the title. A step that runs more than that is another command.
+ for (const dir of ["/work/app", `"/work/my app"`, "/work/my\\ app"]) expect(names([step("s1", 1, "Testing the app", `cd ${dir} && bun test --all`), uncut("a", 2, "bun test --all")])).toEqual(["Testing the app"]);
+ for (const more of ["cd /work/app && bun test --all && git push", "cd /work/app || bun test --all", "cd /work/app && make && bun test --all"]) expect(names([step("s1", 1, "Something else", more), uncut("a", 2, "bun test --all")])).toEqual(["job-1"]);
  // Two commands that begin alike, and the title is cut before they differ: no guess.
  const long = "/usr/local/bin/fleet-job auto --spare 300s -- env PATH=/opt/swift/usr/bin swift test";
  const relay = step("s1", 1, "Testing the relay", `${long} --filter Relay`), chat = step("s2", 2, "Testing the chat", `${long} --filter Chat`);
