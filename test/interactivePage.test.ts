@@ -269,6 +269,9 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       expect(saveBtn?.hidden).toBe(false);
       const reload = root.all().find(n => n.tagName === "button" && n.textContent === "Reload")!;
       problem = "File not found on the remote host.";
+      const comment = () => viewer.controls().find(c => c.id === "comment");
+      comment()!.run!();
+      expect(comment()?.value).toBe("on");
       reload.click();
       await Bun.sleep(0);
       expect(root.querySelector(".ipv-banner-text")?.textContent).toBe("This file is not on the agent’s machine. It may have been moved or deleted.");
@@ -277,7 +280,8 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       reload.click();
       await Bun.sleep(0);
       expect(saveBtn?.hidden).toBe(false);
-      expect(viewer.controls().length).toBeGreaterThan(0);
+      // Comment mode ended with the page: its switch was gone.
+      expect(comment()?.value).toBe("off");
       problem = "System files outside the workspace cannot be previewed.";
       reload.click();
       await Bun.sleep(0);

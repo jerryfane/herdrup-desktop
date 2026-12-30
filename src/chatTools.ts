@@ -179,9 +179,10 @@ function actionBtn(label: string, click: () => void, icon?: string, compact = fa
  return b;
 }
 
-function headerIconBtn(label: string, icon: string, click: () => void) {
+function headerIconBtn(id: string, label: string, icon: string, click: () => void) {
  const b = part("button", "panel-icon-btn");
  b.type = "button";
+ b.dataset.headerButton = id;
  b.title = label;
  b.setAttribute("aria-label", label);
  b.append(part("span", `tool-icon ti-${icon}`));
@@ -1248,7 +1249,7 @@ export class ChatTools {
 
  private renderHeader() {
   // Drawing it again drops its focused button, and with it Escape for the panel.
-  const focused = this.header.contains(document.activeElement);
+  const focused = this.header.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   this.header.replaceChildren();
   const isCleanStart = this.activeId === "start" && this.openTabs.length === 0;
 
@@ -1294,6 +1295,7 @@ export class ChatTools {
 
    const addBtn = part("button", "panel-add-btn");
    addBtn.type = "button";
+   addBtn.dataset.headerButton = "start";
    addBtn.setAttribute("aria-label", "Made in this chat");
    addBtn.title = "Made in this chat";
    addBtn.setAttribute("aria-pressed", String(this.activeId === "start"));
@@ -1317,19 +1319,22 @@ export class ChatTools {
    (active.kind === "file" && !!active.viewer && active.viewer.controls().length > 0)
   );
   if (showTopShare) {
-   right.append(headerIconBtn("Share", "share", () => this.shareActive(active)));
+   right.append(headerIconBtn("share", "Share", "share", () => this.shareActive(active)));
   }
   const expandBtn = headerIconBtn(
+   "size",
    this.expanded ? "Exit full size" : "Full size",
    this.expanded ? "collapse" : "expand-panel",
    () => this.setExpanded(!this.expanded),
   );
   expandBtn.setAttribute("aria-pressed", String(this.expanded));
   right.append(expandBtn);
-  right.append(headerIconBtn("Close panel", "sidebar", () => this.close()));
+  right.append(headerIconBtn("close", "Close panel", "sidebar", () => this.close()));
   this.header.append(right);
   if (focused) {
-   (this.header.querySelector<HTMLButtonElement>('.panel-tab-btn[aria-selected="true"]') ?? expandBtn).focus({ preventScroll: true });
+   const id = focused.dataset.headerButton;
+   const same = id ? this.header.querySelector<HTMLButtonElement>(`[data-header-button="${id}"]`) : null;
+   (same ?? this.header.querySelector<HTMLButtonElement>('.panel-tab-btn[aria-selected="true"]') ?? expandBtn).focus({ preventScroll: true });
   }
   this.scrollActiveTabIntoView();
  }
@@ -1375,7 +1380,6 @@ export class ChatTools {
   const next = this.openTabs[nextIdx];
   if (!next) return;
   this.activateTab(next.id, { focus: false });
-  this.header.querySelector<HTMLButtonElement>(`[data-tab-id="${CSS.escape(next.id)}"] .panel-tab-btn`)?.focus();
  }
 
  private shareActive(tab: Extract<PanelTab, { kind: "file" | "preview" }>) {
