@@ -3,8 +3,9 @@
 import { isStepFailed } from "./activityWords";
 import { jobWords, serviceEnd } from "./chatJob";
 import { agentMessageRows } from "./agentMessages";
+import { helperTeams, movesOn } from "./helperTeam";
 import { chatShowDetails, foldAgentMessages } from "./chatPreference";
-import { chatDuration, groupTranscript, runPart, workGroupHolding, type ChatRow, type Entry, type JobRow, type TranscriptWorking } from "./interactionModel";
+import { chatDuration, groupTranscript, workGroupHolding, type ChatRow, type Entry, type JobRow, type TeamRow, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
 
 /** What one job reported in a note: `entry` is the note, or the job's part of a note about several.
  *  `label` is omp's, `command` as far as a title holds it. */
@@ -133,32 +134,35 @@ export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
    row.endMs = entry.ts_ms; open.delete(label);
    if (ended.length === 1) { row.end = entry; held.add(entry); holders.set(entry.id, row.id); }
   }
-  if (entry.kind !== "note" && entry.kind !== "plan" && runPart(entry) === "row" && !(entry.kind === "turn_end" && entry.status === "done")) open.clear();
+  if (movesOn(entry)) open.clear();
  });
  if (working) for (const { row, last } of open.values()) row.running = !last.ended;
  return { rows, entries: held.size ? entries.filter(entry => !held.has(entry)) : entries, holders };
 }
-/** The key of the timeline or work group (workGroupHolding) that holds entry `id`: an older page
- *  with an earlier report of the same job, or an earlier step of the same run, rekeys it. */
+/** The key of the timeline, helpers' card or work group (workGroupHolding) that holds entry `id`:
+ *  an older page with an earlier report of the same job, an earlier message or an earlier step of
+ *  the same run rekeys it. */
 export function rowHolding(all: Entry[], id: string): string | null {
- const { entries, holders } = jobTimelines(all, false);
- return holders.get(id) ?? workGroupHolding(entries, id);
+ const teams = helperTeams(all, []), { entries, holders } = jobTimelines(teams.entries, false);
+ return teams.holders.get(id) ?? holders.get(id) ?? workGroupHolding(entries, id);
 }
 
-/** The rows of a chat. */
-export function transcriptRows(all: Entry[], working: boolean | TranscriptWorking | null | undefined): ChatRow[] {
- const { rows, entries } = jobTimelines(all, !!working), showDetails = chatShowDetails();
+/** The rows of a chat. `agents`: the helpers herdr lists for it. */
+export function transcriptRows(all: Entry[], working: boolean | TranscriptWorking | null | undefined, agents: readonly TranscriptSubagent[] = []): ChatRow[] {
+ const teams = helperTeams(all, agents), { rows, entries } = jobTimelines(teams.entries, !!working), showDetails = chatShowDetails();
  const grouped = groupTranscript(entries, working);
- return agentMessageRows(rows.size ? placed(grouped, rows, showDetails) : grouped, foldAgentMessages());
+ return agentMessageRows(rows.size || teams.rows.size ? placed(grouped, rows, teams.rows, showDetails) : grouped, foldAgentMessages());
 }
-/** `rows` with the timelines in their places, and without the lines that only say the agent waited
- *  while the jobs above ran, unless the reader asked for every step. */
-function placed(rows: readonly ChatRow[], jobs: ReadonlyMap<string, readonly JobRow[]>, showDetails: boolean): ChatRow[] {
+/** `rows` with the timelines and the helpers' cards in their places, and without the lines that
+ *  only say the agent waited while the jobs above ran, unless the reader asked for every step. */
+function placed(rows: readonly ChatRow[], jobs: ReadonlyMap<string, readonly JobRow[]>, teams: ReadonlyMap<string, TeamRow>, showDetails: boolean): ChatRow[] {
  const out: ChatRow[] = [];
  let until = -1;
  for (const row of rows) {
   const begun = row.kind === "entry" ? jobs.get(row.id) : undefined;
   if (begun) { for (const job of begun) { until = Math.max(until, job.endMs ?? Infinity); out.push(job); } continue; }
+  const team = row.kind === "entry" ? teams.get(row.id) : undefined;
+  if (team) { out.push(team); continue; }
   if (row.kind === "work") {
    if (!showDetails && !row.live && !row.thoughts.length && row.steps.length && row.steps.every(step => step.tool === "wait" && step.ts_ms <= until && !isStepFailed(step))) continue;
   } else if (row.kind !== "entry" || row.entry.kind !== "note" && row.entry.kind !== "plan") until = -1;
@@ -190,11 +194,11 @@ export function jobSince(row: JobRow, now = Date.now()): string {
 }
 
 const SVG = "http://www.w3.org/2000/svg";
-/** The mark of how a job ended. */
-export function jobMark(outcome: "done" | "failed" | "unknown"): SVGElement {
+/** The mark of how a job ended, or of a notice. */
+export function jobMark(outcome: "done" | "failed" | "unknown" | "notice"): SVGElement {
  const mark = document.createElementNS(SVG, "svg"), path = document.createElementNS(SVG, "path");
  mark.setAttribute("viewBox", "0 0 16 16"); mark.setAttribute("aria-hidden", "true");
- for (const [name, value] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.5"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["d", { done: "M3.2 8.6l3 3 6.6-7", failed: "M4 4l8 8M12 4l-8 8", unknown: "M4 8h8" }[outcome]]] as const) path.setAttribute(name, value);
+ for (const [name, value] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.5"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["d", { done: "M3.2 8.6l3 3 6.6-7", failed: "M4 4l8 8M12 4l-8 8", unknown: "M4 8h8", notice: "M8 7.4v3.4M8 5.2v.01M8 1.9a6.1 6.1 0 1 0 0 12.2 6.1 6.1 0 0 0 0-12.2" }[outcome]]] as const) path.setAttribute(name, value);
  mark.append(path); return mark;
 }
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?: string): HTMLElementTagNameMap[K] {

@@ -1489,7 +1489,7 @@ class TopicChat {
   const now = new Date();
   const working = !this.readFailed && !this.host.paused?.() && topicWorking(this.topic, page);
   const showDetails = chatShowDetails();
-  const rows = transcriptRows(this.entries, page?.working);
+  const rows = transcriptRows(this.entries, page?.working, page?.subagents);
   const freeWorking = unshownWorking(rows, working, page?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const nodes = rows.map(row => {

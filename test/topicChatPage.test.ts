@@ -4955,7 +4955,7 @@ test("an owner's CI check row in a topic renders and opens the CI detail sheet",
  openStatus(chat);
  const card = withClass(chat, "chat-ci")[0]!;
  expect(card).toBeDefined();
- expect(card.text()).toContain("CHECKS · 1 RUNNING");
+ expect(card.text()).toContain("Checks 1 running");
  const row = card.all().find(n => n.tagName === "button" && n.className === "chat-ci-row");
  expect(row).toBeDefined();
  expect(row!.text()).toContain("PR #748 · herdr");

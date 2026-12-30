@@ -808,9 +808,12 @@ export interface GroupRow { kind: "group"; id: string; rows: Exclude<AgentRow, G
 /** What a background job reported while it ran, oldest first, and the note that tells its end once
  *  there is one. `startMs` is 0 where the chat does not hold the step that started it. */
 export interface JobRow { kind: "job"; id: string; name: string; reports: Entry[]; end?: Entry; startMs: number; endMs?: number; running: boolean }
+/** What the agent's own helpers wrote to it, each by its first message; `status` is a
+ *  TranscriptSubagent's, where herdr lists the helper. */
+export interface TeamRow { kind: "team"; id: string; helpers: { name: string; status?: string; messages: { id: string; ts_ms: number; text: string }[] }[] }
 /** groupTranscript makes the first three; agentMessageRows (agentMessages.ts) the agents' own,
- *  transcriptRows (jobTimeline.ts) the jobs'. */
-export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow | JobRow;
+ *  transcriptRows (jobTimeline.ts) the jobs' and the helpers' (helperTeam.ts). */
+export type ChatRow = WorkRow | { kind: "entry"; id: string; entry: Entry } | { kind: "day"; id: string; ms: number } | AgentRow | JobRow | TeamRow;
 
 /** ChatDay.needsSeparator (herdrup 9845ecf ChatView.swift 1948-1955): before the first prompt,
  *  a prompt on a new local day, or one an hour or more after the previous prompt. */
@@ -973,17 +976,6 @@ export function currentPlan(page: TranscriptPage | null, entries: Entry[]): Plan
 export function planDone(item: PlanItem): boolean {
  if (["pending", "completed", "blocked", "unknown", "in_progress"].includes(item.status ?? "")) return item.status === "completed";
  return item.done ?? false;
-}
-// TranscriptPlanWindow: favor current work, then pending work ahead, then
-// completed context immediately behind it. Finished plans collapse to a header.
-export function planWindow(items: PlanItem[]): number[] {
- let start = items.findIndex(item => item.status === "in_progress");
- if (start < 0) start = items.findIndex(item => !planDone(item));
- if (start < 0) return [];
- const shown = [start];
- for (let i = start + 1; i < items.length && shown.length < 3; i++) if (!planDone(items[i]!)) shown.push(i);
- for (let i = start - 1; i >= 0 && shown.length < 3; i--) if (planDone(items[i]!)) shown.push(i);
- return shown.sort((a, b) => a - b);
 }
 
 /** Maximum UTF-8 bytes per single terminal input IPC write (matches app/desk_interaction.go). */

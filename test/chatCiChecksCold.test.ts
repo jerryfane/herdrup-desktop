@@ -983,7 +983,7 @@ test("P1-1 regression: settled 404 transitions from Checking… to Status unknow
   await settle();
   expect(inboxPolls).toBe(3);
   expect(root.all().find(n => n.classList.contains("chat-ci-row"))!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(inboxHeading.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(inboxHeading.text()).toContain("Checks 1 unknown");
   expect(inboxHeading.getAttribute("aria-label")).toBe("Checks, 1 unknown");
   expect(inboxSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
   expect(inboxSheet.text()).toContain("Check status is currently unavailable.");
@@ -1018,7 +1018,7 @@ test("P1-1 regression: settled 404 transitions from Checking… to Status unknow
   await settle();
   expect(topicPolls).toBe(3);
   expect(topicChat.all().find(n => n.classList.contains("chat-ci-row"))!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(topicHeading.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(topicHeading.text()).toContain("Checks 1 unknown");
   expect(topicHeading.getAttribute("aria-label")).toBe("Checks, 1 unknown");
   expect(topicSheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
   expect(topicSheet.text()).toContain("Check status is currently unavailable.");
@@ -1127,7 +1127,7 @@ test("P1-3 regression: CI card heading reports checking while provisional and un
    return JSON.stringify({ after: `head-${polls}`, session_id: "s-head", entries: [], ci_checks: currentChecks });
   });
   const heading = root.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!;
-  expect(heading.text()).toContain("CHECKS · 1 CHECKING");
+  expect(heading.text()).toContain("Checks 1 checking");
   expect(heading.text()).not.toContain("PENDING");
   expect(heading.getAttribute("aria-label")).toBe("Checks, 1 checking");
 
@@ -1137,7 +1137,7 @@ test("P1-3 regression: CI card heading reports checking while provisional and un
   timers.active().at(-1)!.run();
   await settle();
 
-  expect(heading.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading.text()).toContain("Checks 1 unknown");
   expect(heading.text()).not.toContain("PENDING");
   expect(heading.text()).not.toContain("CHECKING");
   expect(heading.getAttribute("aria-label")).toBe("Checks, 1 unknown");
@@ -1147,7 +1147,7 @@ test("P1-3 regression: CI card heading reports checking while provisional and un
   currentChecks = [settled404, newerCold];
   timers.active().at(-1)!.run();
   await settle();
-  expect(heading.text()).toContain("CHECKS · 1 CHECKING · 1 UNKNOWN");
+  expect(heading.text()).toContain("Checks 1 checking · 1 unknown");
   expect(heading.text()).not.toContain("PENDING");
   expect(heading.getAttribute("aria-label")).toBe("Checks, 1 checking · 1 unknown");
   expect(timers.active().at(-1)!.ms).toBe(2_500);
@@ -1196,7 +1196,7 @@ test("P1 regression (#1084 review): 8s deadline timer expires Checking… to Sta
   const card = root.all().find(n => n.classList.contains("chat-ci"))!;
   const heading = card.all().find(n => n.classList.contains("chat-plan-heading"))!;
   const rowBtn = card.all().find(n => n.classList.contains("chat-ci-row"))!;
-  expect(heading.text()).toContain("CHECKS · 1 CHECKING");
+  expect(heading.text()).toContain("Checks 1 checking");
   expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
 
   rowBtn.focus();
@@ -1224,7 +1224,7 @@ test("P1 regression (#1084 review): 8s deadline timer expires Checking… to Sta
   expect(rowBtn.inserted).toBe(insertedBefore);
   expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
   expect(rowBtn.all().find(n => n.classList.contains("chat-ci-summary"))?.textContent).toBe("GitHub status unavailable");
-  expect(heading.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading.text()).toContain("Checks 1 unknown");
   expect(heading.getAttribute("aria-label")).toBe("Checks, 1 unknown");
   expect(timers.active().some(t => t.ms === 8_000)).toBe(false);
 
@@ -1282,7 +1282,7 @@ test("P1 regression (#1084 review): 8s deadline timer expires Checking… to Sta
   await settle();
   expect(polls).toBe(3);
   expect(root2.all().find(n => n.classList.contains("chat-ci-row") && n.dataset.checkId === checkB.id)!.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(root2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("CHECKS · 2 UNKNOWN");
+  expect(root2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("Checks 2 unknown");
   sheet.close();
 
   // 3) Switching agents and closing interaction cancel any pending deadline timer cleanly.
@@ -1381,7 +1381,7 @@ test("P1 regression (#1084 review) in TopicChat: 8s deadline timer expires Check
   const topicChat1 = root.all().find(n => n.className === "topic-chat")!;
   const heading1 = topicChat1.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!;
   const row1 = topicChat1.all().find(n => n.classList.contains("chat-ci-row"))!;
-  expect(heading1.text()).toContain("CHECKS · 1 CHECKING");
+  expect(heading1.text()).toContain("Checks 1 checking");
   expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
 
   row1.focus();
@@ -1404,7 +1404,7 @@ test("P1 regression (#1084 review) in TopicChat: 8s deadline timer expires Check
   expect(row1.isConnected).toBe(true);
   expect(row1.inserted).toBe(insertedBefore);
   expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(heading1.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading1.text()).toContain("Checks 1 unknown");
   expect(heading1.getAttribute("aria-label")).toBe("Checks, 1 unknown");
 
   // 2) Open CI detail sheet in TopicChat expires at 8s while read #2 is held in flight.
@@ -1432,7 +1432,7 @@ test("P1 regression (#1084 review) in TopicChat: 8s deadline timer expires Check
 
   expect(topicPolls["t-dl-2"]).toBe(2);
   expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(topicChat2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(topicChat2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("Checks 1 unknown");
   expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
   expect(sheet.text()).toContain("Check status is currently unavailable.");
   sheet.close();
@@ -1524,7 +1524,7 @@ test("P1 regression (#1086 review) in Inbox: transcript reply crossing 8s bounda
   expect(rowBtn.inserted).toBe(insertedBefore);
   expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
   expect(rowBtn.all().find(n => n.classList.contains("chat-ci-summary"))?.textContent).toBe("GitHub status unavailable");
-  expect(heading.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading.text()).toContain("Checks 1 unknown");
   expect(timers.active().some(t => t.ms === 0)).toBe(false);
 
   // 2) Open CI detail sheet in Inbox: boundary crossing must settle both row and open sheet via the 0ms timer with zero extra RPCs.
@@ -1655,7 +1655,7 @@ test("P1 regression (#1086 review) in TopicChat: transcript reply crossing 8s bo
   expect(row1.isConnected).toBe(true);
   expect(row1.inserted).toBe(insertedBefore);
   expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(heading1.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading1.text()).toContain("Checks 1 unknown");
   expect(timers.active().some(t => t.ms === 0)).toBe(false);
 
   // 2) Open CI detail sheet in TopicChat: boundary crossing arms a 0ms timer and settles both row and open sheet with zero extra RPCs.
@@ -1685,7 +1685,7 @@ test("P1 regression (#1086 review) in TopicChat: transcript reply crossing 8s bo
   await settle();
   expect(topicPolls["t-race-2"]).toBe(2);
   expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(topicChat2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(topicChat2.all().find(n => n.classList.contains("chat-ci"))!.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("Checks 1 unknown");
   expect(sheet.all().find(n => n.classList.contains("ci-sheet-summary-text"))?.textContent).toBe("Status unknown");
   expect(sheet.text()).toContain("Check status is currently unavailable.");
   expect(sheet.all().find(n => n.classList.contains("ci-sheet-jobs"))?.getAttribute("aria-label")).toBe("LAST-KNOWN CHECKS");
@@ -1733,7 +1733,7 @@ test("P1 regression (herdrup#1220) in Inbox: approved browser owners show Checki
   const rowBtn = card.all().find(n => n.classList.contains("chat-ci-row"))!;
   expect(rowBtn.tagName).toBe("button");
   expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
-  expect(heading.text()).toContain("CHECKS · 1 CHECKING");
+  expect(heading.text()).toContain("Checks 1 checking");
   const poll1 = timers.active().find(t => t.ms === 2_500);
   const deadline1 = timers.active().find(t => t.ms === 8_000);
   expect(poll1).toBeDefined();
@@ -1754,7 +1754,7 @@ test("P1 regression (herdrup#1220) in Inbox: approved browser owners show Checki
   await settle();
   expect(polls).toBe(3);
   expect(rowBtn.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(heading.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading.text()).toContain("Checks 1 unknown");
   expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
   expect(timers.active().some(t => t.ms === 30_000)).toBe(true);
 
@@ -1800,7 +1800,7 @@ test("P1 regression (herdrup#1220) in Inbox: approved browser owners show Checki
   expect(row2.isConnected).toBe(true);
   expect(row2.inserted).toBe(insertedBefore);
   expect(row2.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(heading2.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading2.text()).toContain("Checks 1 unknown");
 
   // 3) Shared guest (guest: true, ownerScope: undefined): immediately Status unknown, NO 2.5s poll, NO 8s deadline.
   pageMod.closeInteraction();
@@ -1816,7 +1816,7 @@ test("P1 regression (herdrup#1220) in Inbox: approved browser owners show Checki
   );
   const guestCard = guestRoot.all().find(n => n.classList.contains("chat-ci"))!;
   expect(guestCard.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(guestCard.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(guestCard.all().find(n => n.classList.contains("chat-plan-heading"))!.text()).toContain("Checks 1 unknown");
   expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
   expect(timers.active().some(t => t.ms === 8_000)).toBe(false);
   expect(timers.active().some(t => t.ms === 30_000)).toBe(true);
@@ -1894,7 +1894,7 @@ test("P1 regression (herdrup#1220) in TopicChat: approved browser owners get Che
   const row1 = topicChat1.all().find(n => n.classList.contains("chat-ci-row"))!;
   expect(row1.tagName).toBe("button");
   expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Checking…");
-  expect(heading1.text()).toContain("CHECKS · 1 CHECKING");
+  expect(heading1.text()).toContain("Checks 1 checking");
   const tPoll1 = timers.active().find(t => t.ms === 2_500);
   expect(tPoll1).toBeDefined();
   expect(timers.active().find(t => t.ms === 8_000)).toBeDefined();
@@ -1911,7 +1911,7 @@ test("P1 regression (herdrup#1220) in TopicChat: approved browser owners get Che
   await settle();
   expect(topicPolls["t-bo-1"]).toBe(3);
   expect(row1.all().find(n => n.classList.contains("chat-ci-outcome"))?.textContent).toBe("Status unknown");
-  expect(heading1.text()).toContain("CHECKS · 1 UNKNOWN");
+  expect(heading1.text()).toContain("Checks 1 unknown");
   expect(timers.active().some(t => t.ms === 2_500)).toBe(false);
 
   // Switch to second topic: hold read in flight across 8s deadline, preserving focus on row2.

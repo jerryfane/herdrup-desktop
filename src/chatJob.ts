@@ -35,6 +35,13 @@ export function serviceEnd(entry: Entry): { name: string; end: JobEnd | null } |
  return name ? { name, end: verb === "failed" || (code && Number(code) !== 0) ? "failed" : code ? "completed" : null } : null;
 }
 
+/** What a notice only the agent needed says in a line: omp's own words, without the end that leads
+ *  to the text under them. */
+export function noticeWords(entry: Entry): string {
+ const title = (entry.title ?? "").trim();
+ if (title.startsWith("Late LSP diagnostics")) return "Code check finished";
+ return `${title.replace(/:$/, "") || "Notice"}${entry.from ? ` · from ${entry.from}` : ""}`;
+}
 /** How the job or jobs of an `async_result` note, or a supervised process, ended. `outcome` is "unknown" when nothing says
  *  how one of them did, unless another is known to have failed. `ending` is the word for it. */
 export function jobWords(entry: Entry): { text: string; ending: string; outcome: "done" | "failed" | "unknown" } {
