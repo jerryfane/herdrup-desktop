@@ -91,7 +91,7 @@ export interface SiteBrowserBackend {
   /** Renews a single-use start URL on the same TabProxy (never closes the tab). */
   navigateTab(tabId: string, path: string): Promise<string>;
   closeTab(tabId: string): Promise<void>;
-  openPublicTab?(paneId: string, origin: string, appOrigin: string): Promise<SiteTabHandle>;
+  openPublicTab(paneId: string, origin: string, appOrigin: string): Promise<SiteTabHandle>;
   /** Embedded untrusted native child WebView (macOS desktop). */
   nativeBrowserSupported?(): Promise<boolean>;
   openNativeTab?(paneId: string, url: string, rect: NativeBrowserRect): Promise<NativeBrowserHandle>;

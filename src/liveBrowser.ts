@@ -812,7 +812,7 @@ export function openSiteTab(
 
       try {
         const handle = targetSite instanceof URL
-          ? await backend.openPublicTab!(paneId, targetSite.origin, appOrigin)
+          ? await backend.openPublicTab(paneId, targetSite.origin, appOrigin)
           : await backend.openTab(paneId, targetSite.id, appOrigin);
         if (disposed || openSeq !== seq || activeSiteStopped) {
           if (openSeq === seq) openingSite = null;
@@ -1074,12 +1074,10 @@ export function openSiteTab(
         await openNativePublicUrl(target);
         return;
       }
-      if (backend.openPublicTab) {
-        const path = target.pathname + target.search + target.hash;
-        if (target.origin === publicOrigin && activeHandle) navigateRelative(path);
-        else await openSite(target, path);
-        return;
-      }
+      const path = target.pathname + target.search + target.hash;
+      if (target.origin === publicOrigin && activeHandle) navigateRelative(path);
+      else await openSite(target, path);
+      return;
     }
     showStatus(
       "This site can't open inside the page",
