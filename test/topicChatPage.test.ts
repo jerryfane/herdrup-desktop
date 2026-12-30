@@ -1782,6 +1782,32 @@ test("a topics update draws the topic on screen; one kept open draws its change 
  expect(withClass(transcript, "chat-working")).toHaveLength(1);
 });
 
+// #1728: .80 stopped the timer once no running job was on the page. A topic opened again puts its rows
+// back without drawing them, so nothing started it again and the time stood still.
+test("a running job's time goes on after its topic is left and opened again", async () => {
+ const now = Date.now(), minute = 60_000, ticks = new Set<() => void>(), real = { set: window.setInterval, clear: window.clearInterval };
+ window.setInterval = ((run: () => void, ms: number) => ms === 15_000 ? (ticks.add(run), run) : real.set(run, ms)) as unknown as typeof window.setInterval;
+ window.clearInterval = ((id: unknown) => { if (!ticks.delete(id as () => void)) real.clear(id as number); }) as typeof window.clearInterval;
+ const tick = () => { for (const run of [...ticks]) run(); };
+ try {
+  const command = "/usr/local/bin/fleet-job auto -- bun test";
+  const { transcript, token } = await openTopic(topicPage({ working: { intent: "Waiting for the tests" }, entries: [
+   { kind: "step", id: "s1", ts_ms: now - 6 * minute, tool: "bash", intent: "Running all tests", status: "ok", detail: command },
+   { kind: "note", id: "n1", ts_ms: now - 5 * minute, source: "other", title: `Background job fleet-job-7 (( ${command}…`, body: "40 of 300 passed" },
+  ] }));
+  const since = () => withClass(transcript, "chat-timeline-since").map(n => n.text());
+  expect(since()).toEqual(["running for 6 min"]);
+  twoTopics(token);
+  answers["Desk.TopicTranscript"] = () => new Promise(() => {});
+  await openRow("Beta");
+  tick();
+  await openRow(TOPIC.title);
+  setSystemTime(new Date(now + 4 * minute));
+  tick();
+  expect(since()).toEqual(["running for 10 min"]);
+ } finally { setSystemTime(); window.setInterval = real.set; window.clearInterval = real.clear; }
+});
+
 // #532: with Board pack's send (a file and its caption) out, the owner opens Beta and types the same
 // caption. The send's reply clears the caption from Board pack's draft, not Beta's, and its receipt
 // is Board pack's, not shown under Beta.

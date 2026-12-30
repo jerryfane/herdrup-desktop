@@ -69,6 +69,8 @@ export class FakeDocument extends Listened {
  createTextNode(text: string) { const node = new FakeElement("#text", this); node.textContent = text; return node; }
  getElementById(id: string) { return this.body.all().find(n => n.id === id) ?? null; }
  querySelector(selector: string) { return this.body.matches(selector) ? this.body : this.body.querySelector(selector); }
+ /** What fits a selector matches() reads, among what is on the page. */
+ querySelectorAll(selector: string) { return this.body.all().filter(n => n.matches(selector)); }
  /** The element under a point: the one a test points at (a file dropped there, say). */
  pointed: FakeElement | null = null;
  elementFromPoint(_x: number, _y: number) { return this.pointed; }
