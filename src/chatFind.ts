@@ -1,13 +1,12 @@
 // Find in a chat (interaction.ts updateFind): the text of a transcript row that Find searches, and
 // the short text a folded message shows of it.
 
-/** Not searched: a running reply's step list, and the MathML copy KaTeX writes beside each typeset
- *  formula. That copy is clipped out of view (the glyphs beside it are what shows; copy-tex and
- *  screen readers read it), so searching it counted matches nobody could see. A folded
- *  message's short text: the whole one follows it, hidden (agentMessages.ts); so for a helper's
- *  last message, and the word for its state is only for screen readers (helperTeam.ts). A drawing: its text
- *  holds a style sheet, and a word marked in it is no longer drawn. */
-const UNSEARCHED = ".chat-running-steps, .katex-mathml, .chat-agent-preview, .chat-team-last, .chat-team-state, svg";
+/** Not searched: what the code that draws it marks `data-find-skip`, because its text stands in the
+ *  chat a second time or only screen readers get it. The MathML copy KaTeX writes beside each typeset
+ *  formula: it is clipped out of view (the glyphs beside it are what shows; copy-tex and screen
+ *  readers read it), so searching it counted matches nobody could see. A drawing: its text holds a
+ *  style sheet, and a word marked in it is no longer drawn. */
+const UNSEARCHED = "[data-find-skip], .katex-mathml, svg";
 
 /** What is drawn from a source, a formula or a diagram, and the attributes that keep it. */
 const DRAWN = ".chat-math, .chat-diagram", SOURCES = ["data-tex", "data-source"];

@@ -244,7 +244,8 @@ test("while work runs, simple view prefers agent intent sentence, rejects raw co
  // Switching to Show details reveals the running command and still hides the duplicate working footer because both say the same.
  changeChatShowDetails(true);
  await settle();
- expect(doc.body.all().some(n => n.className === "chat-running-steps")).toBe(true);
+ // Find leaves these steps out: they stand in the full list as well (chatFind.ts).
+ expect(doc.body.all().filter(n => n.className === "chat-running-steps").map(n => n.dataset.findSkip)).toEqual([""]);
  expect(doc.body.all().some(n => n.className === "chat-working")).toBe(false);
 
  // Case 2: raw command in intent ("pytest --verbose") -> simple view falls back to table ("Running a command"), still hiding footer.

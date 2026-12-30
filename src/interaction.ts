@@ -6168,7 +6168,7 @@ class Detail {
    summary.append(label);
    details.append(summary, renderStepList(runningIds)); group.append(details);
    if (running.length) {
-    const active = el("div", "chat-running-steps");
+    const active = el("div", "chat-running-steps"); active.dataset.findSkip = "";
     for (const step of running) {
      const item = el("details", "chat-running-step"); item.dataset.id = `r:${step.id}`;
      const title = el("summary");

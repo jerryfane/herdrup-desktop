@@ -213,7 +213,7 @@ function bubble(view: AgentMessageView, message: { id: string; from?: string; te
  // The text as it reads open. Folded it stays in the page, hidden behind the short one, so Find
  // (chatFind.ts) counts the same matches either way, and their marks outlive the opening.
  let opened: HTMLElement | undefined, openedText = "";
- const preview = el("span", "chat-agent-preview");
+ const preview = el("span", "chat-agent-preview"); preview.dataset.findSkip = "";
  const showWhole = (on: boolean) => { if (opened) opened.hidden = !on; preview.hidden = on; };
  const draw = () => {
   stopResize?.(); stopResize = undefined;
