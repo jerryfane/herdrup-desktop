@@ -121,9 +121,6 @@ func main() {
 	if !isMobile {
 		desk.startAppUpdateChecks()
 	}
-	if !smokeEnabled() && !refEnabled() {
-		desk.startMachineSync()
-	}
 	onNotificationClick(desk, &win)
 	desk.startMobilePush(&win)
 	mygo.App.WhenReady(func() {
@@ -132,6 +129,11 @@ func main() {
 			offerWebView(mygo.Dialog.Message, mygoOpenExternal)
 			mygo.App.Quit()
 			return
+		}
+		// Not before: it reads the credential store, on Linux through GLib, which reads the
+		// environment, while mygo still changes that at start-up. Both at once can crash.
+		if !smokeEnabled() && !refEnabled() {
+			desk.startMachineSync()
 		}
 		// Early WebKit features apply only to a page started after they are on,
 		// so the page loads once they are set; with none, the window loads it.

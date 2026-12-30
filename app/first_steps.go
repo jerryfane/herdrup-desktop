@@ -346,6 +346,10 @@ func (f *firstSteps) setEnabled(on bool) error {
 		f.cancel()
 	}
 	state, exists, err := f.loadLocked()
+	if err != nil && exists {
+		// A damaged file: whatever it held goes, and as before nothing is ever sent from it.
+		return f.saveLocked(firstStepsState{Existing: true})
+	}
 	if err != nil || !exists || len(state.Pending) == 0 {
 		return err
 	}

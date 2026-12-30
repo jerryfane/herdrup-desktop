@@ -352,6 +352,19 @@ func TestSwitchOffSaysWhenUnsentStepsStay(t *testing.T) {
 	}
 }
 
+func TestSwitchOffClearsADamagedStepsFile(t *testing.T) {
+	d := newDesk(t.TempDir())
+	if err := os.WriteFile(d.firstSteps.path, []byte(`{"pending":[{"step":"opened"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetShareUsageCount(false); err != nil {
+		t.Fatal(err)
+	}
+	if state, exists, err := d.firstSteps.loadLocked(); err != nil || !exists || !state.Existing || len(state.Pending) != 0 {
+		t.Fatalf("after off: %+v, %v, %v, want no steps and none to come", state, exists, err)
+	}
+}
+
 func TestUsagePingNeverSendsWithoutAURL(t *testing.T) {
 	stub, srv := newPingStub(t)
 	_ = srv
