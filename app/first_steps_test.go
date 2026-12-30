@@ -178,7 +178,7 @@ func TestFirstStepsConnectFailedOnlyFirstAndOnlyBeforeConnected(t *testing.T) {
 }
 
 func TestFirstStepsUpdateOfExistingInstallSendsNothing(t *testing.T) {
-	for _, existingFile := range []string{"usage-ping.json", "machines.json", "notifications.json"} {
+	for _, existingFile := range []string{"usage-ping.json", "machines.json", "identities"} {
 		t.Run(existingFile, func(t *testing.T) {
 			stub, srv := newPingStub(t)
 			f, _, _ := testFirstSteps(t, srv.URL+"/v1/first-step")
@@ -378,6 +378,35 @@ func TestFirstStepsRepeatedBoardsDoNotSpendOrResetRetryBudget(t *testing.T) {
 	}
 }
 
+// Opening the app sends what an earlier launch left; a step seen again does not.
+func TestFirstStepsOpeningRetriesWhatWasLeft(t *testing.T) {
+	stub, srv := newPingStub(t)
+	stub.status = http.StatusServiceUnavailable
+	f, usage, clock := testFirstSteps(t, srv.URL+"/v1/first-step")
+	f.start()
+	f.queue(stepOpened, "", "")
+	f.queue(stepAgentSeen, "", "")
+	f.flush()
+
+	stub.mu.Lock()
+	stub.status = http.StatusNoContent
+	stub.mu.Unlock()
+	reopened := newFirstSteps(f.dir, usage, f.app, f.version)
+	reopened.url, reopened.now = f.url, clock.now
+	reopened.start()
+	if reopened.queue(stepOpened, "", "") {
+		t.Fatal("a step already waiting was added again")
+	}
+	reopened.recordOpened()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(readFirstStepsState(t, reopened).Sent) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("steps left by the earlier launch were not sent: %+v", readFirstStepsState(t, reopened))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestFirstStepsCannotSaveOverDirectory(t *testing.T) {
 	f, _, _ := testFirstSteps(t, "http://localhost")
 	if err := os.Mkdir(f.path, 0o700); err != nil {
@@ -457,10 +486,6 @@ func TestFirstStepURLGate(t *testing.T) {
 		t.Fatalf("HERDRUP_NO_TELEMETRY=1 got %q, want empty", got)
 	}
 	t.Setenv("HERDRUP_NO_TELEMETRY", "")
-	t.Setenv("HERDRUP_REF_STATE", "/tmp/ref.json")
-	if got := firstStepURL(); got != "" {
-		t.Fatalf("reference capture got %q, want empty", got)
-	}
 	t.Setenv("HERDRUP_FIRST_STEP_URL", "http://127.0.0.1:9/v1/first-step")
 	if got := firstStepURL(); got != "http://127.0.0.1:9/v1/first-step" {
 		t.Fatalf("override got %q", got)

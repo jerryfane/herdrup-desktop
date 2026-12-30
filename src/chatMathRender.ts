@@ -9,9 +9,9 @@ import { typesetTeX } from "./chatMathTypeset";
 
 /** Typesets each math element of `root` not yet typeset. One KaTeX cannot parse keeps its source. */
 export function typesetMath(root: ParentNode): void {
- for (const node of root.querySelectorAll<HTMLElement>(".chat-math[data-tex]:not(.chat-math-typeset, .chat-math-source)")) {
+ for (const node of root.querySelectorAll<HTMLElement>(".chat-math[data-source]:not(.chat-math-typeset, .chat-math-source)")) {
   try {
-   node.innerHTML = typesetTeX(node.getAttribute("data-tex") ?? "", node.classList.contains("chat-math-display"));
+   node.innerHTML = typesetTeX(node.getAttribute("data-source") ?? "", node.classList.contains("chat-math-display"));
    node.classList.add("chat-math-typeset");
   } catch {
    node.classList.add("chat-math-source");

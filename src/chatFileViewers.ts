@@ -1299,26 +1299,24 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
     case "page": {
-      let bound = file;
-      const webFetcher: PageAssetFetcher | undefined = isMyGo()
+      const webFetcher = isMyGo()
         ? undefined
-        : {
+        : (page: ChatFile): PageAssetFetcher => ({
             async readFile(fullPath, maxBytes) {
-              if (fullPath === bound.path) return loadFileBytes(bound);
+              if (fullPath === page.path) return loadFileBytes(page);
               const target = chatFileFromPath(fullPath, {
-                hostId: bound.hostId, paneId: bound.paneId, viewToken: bound.viewToken,
+                hostId: page.hostId, paneId: page.paneId, viewToken: page.viewToken,
               });
               const source = getChatFileSource();
               return source.readAll
                 ? source.readAll(target, maxBytes)
                 : readFullViaRanges(source, target, maxBytes);
             },
-          };
-      const viewer = openInteractivePageViewer(file, {
+          });
+      return openInteractivePageViewer(file, {
         viewToken: file.viewToken || getActiveChatFileToken() || file.paneId,
         webFetcher,
       });
-      return { ...viewer, resume(next) { bound = next; viewer.resume?.(next); } };
     }
     case "text": return createTextViewer(file);
     case "archive": return createArchiveViewer(file);

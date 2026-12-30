@@ -214,11 +214,7 @@ func (s *tinyASRPackStore) resolve(locale string) (pack tinyASRFile, lang string
 	if s == nil {
 		return tinyASRFile{}, "", false
 	}
-	fn := s.lookup
-	if fn == nil {
-		fn = tinyASRPackForLocale
-	}
-	return fn(locale)
+	return s.lookup(locale)
 }
 
 // ready returns the on-disk pack and VAD paths if both are already present.
@@ -249,9 +245,6 @@ func (s *tinyASRPackStore) ensureAsync(locale string) {
 		return
 	}
 	s.mu.Lock()
-	if s.inFlight == nil {
-		s.inFlight = map[string]bool{}
-	}
 	if s.inFlight[pack.Name] {
 		s.mu.Unlock()
 		return
@@ -308,11 +301,7 @@ func (s *tinyASRPackStore) downloadFile(ctx context.Context, spec tinyASRFile, d
 	if fileReady(destPath) {
 		return nil
 	}
-	client := s.client
-	if client == nil {
-		client = &http.Client{Timeout: tinyASRDownloadTimeout}
-	}
-	if err := downloadVerifiedGzip(ctx, client, spec, destPath); err != nil {
+	if err := downloadVerifiedGzip(ctx, s.client, spec, destPath); err != nil {
 		return fmt.Errorf("%s: %w", spec.Name, withoutPath(err))
 	}
 	return nil

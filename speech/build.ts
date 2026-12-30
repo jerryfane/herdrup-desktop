@@ -69,6 +69,7 @@ for (const arch of arches) {
   const rustTarget = rustTargets[`${platform}:${arch}`];
   if (!rustTarget) throw new Error(`No Rust target configured for ${platform} (${arch})`);
   // Portable CPU baseline; TinyASR dispatches SIMD at runtime. Match CMake's static CRT (/MT) on Windows.
+  await run(["rustup", "target", "add", rustTarget]);
   const rustFlags = windows ? "-C target-feature=+crt-static" : "";
   await run(
     ["cargo", "build", "--release", "--manifest-path", join(tinyasrSource, "Cargo.toml"), "--features", "c-api", "--target", rustTarget],

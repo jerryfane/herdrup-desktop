@@ -229,9 +229,9 @@ function maskMath(hooks: object | null | undefined, src: string, maskedSrc: stri
  return run.masked;
 }
 
-/** The element math becomes: its source as text, its TeX in `data-tex`, display math classed. */
+/** The element math becomes: its source as text, its TeX in `data-source`, display math classed. */
 const mathElement = (tag: "span" | "div", token: MathToken) =>
- `<${tag} class="chat-math${token.display ? " chat-math-display" : ""}" data-tex="${escapeHTML(token.tex)}">${escapeHTML(token.text)}</${tag}>`;
+ `<${tag} class="chat-math${token.display ? " chat-math-display" : ""}" data-source="${escapeHTML(token.tex)}">${escapeHTML(token.text)}</${tag}>`;
 
 /** The marked extension. Math becomes an element holding its source, delimiters included, which
  *  chatMathRender.ts typesets after sanitizing: until then, if KaTeX cannot parse it, and in any

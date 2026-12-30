@@ -529,7 +529,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     try {
       // 1. Silent frame (never sends alive within runawayTimeoutMs).
       const silent = openInteractivePageViewer(file, {
-        webFetcher: fetcher,
+        webFetcher: () => fetcher,
         runawayTimeoutMs: 25,
       });
       await Bun.sleep(60);
@@ -548,7 +548,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
 
       // 2. Blocked frame (CSP securitypolicyviolation for frame-src fires before timeout).
       const cspViewer = openInteractivePageViewer(file, {
-        webFetcher: fetcher,
+        webFetcher: () => fetcher,
         runawayTimeoutMs: 60_000,
       });
       await Bun.sleep(10);

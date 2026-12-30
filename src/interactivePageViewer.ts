@@ -47,8 +47,8 @@ export interface InteractivePageViewerOptions {
   viewToken?: string;
   /** Override desktop Go bridge (for tests). */
   desktopBridge?: DesktopPageBridge;
-  /** Web asset fetcher (for browser build or tests). */
-  webFetcher?: PageAssetFetcher;
+  /** Reads a page's files as the browser build does, for the file the viewer shows now. */
+  webFetcher?: (page: ChatFile) => PageAssetFetcher;
   /** Override web sandbox loader URL (defaults to https://sandbox.herdrup.app/). */
   sandboxUrl?: string;
   /** Render compact inline mode inside a chat reply with bounded auto-height. */
@@ -268,7 +268,7 @@ export function openInteractivePageViewer(
           notifyControls();
           return;
         }
-        const bundle = await loadWebSandboxBundle(file.path, options.webFetcher);
+        const bundle = await loadWebSandboxBundle(file.path, options.webFetcher(file));
         if (disposed || stopped || seq !== loadSeq) return;
         lastBundle = bundle;
         const mounted = mountWebSandboxFrame({
@@ -341,7 +341,7 @@ export function openInteractivePageViewer(
     let same = false;
     try {
       if (useWebSandbox) {
-        const running = lastBundle, next = options.webFetcher && await loadWebSandboxBundle(file.path, options.webFetcher);
+        const running = lastBundle, next = options.webFetcher && await loadWebSandboxBundle(file.path, options.webFetcher(file));
         same = Boolean(running && next && sameSandboxBundle(running, next));
       } else {
         const token = activeToken;

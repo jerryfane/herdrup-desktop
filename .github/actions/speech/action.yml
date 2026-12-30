@@ -16,8 +16,6 @@ runs:
     - name: Read the pinned offline speech engine commits
       id: rev
       shell: bash
-      env:
-        PLATFORM: ${{ inputs.platform }}
       run: |
         whisper=$(tr -d '[:space:]' < speech/whisper.rev)
         if ! [[ $whisper =~ ^[0-9a-f]{40}$ ]]; then
@@ -29,16 +27,8 @@ runs:
           echo "::error::speech/tinyasr.rev must hold a 40-character commit hash, not \"$tinyasr\""
           exit 1
         fi
-        case "$PLATFORM" in
-          linux/amd64)      targets="x86_64-unknown-linux-gnu" ;;
-          linux/arm64)      targets="aarch64-unknown-linux-gnu" ;;
-          windows/amd64)    targets="x86_64-pc-windows-msvc" ;;
-          darwin/universal) targets="aarch64-apple-darwin,x86_64-apple-darwin" ;;
-          *) echo "::error::Unsupported speech platform: $PLATFORM"; exit 1 ;;
-        esac
         echo "whisper=$whisper" >> "$GITHUB_OUTPUT"
         echo "tinyasr=$tinyasr" >> "$GITHUB_OUTPUT"
-        echo "rust_targets=$targets" >> "$GITHUB_OUTPUT"
     - name: Fetch pinned whisper.cpp
       uses: actions/checkout@v5
       with:
@@ -61,7 +51,6 @@ runs:
       uses: dtolnay/rust-toolchain@master
       with:
         toolchain: "1.96.1"
-        targets: ${{ steps.rev.outputs.rust_targets }}
     - name: Build offline speech resources
       shell: bash
       env:

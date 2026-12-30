@@ -17,7 +17,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -42,6 +41,17 @@ struct Capture {
     size_t read = 0, count = 0;
     std::atomic<float> level{0};
 
+    // Adds samples to the ring; what does not fit is dropped whole and noted.
+    void write(const float * samples, size_t n) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (n > ring.size() - count) { overflow = true; return; }
+        const size_t end = (read + count) % ring.size();
+        const size_t first = std::min(n, ring.size() - end);
+        std::copy_n(samples, first, ring.data() + end);
+        std::copy_n(samples + first, n - first, ring.data());
+        count += n;
+    }
+
     static void receive(ma_device * device, void *, const void * input, ma_uint32 frames) {
         auto & self = *static_cast<Capture *>(device->pUserData);
         if (!input) return;
@@ -49,17 +59,7 @@ struct Capture {
         double energy = 0;
         for (size_t i = 0; i < frames; ++i) energy += pcm[i] * pcm[i];
         self.level = std::min(1.0f, static_cast<float>(std::sqrt(energy / std::max(1u, frames))) * 8);
-        {
-            std::lock_guard<std::mutex> lock(self.mutex);
-            if (frames > self.ring.size() - self.count) { self.overflow = true; }
-            else {
-                const size_t write = (self.read + self.count) % self.ring.size();
-                const size_t first = std::min<size_t>(frames, self.ring.size() - write);
-                std::copy_n(pcm, first, self.ring.data() + write);
-                std::copy_n(pcm + first, frames - first, self.ring.data());
-                self.count += frames;
-            }
-        }
+        self.write(pcm, frames);
         self.changed.notify_one();
     }
 };
@@ -416,48 +416,6 @@ static void transcribeTinyASR(const TinyASRHandle & tinyasr, Capture & capture, 
     }
 }
 
-#ifdef HERDRUP_SPEECH_WAV_INPUT
-static bool readWavPCM16(const std::string & path, std::vector<float> & out) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return false;
-    char riff[12];
-    if (!file.read(riff, 12)) return false;
-    if (std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(riff + 8, "WAVE", 4) != 0) return false;
-    uint16_t audioFormat = 0, channels = 0, bitsPerSample = 0;
-    uint32_t sampleRate = 0;
-    auto readU16 = [](const unsigned char * p) -> uint16_t { return static_cast<uint16_t>(p[0] | (p[1] << 8)); };
-    auto readU32 = [](const unsigned char * p) -> uint32_t {
-        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-    };
-    while (file) {
-        unsigned char hdr[8];
-        if (!file.read(reinterpret_cast<char *>(hdr), 8)) break;
-        const uint32_t size = readU32(hdr + 4);
-        if (std::memcmp(hdr, "fmt ", 4) == 0 && size >= 16) {
-            std::vector<unsigned char> fmt(size);
-            if (!file.read(reinterpret_cast<char *>(fmt.data()), size)) return false;
-            audioFormat = readU16(fmt.data());
-            channels = readU16(fmt.data() + 2);
-            sampleRate = readU32(fmt.data() + 4);
-            bitsPerSample = readU16(fmt.data() + 14);
-        } else if (std::memcmp(hdr, "data", 4) == 0) {
-            if (audioFormat != 1 || channels != 1 || sampleRate != rate || bitsPerSample != 16) return false;
-            const size_t n = size / 2;
-            std::vector<int16_t> pcm(n);
-            if (n > 0 && !file.read(reinterpret_cast<char *>(pcm.data()), static_cast<std::streamsize>(n * 2))) return false;
-            out.resize(n);
-            for (size_t i = 0; i < n; ++i) out[i] = static_cast<float>(pcm[i]) / 32768.0f;
-            return true;
-        } else {
-            file.seekg(static_cast<std::streamoff>(size), std::ios::cur);
-        }
-        if (size & 1) file.seekg(1, std::ios::cur);
-    }
-    return false;
-}
-#endif
-
 static std::string envString(const char * name) {
     const char * value = std::getenv(name);
     return value ? std::string(value) : std::string{};
@@ -493,19 +451,8 @@ struct Recording {
             }
         }
         if (self.preview && kept > 0) {
-            auto & preview = *self.preview;
-            {
-                std::lock_guard<std::mutex> lock(preview.mutex);
-                if (kept > preview.ring.size() - preview.count) { preview.overflow = true; }
-                else {
-                    const size_t write = (preview.read + preview.count) % preview.ring.size();
-                    const size_t first = std::min<size_t>(kept, preview.ring.size() - write);
-                    std::copy_n(samples, first, preview.ring.data() + write);
-                    std::copy_n(samples + first, kept - first, preview.ring.data());
-                    preview.count += kept;
-                }
-            }
-            preview.changed.notify_one();
+            self.preview->write(samples, kept);
+            self.preview->changed.notify_one();
         }
     }
 };
@@ -549,9 +496,6 @@ struct HelperArgs {
     std::string tinyasrModel;
     std::string tinyasrVad;
     std::string tinyasrLang;
-#ifdef HERDRUP_SPEECH_WAV_INPUT
-    std::string inputWav;
-#endif
 };
 
 static int captureOnly(const HelperArgs & args, const std::string & ctxTitle, const std::string & ctxTerms) {
@@ -560,7 +504,7 @@ static int captureOnly(const HelperArgs & args, const std::string & ctxTitle, co
     std::string locale;
     if (!args.rawLocale.empty()) {
         locale = normalizeLocale(args.rawLocale);
-        const std::string tinyLang = args.tinyasrLang.empty() ? locale : args.tinyasrLang;
+        const std::string tinyLang = args.tinyasrLang;
         if (!args.tinyasrModel.empty() && !args.tinyasrVad.empty()) {
             loadTinyASR(tinyasr, args.tinyasrModel, args.tinyasrVad, tinyLang, ctxTitle, ctxTerms);
         }
@@ -637,10 +581,6 @@ int main(int argc, char ** argv) {
             args.tinyasrVad = argv[++i];
         } else if (arg == "--tinyasr-lang" && i + 1 < argc) {
             args.tinyasrLang = argv[++i];
-#ifdef HERDRUP_SPEECH_WAV_INPUT
-        } else if (arg == "--input-wav" && i + 1 < argc) {
-            args.inputWav = argv[++i];
-#endif
         } else {
             positional.push_back(arg);
         }
@@ -657,7 +597,7 @@ int main(int argc, char ** argv) {
     if (args.capture) return captureOnly(args, ctxTitle, ctxTerms);
 
     const std::string locale = normalizeLocale(args.rawLocale);
-    const std::string tinyLang = args.tinyasrLang.empty() ? locale : args.tinyasrLang;
+    const std::string tinyLang = args.tinyasrLang;
     TinyASRHandle tinyasr;
     whisper_context * context = nullptr;
     if (!args.tinyasrModel.empty() && !args.tinyasrVad.empty()) {
@@ -674,61 +614,6 @@ int main(int argc, char ** argv) {
     }
 
     Capture capture;
-#ifdef HERDRUP_SPEECH_WAV_INPUT
-    if (!args.inputWav.empty()) {
-        std::vector<float> samples;
-        if (!readWavPCM16(args.inputWav, samples)) {
-            if (context) whisper_free(context);
-            emit({{"state", "error"}, {"error", "Could not read 16 kHz mono PCM16 WAV input."}});
-            return 1;
-        }
-        emit({{"state", "recording"}, {"level", 0}});
-        std::thread worker([&] {
-            if (tinyasr.session) transcribeTinyASR(tinyasr, capture);
-            else transcribe(context, capture, locale);
-        });
-        std::thread feeder([&] {
-            constexpr size_t step = rate / 10;
-            size_t offset = 0;
-            while (offset < samples.size()) {
-                const size_t n = std::min(step, samples.size() - offset);
-                double energy = 0;
-                for (size_t i = 0; i < n; ++i) energy += samples[offset + i] * samples[offset + i];
-                capture.level = std::min(1.0f, static_cast<float>(std::sqrt(energy / std::max<size_t>(1, n))) * 8);
-                {
-                    std::unique_lock<std::mutex> lock(capture.mutex);
-                    capture.changed.wait(lock, [&] {
-                        return capture.stopped.load() || capture.ring.size() - capture.count >= n;
-                    });
-                    if (capture.stopped) return;
-                    const size_t write = (capture.read + capture.count) % capture.ring.size();
-                    const size_t first = std::min<size_t>(n, capture.ring.size() - write);
-                    std::copy_n(samples.data() + offset, first, capture.ring.data() + write);
-                    std::copy_n(samples.data() + offset + first, n - first, capture.ring.data());
-                    capture.count += n;
-                }
-                capture.changed.notify_all();
-                offset += n;
-            }
-        });
-        std::string command;
-        while (std::getline(std::cin, command) && command != "stop" && command != "finish") {}
-        const bool finish = command == "finish";
-        if (finish) {
-            feeder.join();
-            { std::lock_guard<std::mutex> lock(capture.mutex); capture.finishing = true; }
-        } else {
-            { std::lock_guard<std::mutex> lock(capture.mutex); capture.stopped = true; }
-            capture.changed.notify_all();
-            feeder.join();
-        }
-        capture.changed.notify_all();
-        worker.join();
-        if (context) whisper_free(context);
-        return 0;
-    }
-#endif
-
     auto config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
     config.capture.channels = 1;

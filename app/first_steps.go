@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 )
 
 // firstStepRelay counts one-time onboarding steps for new installs during
-// their first 14 days (contract: SPEC-first-steps.md, MEASURING.md).
+// their first 14 days (docs/DESIGN.md, usage count).
 const firstStepRelay = "https://guest.herdrup.app/v1/first-step"
 
 const (
@@ -62,35 +61,11 @@ func firstStepURL() string {
 	return firstStepRelay
 }
 
-// priorAppDataNames are files and folders written by earlier versions of this
-// app in its user data directory. If any is present on the very first run of
-// first-steps tracking, the install is an update of an existing install.
-var priorAppDataNames = map[string]bool{
-	"usage-ping.json":         true,
-	"machines.json":           true,
-	"machine.json":            true,
-	"shared-connections.json": true,
-	"guest-identity":          true,
-	"guest-relabels.json":     true,
-	"host-keys.json":          true,
-	"notifications.json":      true,
-	"voice.json":              true,
-	"voice-key.json":          true,
-	"prompts.json":            true,
-	"terminals.json":          true,
-	"open-folders.json":       true,
-	"account-sync.json":       true,
-	"sync-commit.json":        true,
-	"sync-gone-shares.json":   true,
-	"sync-sends":              true,
-	"app-update.json":         true,
-	"push-origins.json":       true,
-	"saved-grams.json":        true,
-	"web-approve-seq.json":    true,
-	"crash-reports":           true,
-	"cache":                   true,
-	"account-refresh.lock":    true,
-}
+// priorAppDataNames settle that an earlier version ran here: a saved or
+// shared computer, or the keys made for one. Every release since the usage
+// count also left its own file (usagePing.path), which hasPriorAppData reads
+// first.
+var priorAppDataNames = []string{"machines.json", "machine.json", "identities", "shared-connections.json", "guest-identity"}
 
 type firstStepPending struct {
 	Step     string `json:"step"`
@@ -222,20 +197,11 @@ func (f *firstSteps) hasPriorAppData() (prior bool, err error) {
 			return false, statErr
 		}
 	}
-	entries, err := os.ReadDir(f.dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == filepath.Base(f.path) {
-			continue
-		}
-		if priorAppDataNames[name] || strings.HasPrefix(name, "sync-reset-") {
+	for _, name := range priorAppDataNames {
+		if _, statErr := os.Stat(filepath.Join(f.dir, name)); statErr == nil {
 			return true, nil
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return false, statErr
 		}
 	}
 	return false, nil
@@ -366,8 +332,8 @@ func (f *firstSteps) record(step, herdr, reason string) {
 	}
 }
 
-// queue applies all local rules and saves any newly pending step without
-// starting network I/O. It reports whether a flush should run.
+// queue applies all local rules and saves a newly pending step without
+// starting network I/O. It reports whether it added one.
 func (f *firstSteps) queue(step, herdr, reason string) bool {
 	if !f.configured() || !validFirstStep(step, herdr, reason) {
 		return false
@@ -382,10 +348,8 @@ func (f *firstSteps) queue(step, herdr, reason string) bool {
 	if !ok {
 		return false
 	}
-	// A repeated board update is not a new occasion to retry other steps.
-	// Opening the app is: retry any steps left pending at the previous exit.
-	duplicate := slices.Contains(state.Sent, step) || slices.Contains(state.Exhausted, step) || hasPendingStep(state.Pending, step)
-	if step != stepOpened && (duplicate || (step == stepConnectFailed && state.Connected)) {
+	if slices.Contains(state.Sent, step) || slices.Contains(state.Exhausted, step) || hasPendingStep(state.Pending, step) ||
+		(step == stepConnectFailed && state.Connected) {
 		return false
 	}
 	open, changed := f.windowOpenLocked(&state, f.now())
@@ -395,20 +359,11 @@ func (f *firstSteps) queue(step, herdr, reason string) bool {
 		}
 		return false
 	}
-	if step == stepConnected && !state.Connected {
+	if step == stepConnected {
 		state.Connected = true
-		changed = true
 	}
-	if !duplicate {
-		state.Pending = append(state.Pending, firstStepPending{Step: step, Herdr: herdr, Reason: reason})
-		changed = true
-	}
-	if changed {
-		if err := f.saveLocked(state); err != nil {
-			return false
-		}
-	}
-	return len(state.Pending) > 0
+	state.Pending = append(state.Pending, firstStepPending{Step: step, Herdr: herdr, Reason: reason})
+	return f.saveLocked(state) == nil
 }
 
 func hasPendingStep(pending []firstStepPending, step string) bool {
@@ -451,97 +406,73 @@ func (f *firstSteps) flush() int {
 	f.cancel = cancel
 	f.mu.Unlock()
 
-	cleared := false
-	defer func() {
-		if cleared {
-			return
-		}
-		f.mu.Lock()
-		cancel()
-		f.cancel = nil
-		f.mu.Unlock()
-	}()
-
 	accepted := 0
 	tried := make(map[string]bool, len(snapshot))
-	for {
-		stopped := false
-		for _, item := range snapshot {
-			if ctx.Err() != nil {
-				stopped = true
-				break
-			}
-			tried[item.Step] = true
-			if item.Attempts >= firstStepMaxAttempts || !validFirstStep(item.Step, item.Herdr, item.Reason) {
-				f.dropPending(item.Step)
-				continue
-			}
-			install, enabled, err := f.usage.installID()
-			if err != nil || !enabled || install == "" {
-				stopped = true
-				break
-			}
-			sent, networkErr := f.send(ctx, install, item)
-			if sent {
-				if f.markSent(item.Step) {
-					accepted++
-				}
-				continue
-			}
-			if ctx.Err() != nil {
-				stopped = true
-				break
-			}
-			f.noteAttemptFailed(item.Step)
-			if networkErr {
-				stopped = true
-				break
-			}
-		}
-
-		f.mu.Lock()
-		if stopped || ctx.Err() != nil {
-			cancel()
-			f.cancel = nil
-			cleared = true
-			f.mu.Unlock()
-			return accepted
-		}
-		state, ok := f.ensureInitLocked()
-		if !ok {
-			cancel()
-			f.cancel = nil
-			cleared = true
-			f.mu.Unlock()
-			return accepted
-		}
-		open, changed := f.windowOpenLocked(&state, f.now())
-		if changed {
-			_ = f.saveLocked(state)
-		}
-		if !open {
-			cancel()
-			f.cancel = nil
-			cleared = true
-			f.mu.Unlock()
-			return accepted
-		}
-		var next []firstStepPending
-		for _, item := range state.Pending {
-			if !tried[item.Step] {
-				next = append(next, item)
-			}
-		}
-		if len(next) == 0 {
-			cancel()
-			f.cancel = nil
-			cleared = true
-			f.mu.Unlock()
-			return accepted
-		}
-		snapshot = next
-		f.mu.Unlock()
+	for len(snapshot) > 0 {
+		sent, stopped := f.sendPass(ctx, snapshot, tried)
+		accepted += sent
+		snapshot = f.nextPass(stopped || ctx.Err() != nil, tried)
 	}
+	return accepted
+}
+
+// sendPass tries each step once. It reports how many the relay accepted, and
+// whether the run must end: sharing went off, or the network does not answer.
+func (f *firstSteps) sendPass(ctx context.Context, steps []firstStepPending, tried map[string]bool) (accepted int, stopped bool) {
+	for _, item := range steps {
+		if ctx.Err() != nil {
+			return accepted, true
+		}
+		tried[item.Step] = true
+		if item.Attempts >= firstStepMaxAttempts || !validFirstStep(item.Step, item.Herdr, item.Reason) {
+			f.dropPending(item.Step)
+			continue
+		}
+		install, enabled, err := f.usage.installID()
+		if err != nil || !enabled || install == "" {
+			return accepted, true
+		}
+		sent, networkErr := f.send(ctx, install, item)
+		if sent {
+			if f.markSent(item.Step) {
+				accepted++
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			return accepted, true
+		}
+		f.noteAttemptFailed(item.Step)
+		if networkErr {
+			return accepted, true
+		}
+	}
+	return accepted, false
+}
+
+// nextPass returns the steps queued since the run began that it has not
+// tried. With none left it ends the run, under the same lock: a step queued
+// after that starts a run of its own.
+func (f *firstSteps) nextPass(stopped bool, tried map[string]bool) []firstStepPending {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var next []firstStepPending
+	if !stopped {
+		if state, ok := f.ensureInitLocked(); ok {
+			open, changed := f.windowOpenLocked(&state, f.now())
+			if changed {
+				_ = f.saveLocked(state)
+			}
+			if open {
+				next = slices.DeleteFunc(state.Pending, func(p firstStepPending) bool { return tried[p.Step] })
+			}
+		}
+	}
+	if len(next) == 0 {
+		f.cancel()
+		f.cancel = nil
+	}
+	return next
 }
 
 func (f *firstSteps) send(ctx context.Context, install string, item firstStepPending) (accepted bool, networkErr bool) {
@@ -637,7 +568,12 @@ func (f *firstSteps) dropPending(step string) {
 	}
 }
 
-func (f *firstSteps) recordOpened()       { f.record(stepOpened, "", "") }
+// recordOpened also tries the steps an earlier launch left unsent, so it is
+// for app start only: each call uses up one of their attempts.
+func (f *firstSteps) recordOpened() {
+	f.queue(stepOpened, "", "")
+	go f.flush()
+}
 func (f *firstSteps) recordConnectTried() { f.record(stepConnectTried, "", "") }
 func (f *firstSteps) recordConnectFailed(err error) {
 	f.record(stepConnectFailed, "", firstStepFailureReason(err))
@@ -653,9 +589,8 @@ func (f *firstSteps) recordAgentSeen()   { f.record(stepAgentSeen, "", "") }
 func (f *firstSteps) recordMessageSent() { f.record(stepMessageSent, "", "") }
 func (f *firstSteps) recordPushAllowed() { f.record(stepPushAllowed, "", "") }
 
-// NoteConnectTried reports that the user started pairing or adding a computer.
+// NoteConnectTried reports that the user started pairing or adding a computer:
+// the page says so when it opens the way to do it, finished or not.
 func (d *Desk) NoteConnectTried() {
-	if d != nil && d.firstSteps != nil {
-		d.firstSteps.recordConnectTried()
-	}
+	d.firstSteps.recordConnectTried()
 }

@@ -10,13 +10,13 @@ import (
 )
 
 // MCPConfig holds the command and JSON that Settings can copy. A development
-// build can name the expected path even if BinaryPresent is false. When the
-// Store alias is unavailable, both strings are empty: a direct path would
-// start the helper outside the package, so Settings disables both actions.
+// build can name the expected path even if BinaryPresent is false. Unavailable
+// says why there is nothing to copy; the other fields are then empty.
 type MCPConfig struct {
 	BinaryPath    string `json:"binaryPath"`
 	BinaryPresent bool   `json:"binaryPresent"`
 	ConfigJSON    string `json:"configJson"`
+	Unavailable   string `json:"unavailable,omitempty"`
 }
 
 func mcpBinaryName(goos string) string {
@@ -79,7 +79,9 @@ func bundledMCPBinary() (string, bool) {
 func (d *Desk) MCPConfig() MCPConfig {
 	binPath, present := mcpLauncher()
 	if binPath == "" {
-		return MCPConfig{}
+		// Only the Store build has no path to name: started by its direct path,
+		// the helper would run outside the package.
+		return MCPConfig{Unavailable: "Windows couldn't find the herdrup-mcp command. Check App execution aliases in Windows Settings, then reopen this page."}
 	}
 	return MCPConfig{
 		BinaryPath:    binPath,

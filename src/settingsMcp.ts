@@ -511,13 +511,13 @@ export class McpSettings {
       return;
     }
     const localPromise = this.api.mcpConfig().then(cfg => {
-      const unavailable = !cfg.binaryPath;
+      const unavailable = !!cfg.unavailable;
       this.current = unavailable ? null : cfg;
       this.copyConfigBtn.disabled = unavailable;
       this.copyPathBtn.disabled = unavailable;
       this.code.textContent = cfg.configJson;
       if (unavailable) {
-        this.binaryNote.textContent = "Windows couldn't find the herdrup-mcp command. Check App execution aliases in Windows Settings, then reopen this page.";
+        this.binaryNote.textContent = cfg.unavailable!;
         this.binaryNote.hidden = false;
       } else if (!cfg.binaryPresent) {
         this.binaryNote.textContent = `Binary not found at ${cfg.binaryPath} in this dev build. Build cmd/herdrup-mcp or use a packaged release.`;

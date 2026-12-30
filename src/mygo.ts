@@ -1374,14 +1374,14 @@ export interface MCPAgentTarget {
 
 /**
  * MCPConfig holds the command and JSON that Settings can copy. A development
- * build can name the expected path even if BinaryPresent is false. When the
- * Store alias is unavailable, both strings are empty: a direct path would
- * start the helper outside the package, so Settings disables both actions.
+ * build can name the expected path even if BinaryPresent is false. Unavailable
+ * says why there is nothing to copy; the other fields are then empty.
  */
 export interface MCPConfig {
   binaryPath: string;
   binaryPresent: boolean;
   configJson: string;
+  unavailable?: string;
 }
 
 /**
@@ -3356,7 +3356,10 @@ export const Desk = {
    * renames it. A name with nothing left once trimmed does nothing.
    */
   nameFolder: bind<[FolderNaming, string], void>("Desk.NameFolder", (n: FolderNaming, text: string) => [n, text]),
-  /** NoteConnectTried reports that the user started pairing or adding a computer. */
+  /**
+   * NoteConnectTried reports that the user started pairing or adding a computer:
+   * the page says so when it opens the way to do it, finished or not.
+   */
   noteConnectTried: bind<[], void>("Desk.NoteConnectTried", () => []),
   openAgentView: bind<[AgentTarget, string], AgentView>("Desk.OpenAgentView", (target: AgentTarget, token: string) => [target, token]),
   openCreation: bind<[string, string, string], void>("Desk.OpenCreation", (machineID: string, session: string, token: string) => [machineID, session, token]),

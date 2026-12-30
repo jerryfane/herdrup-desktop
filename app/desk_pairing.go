@@ -199,7 +199,6 @@ func (d *Desk) PairMachine(ctx context.Context, qrText string) (PairedMachine, e
 		return PairedMachine{}, errors.New("A pairing exchange is already in progress.")
 	}
 	defer d.pairingMu.Unlock()
-	d.firstSteps.recordConnectTried()
 	payload, err := pairing.Parse(qrText)
 	if err != nil {
 		return PairedMachine{}, err
