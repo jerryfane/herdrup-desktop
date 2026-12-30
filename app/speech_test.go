@@ -398,6 +398,40 @@ func TestDownloadVerifiedGzipRefusesWrongHashAndSize(t *testing.T) {
 	}
 }
 
+func TestPackDownloadRemovesWhatAnEarlierQuitLeftBehind(t *testing.T) {
+	dir := t.TempDir()
+	old, running := filepath.Join(dir, ".tinyasr-1.tmp"), filepath.Join(dir, ".tinyasr-2.tmp")
+	pack := filepath.Join(dir, "en.tzf")
+	for _, path := range []string{old, running, pack} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * tinyASRDownloadTimeout)
+	for _, path := range []string{old, pack} {
+		if err := os.Chtimes(path, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	missing := tinyASRFile{Name: "vad.onnx", URL: srv.URL + "/vad.onnx.gz", Size: 1, SHA256: strings.Repeat("0", 64)}
+	store := &tinyASRPackStore{dir: dir, client: srv.Client(), vadFile: missing,
+		lookup: func(string) (tinyASRFile, string, bool) { return tinyASRFile{Name: "it.tzf"}, "it", true }}
+	store.ensureAsync("it-IT")
+	store.wg.Wait()
+
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("the abandoned partial file is still there: %v", err)
+	}
+	for _, path := range []string{running, pack} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s must stay: %v", filepath.Base(path), err)
+		}
+	}
+}
+
 func TestDictationFallsBackToWhisperUntilPackReady(t *testing.T) {
 	vadGz, vadSHA := gzipBytes(t, []byte("vad-data"))
 	packGz, packSHA := gzipBytes(t, []byte("pack-data"))
