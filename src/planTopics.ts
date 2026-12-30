@@ -49,6 +49,8 @@ export function renderPlanTopics(items: readonly PlanItem[], session: string, pr
  choices.set(card, chosen); progress.set(card, shares);
  const topics = planTopics(items);
  const going = topics.filter(topic => topic.left.length), finished = topics.filter(topic => !topic.left.length);
+ // A finished topic draws no bar, but it can get another task: that bar shrinks from full.
+ for (const topic of finished) shares.set(topic.name, 100);
  const isOpen = (key: string, usual = false) => chosen.get(key) ?? usual;
  const toggle = (key: string, className: string, open: boolean, label: string): HTMLButtonElement => {
   const press = el("button", className);
@@ -103,14 +105,15 @@ export function renderPlanTopics(items: readonly PlanItem[], session: string, pr
    box.append(...fold("finished", going.length ? `${finished.length} finished ${finished.length === 1 ? "topic" : "topics"}` : "Show them", rows));
    parts.push(box);
   }
-  // Every button is drawn anew; focus moves to its replacement (#132), or from a topic that is now
-  // finished to the line that holds it.
+  // Every button is drawn anew; focus moves to its replacement (#132), or from a line that is gone
+  // to its topic, and from a topic that is now finished to the line that holds it.
   const buttons = () => [...card.querySelectorAll<HTMLElement>("button")];
   const held = buttons().find(button => button === document.activeElement)?.dataset.key;
   card.replaceChildren(...parts);
   if (held === undefined) return;
   const drawn = buttons();
-  (drawn.find(button => button.dataset.key === held) ?? drawn.find(button => button.dataset.key === "finished") ?? drawn[0])?.focus({ preventScroll: true });
+  const next = [held, held.replace(/^done\//, "topic/"), "finished"].map(key => drawn.find(button => button.dataset.key === key)).find(Boolean) ?? drawn[0];
+  next?.focus({ preventScroll: true });
  };
  draw(); return card;
 }
