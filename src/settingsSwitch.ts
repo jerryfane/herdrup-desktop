@@ -66,10 +66,11 @@ export class SavedSwitch {
       const value = this.pending;
       try {
         await this.options.save(value);
-        this.saved = value;
+        this.saved = value; this.status.hidden = true;
         if (this.pending === value) this.pending = undefined;
       } catch (error) {
-        this.pending = undefined; this.report(error);
+        if (this.pending === value) this.pending = undefined;
+        this.report(error);
         // A failed save may have stored the value all the same (SetShareUsageCount).
         try { this.saved = await this.options.load(); } catch { /* the row already says what failed */ }
       }

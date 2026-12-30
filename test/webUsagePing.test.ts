@@ -369,6 +369,20 @@ test("a save that fails after Off was stored leaves the row on Off, with what fa
   expect([row.shows(), row.says()]).toEqual([false, "not saved"]);
 });
 
+test("a flip made while a save is failing is saved after it", async () => {
+  const site = origin(), a = site.tab();
+  site.items.set(USAGE_PING_KEY, JSON.stringify({ install: "AAAAAAAAAAAAAAAAAAAAAA" }));
+  const held = Promise.withResolvers<void>();
+  let saves = 0;
+  const row = settingsRow(a, () => ++saves === 1 ? held.promise : Promise.resolve());
+  await row.row.refresh();
+  row.flip(false);
+  row.flip(true);
+  held.reject(new Error("could not delete"));
+  await settle();
+  expect([saves, row.shows(), row.says()]).toEqual([2, true, ""]);
+});
+
 test("On saved when it is on already keeps the install ID and the day's acceptance; only Off to On makes a new ID", async () => {
   const site = origin(), a = site.tab(), b = site.tab();
   site.items.set(USAGE_PING_KEY, JSON.stringify({ off: true }));
