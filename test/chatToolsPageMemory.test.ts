@@ -687,6 +687,17 @@ test("a page in the panel runs on across A -> B -> A, and ends with the panel or
  expect([opened.length, closed.length, frames().length, frames().includes(frame)]).toEqual([2, 0, 2, true]);
  expect(toolsEl()!.all().filter(n => n.classList.contains("panel-tab-label")).map(n => n.textContent)).toEqual(["M", "Other"]);
 
+ // The answer whether a website may open comes after its chat was left: the page waits for the next visit.
+ let allow = (_: boolean) => {};
+ answers["Desk.SiteSupported"] = () => new Promise<boolean>(resolve => { allow = resolve; });
+ await show("pane-b");
+ emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID: "pane-a", tool: "browser", url: "http://localhost:5173", requestedAtMs: 65 });
+ await show("pane-a");
+ await show("pane-b");
+ allow(true);
+ await settle();
+ expect([opened.length, closed.length, frames().length, frames().includes(frame)]).toEqual([2, 0, 2, true]);
+
  // A website asked for that may not open changes nothing: the last visit comes back as it was.
  answers["Desk.SiteSupported"] = () => false;
  await show("pane-b");
