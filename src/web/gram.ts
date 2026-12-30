@@ -1539,6 +1539,18 @@ function preview(blob: Blob, kind: "image" | "text" | "audio" | "video", name: s
  dialog.showModal();
 }
 
+/** Shows a file in the page as openPlan says; `first`: its first chunk, already read. */
+async function previewFile(link: WebLink, key: string, f: WireFile, kind: Exclude<ReturnType<typeof openPlan>, "save">, first: FileChunk | undefined, state: State) {
+ if (kind === "audio" || kind === "video") { await previewMediaWithProgress(link, key, f, kind, first, state); return; }
+ preview(await fetchBlob(link, key, f.size, state.life.signal, kind === "image" ? IMAGE_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES, first, state), kind, f.name);
+}
+
+/** previewFile for a file the chat shows: a failure goes back to the chat, never to Gram's banner. */
+async function previewFromChat(...args: Parameters<typeof previewFile>) {
+ try { await previewFile(...args); }
+ catch (error) { throw error instanceof FileTooLarge ? new Error(`${args[2].name} (${displaySize(error.size)}) is too large to preview here`) : error; }
+}
+
 /** Streams an audio/video file into a Blob with an in-page progress bar and Cancel button,
  *  then plays it from an object URL (revoked on close). */
 async function previewMediaWithProgress(link: WebLink, key: string, f: WireFile, kind: "audio" | "video", first: FileChunk | undefined, state: State): Promise<void> {
@@ -2035,13 +2047,7 @@ export const gramDesk: Partial<DeskFns> = {
   try { f = fileMeta(key, state); } catch (error) { note(fileError("open", error), state); throw error; }
   const kind = openPlan(f.name, f.mime, f.size);
   if (kind === "save") { await saveFile(key); return; }
-  try {
-   if (kind === "audio" || kind === "video") {
-    await previewMediaWithProgress(link, key, f, kind, undefined, state);
-    return;
-   }
-   preview(await fetchBlob(link, key, f.size, state.life.signal, kind === "image" ? IMAGE_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES, undefined, state), kind, f.name);
-  }
+  try { await previewFile(link, key, f, kind, undefined, state); }
   catch (error) {
    note(error instanceof FileTooLarge ? `Couldn't open ${f.name} (${displaySize(error.size)}): it is too large to preview here. Save it instead.` : fileError("open", error), state);
    throw error;
@@ -2068,14 +2074,7 @@ export const gramDesk: Partial<DeskFns> = {
    downloadBlob(await fetchBlob(link, key, f.size, state.life.signal, undefined, first, state), f.name);
    return;
   }
-  try {
-   if (kind === "audio" || kind === "video") {
-    await previewMediaWithProgress(link, key, f, kind, first, state);
-    return;
-   }
-   preview(await fetchBlob(link, key, f.size, state.life.signal, kind === "image" ? IMAGE_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES, first, state), kind, f.name);
-  }
-  catch (error) { throw error instanceof FileTooLarge ? new Error(`${f.name} (${displaySize(error.size)}) is too large to preview here`) : error; }
+  await previewFromChat(link, key, f, kind, first, state);
  },
 
  /** GramAttachmentImage: a Chat image attachment as a data: URL, whether or not Gram has loaded
@@ -2213,7 +2212,7 @@ export const gramDesk: Partial<DeskFns> = {
    return { items: [], hasMore: false, unavailable: "Gram is not enabled for this shared agent." };
   }
   const pageLimit = Math.min(60, Math.max(1, limit || 24));
-  const items: GramAgentFile[] = [];
+  const items: GramAgentFile[] = [], files = new Map<string, WireFile>();
   let cursor = beforeID.trim();
   let hasMore = false;
   let nextCursor = "";
@@ -2225,7 +2224,7 @@ export const gramDesk: Partial<DeskFns> = {
   // projection), and it carries no recipient, so the guest's own uploads have no `to` to match.
   const singleAgentGuest = !isOwner && !link.access.folderID && v.memberTerminal === undefined;
   if (!singleAgentGuest && !targetName) {
-   if (!beforeID) v.gramAttachments = new Set();
+   if (!beforeID) v.gramAttachments = new Map();
    return { items: [], hasMore: false };
   }
   const target: WebGramAgentTarget = {
@@ -2259,6 +2258,7 @@ export const gramDesk: Partial<DeskFns> = {
     if (!singleAgentGuest && !webGramMessageMatchesAgent(m, target)) continue;
     const built = buildWebGramAgentFile(m.id, m.direction === AGENT_TO_OWNER, m.created_unix_ms ?? 0, info, !m.file && !!m.expired_file);
     items.push(built);
+    if (m.file) files.set(m.id, { ...m.file, name: built.name, mime: m.file.mime ?? "" });
     if (items.length >= pageLimit) {
      hasMore = i + 1 < rawMessages.length || pageHasMore;
      if (hasMore) nextCursor = m.id;
@@ -2275,9 +2275,9 @@ export const gramDesk: Partial<DeskFns> = {
   }
   const current = agentView(token);
   if (!beforeID || !current.gramAttachments) {
-   current.gramAttachments = new Set();
+   current.gramAttachments = new Map();
   }
-  for (const item of items) if (!item.expired) current.gramAttachments.add(item.id);
+  for (const [id, file] of files) current.gramAttachments.set(id, file);
   return { items, ...(nextCursor ? { nextCursor } : {}), hasMore };
  },
 
@@ -2319,19 +2319,16 @@ export const gramDesk: Partial<DeskFns> = {
  },
 
  async gramAgentFileOpen(token: string, messageID: string): Promise<void> {
-  if (!messageID.trim()) throw new Error("Invalid attachment id.");
-  const { v, link } = webAgentFileScope(token, messageID);
-  const first = await chunkOf(link, messageID, v.signal)(0);
-  const bytes = await readAllWebGramChunks(link, messageID, first, MAX_FILE_BYTES, v.signal);
-  downloadBlob(new Blob([bytes], { type: first.mime || "application/octet-stream" }), safeFileName(first.name || "attachment"));
+  const { link, file } = webAgentFileScope(token, messageID);
+  const kind = openPlan(file.name, file.mime, file.size);
+  if (kind === "save") await writeFile(link, messageID, file, BLOB_SAVE_MAX_BYTES, g);
+  else await previewFromChat(link, messageID, file, kind, undefined, g);
  },
 
- async gramAgentFileSave(token: string, messageID: string, fallbackName: string): Promise<void> {
-  if (!messageID.trim()) throw new Error("Invalid attachment id.");
-  const { v, link } = webAgentFileScope(token, messageID);
-  const first = await chunkOf(link, messageID, v.signal)(0);
-  const bytes = await readAllWebGramChunks(link, messageID, first, MAX_FILE_BYTES, v.signal);
-  downloadBlob(new Blob([bytes], { type: first.mime || "application/octet-stream" }), safeFileName(first.name || fallbackName || "attachment"));
+ // The list gave the file's name and size, so a save picker opens while the click still allows one.
+ async gramAgentFileSave(token: string, messageID: string): Promise<void> {
+  const { link, file } = webAgentFileScope(token, messageID);
+  await writeFile(link, messageID, file, BLOB_SAVE_MAX_BYTES, g);
  },
 };
 
@@ -2383,14 +2380,13 @@ function webGramMessageMatchesAgent(
  return false;
 }
 
-function webAgentFileScope(token: string, messageID: string): { v: GuestView; link: WebLink } {
+function webAgentFileScope(token: string, messageID: string): { v: GuestView; link: WebLink; file: WireFile } {
  const v = agentView(token);
  const link = currentLink();
  if (!link) throw new Error(NOT_CONNECTED);
- if (!v.gramAttachments?.has(messageID)) {
-  throw new Error("This file is not in this agent’s shared files.");
- }
- return { v, link };
+ const file = v.gramAttachments?.get(messageID);
+ if (!file) throw new Error("This file is not in this agent’s shared files.");
+ return { v, link, file };
 }
 
 function classifyWebGramAttachment(name: string, mime: string): { mime: string; maxBytes: number; kind: "text" | "image" | "media" | "none"; supported: boolean } {
