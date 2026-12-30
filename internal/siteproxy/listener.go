@@ -63,6 +63,8 @@ type TabOptions struct {
 	// served by this TabProxy. loadID is a monotonically increasing per-tab
 	// document load number also embedded in any injected helper script.
 	OnNavigate func(tabID, path string, loadID uint64)
+	// cookieHost is the host of a public website, whose cookies may name a domain.
+	cookieHost string
 }
 
 // TabHandle is the metadata returned to the UI when a local site tab is opened.
@@ -124,7 +126,6 @@ type TabProxy struct {
 	jar            *tabCookieJar
 
 	backend Backend
-	public  *http.Transport
 	ln      net.Listener
 	srv     *http.Server
 
@@ -174,10 +175,6 @@ func NewTabProxy(backend Backend, opts TabOptions) (*TabProxy, error) {
 	if backend == nil {
 		return nil, errors.New("siteproxy: nil backend")
 	}
-	return newTabProxy(backend, nil, opts)
-}
-
-func newTabProxy(backend Backend, public *http.Transport, opts TabOptions) (*TabProxy, error) {
 	if strings.TrimSpace(opts.PaneID) == "" || strings.TrimSpace(opts.SiteID) == "" {
 		return nil, errors.New("siteproxy: pane_id and site_id are required")
 	}
@@ -216,18 +213,13 @@ func newTabProxy(backend Backend, public *http.Transport, opts TabOptions) (*Tab
 		onNavigate:     opts.OnNavigate,
 		jar:            newTabCookieJar(),
 		backend:        backend,
-		public:         public,
 		ln:             ln,
 		ctx:            ctx,
 		cancel:         cancel,
 		wsConns:        make(map[*websocket.Conn]struct{}),
 	}
 
-	if public != nil {
-		// OpenPublicTab has already validated the origin.
-		u, _ := url.Parse(upstreamOrigin)
-		p.jar.publicHost = strings.ToLower(u.Hostname())
-	}
+	p.jar.publicHost = opts.cookieHost
 
 	limitedLn := newLimitListener(ln, maxConcurrentConns)
 	p.ln = limitedLn
@@ -318,10 +310,6 @@ func (p *TabProxy) Close() error {
 		_ = p.srv.Shutdown(shutCtx)
 		_ = p.ln.Close()
 
-		if p.public != nil {
-			p.public.CloseIdleConnections()
-			return
-		}
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer closeCancel()
 		if _, err := p.backend.CloseSite(closeCtx, p.paneID, p.siteID); err != nil {
@@ -365,10 +353,6 @@ func (p *TabProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 3. WebSocket upgrade path: browsers always send Origin (Chromium omits
 	// Sec-Fetch-Site on WebSocket upgrades, while WebKit sends same-origin).
 	if isWebSocketUpgrade(r) {
-		if p.public != nil {
-			http.Error(w, "Website previews do not support WebSockets.", http.StatusForbidden)
-			return
-		}
 		orig := strings.TrimSpace(r.Header.Get("Origin"))
 		if orig == "" || strings.EqualFold(orig, "null") || !strings.EqualFold(orig, p.origin) {
 			http.Error(w, "forbidden websocket origin", http.StatusForbidden)
@@ -568,10 +552,6 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if jarCookies := p.jar.cookieHeader(r.URL.Path, time.Now()); jarCookies != "" {
 		headers = append(headers, SiteHeader{Name: "cookie", Value: jarCookies})
 	}
-	if p.public != nil {
-		p.servePublic(reqCtx, w, r, headers, reportDoc)
-		return
-	}
 	var bodyB64 *string
 
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -619,6 +599,7 @@ func (p *TabProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		Headers:    headers,
 		BodyBase64: bodyB64,
 		Download:   isDownload,
+		Document:   isDocLoad,
 	})
 	if err != nil {
 		// A canceled request is a load the browser gave up: the old page stays.
@@ -1616,7 +1597,7 @@ func writeBackendError(w http.ResponseWriter, err error) {
 		case "site_not_found", "site_closed":
 			http.Error(w, wireErr.Message, http.StatusGone)
 			return
-		case "guest_forbidden", "guest_revoked", "owner_forbidden", "fence_denied", "federation_forbidden", "site_port_forbidden":
+		case "guest_forbidden", "guest_revoked", "owner_forbidden", "fence_denied", "federation_forbidden", "site_port_forbidden", "site_ws_unsupported":
 			http.Error(w, wireErr.Message, http.StatusForbidden)
 			return
 		case "site_body_too_large":
