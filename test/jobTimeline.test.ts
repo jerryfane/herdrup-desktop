@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { jobSince, reportLine, rowHolding, shownReports, transcriptRows } from "../src/jobTimeline";
-import { jobWords } from "../src/chatJob";
+import { jobWords, noticeWords } from "../src/chatJob";
 import type { Entry, JobRow } from "../src/interactionModel";
 
 const MIN = 60_000;
@@ -110,6 +110,16 @@ test("a service's own closing line ends its timeline, and says how", () => {
  // Another service's end is not this one's.
  expect(jobs([running, note("z", 3, "Supervised process api exited with exit code 0.")], true).map(job => [job.running, job.end])).toEqual([[true, undefined]]);
 });
+test("a note with the endings of several services ends each, and stays while one has no timeline", () => {
+ const note = (id: string, at: number, title: string, body = ""): Entry => ({ kind: "note", id, ts_ms: at * MIN, source: "other", title, body });
+ const running = (id: string, name: string) => note(id, 1, `Supervised process ${name} is still running.`), both = note("z", 3, "Supervised process web exited with exit code 0.", "Supervised process api failed with exit code 3.");
+ const all = [running("a", "web"), running("b", "api"), both];
+ expect(jobs(all, true).map(job => [job.name, job.running, jobWords(job.end!).ending])).toEqual([["web", false, "finished"], ["api", false, "failed"]]);
+ expect(rows(all, true).map(row => row.id)).toEqual(["a", "b"]);
+ expect([rowHolding(all, "z"), rowHolding(all, "z/1")]).toEqual(["a", "b"]);
+ expect(rows([running("a", "web"), both], true).map(row => row.id)).toEqual(["a", "z"]);
+ expect(noticeWords(both)).toBe("2 supervised processes ended, 1 failed");
+});
 test("a job never takes another command's name", () => {
  const names = (entries: Entry[]) => jobs(entries).map(job => job.name);
  // A note with all of the command in its title; `report` has it cut.
@@ -165,9 +175,17 @@ test("a job never takes another command's name", () => {
  // A job that said it has ended is over: the next with its label has its own step.
  const over: Entry = { kind: "note", id: "z", ts_ms: 3 * MIN, source: "other", title: "Background job job-1 (bun run test) has since ended", body: "done" };
  expect(names([run("s1", 1, "First run"), uncut("a", 2, "bun run test"), over, reply("r", 4), run("s2", 20, "Second run"), uncut("b", 21, "bun run test")])).toEqual(["First run", "Second run"]);
- // One step that starts two jobs names the first; the second does not take an older step.
+ // One step that starts two jobs names both; neither takes an older step.
  const two = step("s2", 60, "Starting both loops", "(bun run loop-a) &\n(bun run loop-b) &"), old = step("s1", 1, "Trying loop b", "bun run loop-b");
- expect(names([old, two, told("a", 61, "job-1", "bun run loop-a"), told("b", 61, "job-2", "bun run loop-b")])).toEqual(["Starting both loops", "job-2"]);
+ expect(names([old, two, told("a", 61, "job-1", "bun run loop-a"), told("b", 61, "job-2", "bun run loop-b")])).toEqual(["Starting both loops", "Starting both loops"]);
+ // What stands between the command and its "&": its own ending, a semicolon, a line break. A quote it does not end in only mentions it.
+ const sent = (command: string, line: string) => names([step("s1", 1, "Ran it before", command), step("s2", 30, "Sent it off", line), uncut("a", 31, command)])[0];
+ expect(sent("for i in 1; do sleep 9; done", "(for i in 1; do sleep 9; done;) &\necho on")).toBe("Sent it off");
+ expect(sent("bash -c 'sleep 90;'", "bash -c 'sleep 90;' &\necho on")).toBe("Sent it off");
+ expect(sent("find . -exec ls {} \\;", "find . -exec ls {} \\; &\necho on")).toBe("Sent it off");
+ expect(sent("bun run test:all", "bun run test:all \\\n &\necho on")).toBe("Sent it off");
+ expect(sent("bash -c 'sleep 90'", "echo \"bash -c 'sleep 90'\" & true")).toBe("Ran it before");
+ expect(sent("grep -c \"sleep 90\"", "echo 'grep -c \"sleep 90\"' & true")).toBe("Ran it before");
  // The same words for both starts: no doubt.
  expect(names([step("s1", 1, "Testing the relay", long), step("s2", 2, "Testing the relay", long), report("a", 3, "built", "job-1", long)])).toEqual(["Testing the relay"]);
 });

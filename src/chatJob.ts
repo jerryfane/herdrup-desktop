@@ -35,10 +35,29 @@ export function serviceEnd(entry: Entry): { name: string; end: JobEnd | null } |
  return name ? { name, end: verb === "failed" || (code && Number(code) !== 0) ? "failed" : code ? "completed" : null } : null;
 }
 
+const SERVICE_END = /^Supervised process \S+ (?:exited|failed)\b.*$/gm;
+const serviceParts = new WeakMap<Entry, readonly Entry[]>();
+/** The endings of supervised processes a note holds, each as a note of its own: omp puts those that
+ *  come together into one, a line each. */
+export function serviceEnds(entry: Entry): readonly Entry[] {
+ if (!serviceEnd(entry)) return [];
+ const known = serviceParts.get(entry);
+ if (known) return known;
+ const body = entry.body ?? "", lines = [...body.matchAll(SERVICE_END)];
+ const parts = !lines.length ? [entry] : [{ ...entry, body: body.slice(0, lines[0]!.index).trim() },
+  ...lines.map((line, i) => ({ ...entry, id: `${entry.id}/${i + 1}`, title: line[0], body: body.slice(line.index + line[0].length, lines[i + 1]?.index).trim() }))];
+ serviceParts.set(entry, parts);
+ return parts;
+}
+
 /** What a notice only the agent needed says in a line: omp's own words, without the end that leads
  *  to the text under them. */
 export function noticeWords(entry: Entry): string {
- const title = (entry.title ?? "").trim();
+ const title = (entry.title ?? "").trim(), services = serviceEnds(entry);
+ if (services.length > 1) {
+  const failed = services.filter(part => serviceEnd(part)!.end === "failed").length;
+  return `${services.length} supervised processes ended${failed ? `, ${failed} failed` : ""}`;
+ }
  if (title.startsWith("Late LSP diagnostics")) return "Code check finished";
  return `${title.replace(/:$/, "") || "Notice"}${entry.from ? ` · from ${entry.from}` : ""}`;
 }
