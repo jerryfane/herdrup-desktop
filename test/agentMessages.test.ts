@@ -78,6 +78,15 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 /** What a bubble shows of its text. */
 const shown = (node: HTMLElement) => find(node, "chat-agent-text")[0]!.all().filter(n => n.shown()).map(n => n.textContent).join("");
 
+test("a message that is only a picture is shown, and one that draws nothing says so", () => {
+ const [row] = rowsOf(note("n1", part("7", "isim", "x"))) as [AgentRow];
+ const drawn = (...inside: string[]) => {
+  const node = renderAgentMessages(row, view({ loaded: id => full(id, "![](x.png)"), markdown: () => { const box = document.createElement("div"); box.append(...inside.map(tag => document.createElement(tag))); return box; } }));
+  return [find(node, "chat-agent-text")[0]!.hidden, find(node, "chat-agent-note")[0]!.textContent];
+ };
+ expect([drawn("img"), drawn()]).toEqual([[false, ""], [true, "This message cannot be shown here."]]);
+});
+
 test("Show more reads a cut message whole, Show less folds it, and a failed read says why", async () => {
  const [row] = rowsOf(note("n1", part("7", "isim", "The start of it all…"))) as [Extract<ChatRow, { kind: "messages" }>];
  const kept = new Map<string, GitmootMessage>();
