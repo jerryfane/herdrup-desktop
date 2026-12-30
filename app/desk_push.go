@@ -242,10 +242,7 @@ func (p *mobilePush) saveOrigins(path string) {
 	p.originsWriteMu.Lock()
 	defer p.originsWriteMu.Unlock()
 	p.mu.Lock()
-	origins := make(map[string]string, len(p.originToMachine))
-	for k, v := range p.originToMachine {
-		origins[k] = v
-	}
+	origins := maps.Clone(p.originToMachine)
 	registered := maps.Clone(p.registeredTargets)
 	deviceToken := p.deviceToken
 	unknown := p.registrationsUnknown
