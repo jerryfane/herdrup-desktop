@@ -1,6 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
 
-export const MIN_HOST_GRID_FONT_SIZE = 9;
+/** The smallest terminal text, for fitting a host's grid and for the user's setting (textSize.ts). */
+export const MIN_TERMINAL_FONT_SIZE = 9;
 const FONT_STEP_EPSILON = 0.5;
 const SCROLL_EPSILON = 2;
 const FALLBACK_CELL_WIDTH_RATIO = 0.6;
@@ -34,7 +35,7 @@ export interface HostGridLayoutInput {
 /** Pure computation of the font size for a host-owned grid inside a visible
  *  container: scaled down to fit, but never below the readable limit. */
 export function computeHostGridFontSize(input: HostGridLayoutInput): number {
-  const minFont = MIN_HOST_GRID_FONT_SIZE;
+  const minFont = MIN_TERMINAL_FONT_SIZE;
   const baseFont = Math.max(minFont, input.baseFontSize);
   const curFont = Math.max(minFont, input.currentFontSize || baseFont);
   const availW = Math.max(0, input.availWidth);
@@ -138,7 +139,7 @@ export function scrollHostGridCursorIntoView(
   const padLeft = canvasPad.left + xtermPad.left;
   const padRight = canvasPad.right + xtermPad.right;
 
-  const fontSize = typeof term.options.fontSize === "number" ? term.options.fontSize : MIN_HOST_GRID_FONT_SIZE;
+  const fontSize = typeof term.options.fontSize === "number" ? term.options.fontSize : MIN_TERMINAL_FONT_SIZE;
   const cellH = screenEl && screenEl.offsetHeight > 0
     ? screenEl.offsetHeight / term.rows
     : fontSize * FALLBACK_CELL_HEIGHT_RATIO;

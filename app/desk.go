@@ -454,7 +454,6 @@ type boardWatch struct {
 type link struct {
 	id            string // machineID of the machine
 	demo          bool   // true for offline in-memory demo workspace (never saved or synced)
-	ordinaryHerdr atomic.Bool
 	agentActionID uint64 // rotated when the client or watch changes
 	// session is the herdr session the board shows. Switching it keeps the
 	// SSH connection.
@@ -1681,6 +1680,13 @@ func (d *Desk) setOrdinaryLocked(machine string, ordinary bool) {
 	d.ordinaryByMachine[machine] = ordinary
 }
 
+// ordinaryHerdr reports whether machine was last seen running ordinary herdr.
+func (d *Desk) ordinaryHerdr(machine string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.ordinaryByMachine[machine]
+}
+
 // start connects to m, replacing any current connection. The link knows
 // its profile by m's local id, and names the machine to guests by m until
 // its connection reads the profile as saved then (desk_guest_relabel.go).
@@ -1688,9 +1694,6 @@ func (d *Desk) start(m Machine, password string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{id: machineID(m), profile: m.LocalID, session: m.Session, shareLabel: inviteLabel(m)}
 	d.mu.Lock()
-	if d.ordinaryByMachine[l.id] {
-		l.ordinaryHerdr.Store(true)
-	}
 	prev := d.replaceLinkLocked(l, cancel)
 	// Gram belongs to the connection, its downloads to the machine, and the
 	// combined guest Gram ends: all of it changes with d.link, so a
@@ -1715,7 +1718,7 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 	}
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
-		d.setState(ctx, ConnState{Phase: "connecting", Machine: label, OrdinaryHerdr: l.ordinaryHerdr.Load()})
+		d.setState(ctx, ConnState{Phase: "connecting", Machine: label, OrdinaryHerdr: d.ordinaryHerdr(l.id)})
 		listed, err := d.session(ctx, l, m, password, label)
 		if ctx.Err() != nil {
 			return
@@ -1730,7 +1733,7 @@ func (d *Desk) run(ctx context.Context, l *link, m Machine, password string) {
 		if !permanent {
 			msg += fmt.Sprintf(" — retrying in %s", backoff)
 		}
-		d.setState(ctx, ConnState{Phase: "error", Machine: label, Message: msg, OrdinaryHerdr: l.ordinaryHerdr.Load()})
+		d.setState(ctx, ConnState{Phase: "error", Machine: label, Message: msg, OrdinaryHerdr: d.ordinaryHerdr(l.id)})
 		if permanent {
 			return
 		}
@@ -1874,7 +1877,6 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 					l.work.Go(func() { d.followPromptLog(wctx, l, ec) })
 				}
 				ordinary := view.UsingRemoteBridge()
-				l.ordinaryHerdr.Store(ordinary)
 				d.mu.Lock()
 				d.setOrdinaryLocked(l.id, ordinary)
 				d.mu.Unlock()

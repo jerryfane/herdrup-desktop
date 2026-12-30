@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Terminal } from "@xterm/xterm";
 import {
-  MIN_HOST_GRID_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
   applyHostGridViewport,
   computeHostGridFontSize,
   resetHostGridViewport,
@@ -56,7 +56,7 @@ describe("hostGridViewport", () => {
     });
     expect(desktop).toBe(9);
 
-    // Same 120x40 grid on a 374x420 phone area clamps at MIN_HOST_GRID_FONT_SIZE; the container scrolls.
+    // Same 120x40 grid on a 374x420 phone area clamps at MIN_TERMINAL_FONT_SIZE; the container scrolls.
     const phone = computeHostGridFontSize({
       grid: { cols: 120, rows: 40 },
       availWidth: 374,
@@ -66,7 +66,7 @@ describe("hostGridViewport", () => {
       measuredScreenWidth: 936,
       measuredScreenHeight: 650,
     });
-    expect(phone).toBe(MIN_HOST_GRID_FONT_SIZE);
+    expect(phone).toBe(MIN_TERMINAL_FONT_SIZE);
   });
 
   test("applyHostGridViewport enables scrolling and keeps bottom cursor row in view", () => {
@@ -77,7 +77,7 @@ describe("hostGridViewport", () => {
 
     expect(resizes).toEqual([{ cols: 120, rows: 40 }]);
     expect(canvas.classList.contains("host-grid-scroll")).toBe(true);
-    expect(raw.options.fontSize).toBe(MIN_HOST_GRID_FONT_SIZE);
+    expect(raw.options.fontSize).toBe(MIN_TERMINAL_FONT_SIZE);
     // Row 39 at cellH = 480/40 = 12px ends at 480px; inside 300px viewport scrollTop must be >= 180.
     expect(canvas.scrollTop).toBeGreaterThanOrEqual(180);
     expect(480).toBeLessThanOrEqual(canvas.scrollTop + canvas.clientHeight);

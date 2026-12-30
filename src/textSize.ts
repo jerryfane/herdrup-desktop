@@ -1,5 +1,7 @@
 // Swift's device-local terminal.fontSize and chat.fontSize settings. Terminal
 // zoom never changes Chat's independent scale, and neither scales the chrome.
+import { MIN_TERMINAL_FONT_SIZE } from "./hostGridViewport";
+
 export type TextSurface = "terminal" | "chat";
 const defaults = { terminal: 12.5, chat: 16 } as const;
 const sizes = { terminal: read("terminal"), chat: read("chat") };
@@ -7,7 +9,7 @@ let appScale = readAppScale();
 const listeners = new Set<() => void>();
 function bounded(surface: TextSurface, points: number) {
   if (!Number.isFinite(points)) throw new Error("Text size must be a finite number.");
-  return Math.min(24, Math.max(surface === "terminal" ? 9 : 12, points));
+  return Math.min(24, Math.max(surface === "terminal" ? MIN_TERMINAL_FONT_SIZE : 12, points));
 }
 function read(surface: TextSurface): number {
   try {
