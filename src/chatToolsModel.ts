@@ -243,6 +243,9 @@ export class PreviewHistory {
  }
 }
 
+/** A file's tab. By path: a reply's card and the server's list each give a file their own id. */
+export const fileTabId = (path: string): string => `file:${path}`;
+
 export type RememberedTab =
  | { kind: "file"; file: ChatFile }
  | { kind: "preview"; path: string }

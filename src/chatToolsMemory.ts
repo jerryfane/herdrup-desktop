@@ -1,5 +1,5 @@
 import { isSecretFilePath } from "./chatFilePolicy";
-import { classifyFileKind, inferMimeFromPath, type ChatToolName, type RememberedTab } from "./chatToolsModel";
+import { classifyFileKind, fileTabId, inferMimeFromPath, type ChatToolName, type RememberedTab } from "./chatToolsModel";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
 
 /** Per-agent right-toolbar state remembered across app restarts in Web Storage (desktop, web, Android).
@@ -83,6 +83,7 @@ function sanitizeFile(raw: unknown): ChatFile | null {
  const exists = typeof r.exists === "boolean" ? r.exists : true;
  const paneId = typeof r.paneId === "string" ? r.paneId.slice(0, 128) : "";
  const hostId = typeof r.hostId === "string" ? r.hostId.slice(0, 128) : "";
+ const otherPath = typeof r.otherPath === "string" ? stripUrlQuery(r.otherPath) : "";
  // Never persist viewToken, dataBase64, or raw file contents.
  return {
   id,
@@ -95,6 +96,7 @@ function sanitizeFile(raw: unknown): ChatFile | null {
   exists,
   paneId,
   hostId,
+  ...(otherPath && otherPath.length <= 4096 && !isSecretFilePath(otherPath) ? { otherPath } : {}),
  };
 }
 
@@ -124,9 +126,6 @@ function sanitizeTab(raw: unknown): RememberedTab | null {
  }
  return null;
 }
-
-/** A file's tab. By path: a reply's card and the server's list each give a file their own id. */
-export const fileTabId = (path: string): string => `file:${path}`;
 
 /** A tab id holds at most a path and its kind. */
 const MAX_TAB_ID = 4096 + 16;

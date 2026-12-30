@@ -3,6 +3,7 @@ import { decodeBase64, shareChatFile } from "./chatFileReader";
 import {
  chatFileFromPath,
  isSecretFilePath,
+ locateChatFile,
  openViewer as defaultOpenViewer,
  setActiveChatFileToken,
  setActiveCommentSender,
@@ -15,7 +16,6 @@ import {
  type ViewerControl,
 } from "./chatFiles";
 import { openSiteTab, type OpenSiteTabOptions, type SiteInfo } from "./liveBrowser";
-import { fileTabId } from "./chatToolsMemory";
 import { ChatToolFiles, noticeBanner } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
@@ -24,6 +24,7 @@ import {
  PreviewHistory,
  classifyFileKind,
  extractChatFilesFromEntries,
+ fileTabId,
  formatChatFileSubtitle,
  previewContentKind,
  type AttachmentSource,
@@ -583,10 +584,58 @@ export class ChatTools {
 
  private mountFileViewer(tab: Extract<PanelTab, { kind: "file" }>) {
   setActiveChatFileToken(this.viewToken);
+  if (tab.file.otherPath) {
+   this.locateFile(tab);
+   return;
+  }
   const factory = this.actions.openViewer ?? defaultOpenViewer;
   const viewer = factory(tab.file);
   tab.slot.replaceChildren(viewer.element);
-  return this.useFileViewer(tab, viewer);
+  this.useFileViewer(tab, viewer);
+ }
+
+ /** Says that the file opens until the agent's machine has told at which of its two paths it is. */
+ private locateFile(tab: Extract<PanelTab, { kind: "file" }>) {
+  const status = part("div", "tool-empty");
+  status.setAttribute("role", "status");
+  status.append(part("span", "", `Opening ${nameOf(tab.file.path)}…`));
+  const closed = new AbortController();
+  tab.viewer = { element: status, controls: () => [], onControlsChanged() {}, dispose: () => closed.abort() };
+  tab.slot.replaceChildren(status);
+  const { otherPath: _other, ...first } = tab.file;
+  void locateChatFile(tab.file, path => this.findChatFile(path)).then(found => {
+   // At neither path: the viewer of the likelier one says what is wrong.
+   if (!closed.signal.aborted) this.placeFile(tab, this.bindViewToken(found ?? first));
+  });
+ }
+
+ /** Shows `file` in `tab`, or in the tab of its own path where `tab` is. Never opens a closed panel. */
+ private placeFile(tab: Extract<PanelTab, { kind: "file" }>, file: ChatFile) {
+  const open = this.openTabs.length;
+  const place = this.ensureFileTab(file);
+  if (this.openTabs.length > open) this.openTabs.splice(this.openTabs.indexOf(tab) + 1, 0, this.openTabs.pop()!);
+  this.showFile(place, file);
+  if (place !== tab) {
+   if (this.lastNonStartId === tab.id) this.lastNonStartId = place.id;
+   if (this.activeId === tab.id) {
+    this.activeId = place.id;
+    this.setPreviewPath(file.path);
+   }
+   this.closeTab(tab.id);
+  } else {
+   this.renderHeader();
+   this.notifyTabsChanged();
+  }
+  this.syncVisiblePane();
+  this.renderFloatingControls();
+ }
+
+ private showFile(tab: Extract<PanelTab, { kind: "file" }>, file: ChatFile) {
+  tab.viewer?.dispose();
+  tab.file = file;
+  tab.title = file.title || nameOf(file.path);
+  tab.icon = kindIcon(file.kind);
+  this.mountFileViewer(tab);
  }
 
  private useFileViewer(tab: Extract<PanelTab, { kind: "file" }>, viewer: ChatFileViewer) {
@@ -600,7 +649,6 @@ export class ChatTools {
     this.renderFloatingControls();
    }
   });
-  return viewer;
  }
 
  private ensureFileTab(file: ChatFile): Extract<PanelTab, { kind: "file" }> {
@@ -727,15 +775,11 @@ export class ChatTools {
  openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
   if (isSecretFilePath(file.path)) return;
   const bound = this.bindViewToken(file);
-  const existing = this.ensureFileTab(bound);
-  existing.viewer?.dispose();
-  existing.file = bound;
-  existing.title = bound.title || nameOf(bound.path);
-  existing.icon = kindIcon(bound.kind);
-  this.mountFileViewer(existing);
+  const tab = this.ensureFileTab(bound);
+  this.showFile(tab, bound);
   this.tab = "preview";
   this.setPreviewPath(bound.path);
-  this.activateTab(existing.id, opts);
+  this.activateTab(tab.id, opts);
  }
 
  openBrowser(

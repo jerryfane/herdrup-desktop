@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { Desk, events } from "../src/mygo";
-import { fileTabId } from "../src/chatToolsMemory";
+import { fileTabId } from "../src/chatToolsModel";
 
 const G = globalThis as {
  document?: unknown;
@@ -891,6 +891,76 @@ test("secret files (.env, id_rsa, secrets.json, server.key) are hidden from star
  await expect(shareChatFile(rsaFile, new Uint8Array([1, 2, 3]))).rejects.toThrow();
 
  tools.dispose();
+});
+
+test("a file with two possible places opens its tab at once, and shows it where it is", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath, setChatFileSource } = await import("../src/chatFiles");
+ const asked = new Map<string, (there: boolean) => void>();
+ setChatFileSource({
+  stat: file => new Promise((resolve, reject) => asked.set(file.path, there => there ? resolve({ size: 1, mime: "", version: "" }) : reject(new Error("File not found on the remote host.")))),
+  readRange: async () => { throw new Error("not read here"); },
+ });
+ const answer = async (path: string, there: boolean) => { asked.get(path)!(there); asked.delete(path); await Bun.sleep(1); };
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const shown: string[] = [];
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: file => { shown.push(file.path); return { element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} }; },
+  read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
+  jump() {}, latest() {}, reuse() {}, earlier: async () => false,
+  terminalView: { element: document.createElement("div"), selectTerminal: async () => {} } as never,
+ }, { token: "t1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+ const file = (name: string) => chatFileFromPath(`shop/${name}`, { paneId: "p1", otherPath: name });
+ const tabs = () => findAll(tools.element, ".panel-tab-btn").map(t => t.dataset.filePath ?? t.parentElement?.dataset.filePath);
+ const opening = () => findAll(tools.element, ".panel-file-slot").filter(s => !s.hidden).map(s => s.text());
+ try {
+  tools.openChatFile(file("a.ts"));
+  expect(tools.element.hidden).toBe(false);
+  expect(opening()).toEqual(["Opening a.ts…"]);
+  // Another file opened meanwhile stays in front, and the tabs keep their order.
+  tools.openChatFile(chatFileFromPath("b.ts", { paneId: "p1" }));
+  await answer("shop/a.ts", false);
+  await answer("a.ts", true);
+  expect(shown).toEqual(["b.ts", "a.ts"]);
+  expect(tabs()).toEqual(["a.ts", "b.ts"]);
+  expect(tools.activeTabId).toBe(fileTabId("b.ts"));
+
+  // At its second place it already has a tab: no second one.
+  tools.openChatFile(file("a.ts"));
+  await answer("shop/a.ts", false);
+  await answer("a.ts", true);
+  expect(tabs()).toEqual(["a.ts", "b.ts"]);
+  expect(tools.activeTabId).toBe(fileTabId("a.ts"));
+
+  // At neither: the likelier one, whose viewer says what is wrong.
+  tools.openChatFile(file("gone.ts"));
+  await answer("shop/gone.ts", false);
+  await answer("gone.ts", false);
+  expect(shown.at(-1)).toBe("shop/gone.ts");
+
+  // A panel closed while the machine is asked stays closed, and holds the file when it opens again.
+  tools.openChatFile(file("c.ts"));
+  tools.close();
+  await answer("shop/c.ts", false);
+  await answer("c.ts", true);
+  expect(tools.element.hidden).toBe(true);
+  tools.toggle();
+  expect(tools.activeTabId).toBe(fileTabId("c.ts"));
+
+  // Left before the machine answered: the chat opened again asks again.
+  tools.openChatFile(file("d.ts"));
+  const count = shown.length;
+  expect(tools.rememberedTabs.at(-1)).toMatchObject({ file: { path: "shop/d.ts", otherPath: "d.ts" } });
+  tools.dispose();
+  await answer("shop/d.ts", true);
+  expect(shown.length).toBe(count);
+ } finally {
+  tools.dispose();
+  setChatFileSource(null);
+ }
 });
 
 test("a file has one tab under any id, and the active tab stays in view when the strip shrinks", async () => {

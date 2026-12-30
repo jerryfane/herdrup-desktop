@@ -1357,7 +1357,7 @@ function enqueueThumbWork(task: () => Promise<void>): void {
   thumbQueue = thumbQueue.then(task, task);
 }
 
-function observeThumbVisible(target: HTMLElement, onVisible: () => void): void {
+export function observeThumbVisible(target: HTMLElement, onVisible: () => void): void {
   if (typeof IntersectionObserver !== "function") return;
   if (!thumbObserver) {
     thumbObserver = new IntersectionObserver(entries => {
@@ -1558,8 +1558,15 @@ function previewOfficeFile(box: HTMLElement, file: ChatFile) {
   });
 }
 
+/** The kinds whose miniature is read from the file itself. */
+export function thumbnailReads(kind: ChatFileKind): boolean {
+  return kind === "pdf" || kind === "document" || kind === "slides" || kind === "sheet" || kind === "image";
+}
+
 /** Build a lightweight miniature preview for a file (used in reply cards and the start page). */
 export function thumbnail(file: ChatFile): HTMLElement {
+  // A file that can be in two places is read once its place is known.
+  const readable = file.exists && !file.otherPath;
   const box = el("div", `cf-thumb cf-thumb--${file.kind}`);
 
   if (file.kind === "pdf" || file.kind === "document" || file.kind === "slides") {
@@ -1583,12 +1590,12 @@ export function thumbnail(file: ChatFile): HTMLElement {
     }
     box.append(doc);
 
-    if (file.kind === "pdf" && file.exists) {
+    if (file.kind === "pdf" && readable) {
       const canvas = el("canvas", "cf-thumb-canvas");
       void renderPdfThumbnail(file, canvas).then(ok => {
         if (ok && box.isConnected) box.replaceChildren(canvas);
       }, err => markReadFailure(box, err));
-    } else if ((file.kind === "document" || file.kind === "slides") && file.exists) {
+    } else if ((file.kind === "document" || file.kind === "slides") && readable) {
       previewOfficeFile(box, file);
     }
     return box;
@@ -1601,7 +1608,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
       grid.append(el("span", i < 3 ? "cf-thumb-sheet-cell cf-thumb-sheet-cell--head" : "cf-thumb-sheet-cell"));
     }
     box.append(grid);
-    if (file.exists) {
+    if (readable) {
       previewOfficeFile(box, file);
     }
     return box;
@@ -1610,7 +1617,7 @@ export function thumbnail(file: ChatFile): HTMLElement {
   if (file.kind === "image") {
     box.className = `cf-thumb cf-thumb--${file.kind} cf-thumb--icon`;
     box.append(makeIconThumbGlyph("image"));
-    if (file.exists) {
+    if (readable) {
       void loadFileBytes(file).then(loaded => {
         const img = el("img", "cf-thumb-img");
         img.alt = "";
