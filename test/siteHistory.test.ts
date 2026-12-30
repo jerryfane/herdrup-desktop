@@ -475,6 +475,45 @@ describe("SiteHistory table tests", () => {
     }
   });
 
+  test("a late child report makes the visit and its reload one Back stop", () => {
+    for (const byPath of [true, false]) {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 1);
+      h.onHelperAlive(1);
+      h.onLeaving(1);
+      h.onDocLoad("/plain", 2);
+      h.onDocLoad("/plain-child.html", 3);
+      h.onFrameLoad();
+      h.onDocLoad("/plain", 4);
+      h.onFrameLoad();
+      h.onHelperAlive(4, "/plain");
+      if (byPath) h.onNestedPath("/plain-child.html"); else h.onNestedLoad(3);
+      expect(h.entries.map(e => e.path)).toEqual(["/old", "/plain"]);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/plain" });
+      expect(h.back()).toEqual({ action: "proxy", path: "/old" });
+    }
+  });
+
+  test("a frame that loads a file an earlier visit held too never becomes the page", () => {
+    for (const settled of [true, false]) {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 1);
+      h.onHelperAlive(1);
+      h.onLeaving(1);
+      h.onDocLoad("/asset.html", 2);
+      h.onDocLoad("/plain", 3);
+      h.onFrameLoad();
+      h.onDocLoad("/next", 4);
+      if (settled) h.onFrameLoad();
+      h.onDocLoad("/asset.html", 5);
+      h.onNestedPath("/asset.html");
+      expect(h.entries.map(e => e.path)).toEqual(["/old", "/plain", "/next"]);
+      expect(h.reload()).toEqual({ action: "proxy", path: "/next" });
+    }
+  });
+
   test("Reload keeps the delayed parent after a helperless visit and a fast child", () => {
     for (const childFirst of [true, false]) {
       const h = new SiteHistory();
