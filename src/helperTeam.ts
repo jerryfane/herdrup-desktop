@@ -42,7 +42,7 @@ export function helperTeams(entries: Entry[], agents: readonly TranscriptSubagen
   const helper = open.helpers.find(one => one.name === message.from);
   if (helper) { helper.messages.push(said); continue; }
   // omp names a helper's helper "Parent.Child".
-  const status = agents.findLast(agent => agent.id === message.from || agent.id.endsWith(`.${message.from}`))?.status;
+  const status = (agents.findLast(agent => agent.id === message.from) ?? agents.findLast(agent => agent.id.endsWith(`.${message.from}`)))?.status;
   open.helpers.push({ name: message.from, messages: [said], ...(status ? { status } : {}) });
  }
  return { rows, entries: held.size ? entries.filter(entry => !held.has(entry)) : entries, holders };
