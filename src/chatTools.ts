@@ -15,7 +15,7 @@ import {
  type ViewerControl,
 } from "./chatFiles";
 import { openSiteTab, type OpenSiteTabOptions, type SiteInfo } from "./liveBrowser";
-import { ChatToolFiles } from "./chatToolFiles";
+import { ChatToolFiles, noticeBanner } from "./chatToolFiles";
 import { ChatToolPrompts } from "./chatToolPrompts";
 import type { ChatToolTerminals } from "./chatToolTerminals";
 import { mountToolsDivider } from "./chatToolsDivider";
@@ -1803,20 +1803,10 @@ export class ChatTools {
   }
   const path = s.attachment?.name ?? s.path;
 
-  const banner = part("div", "ctf-banner");
-  const bannerText = part("span", "ctf-banner-text");
-  banner.setAttribute("role", "alert");
-  banner.hidden = true;
-  banner.append(bannerText);
+  const banner = noticeBanner();
+  tab.viewer.show(path, s.file, { onLinkProblem: banner.show });
 
-  tab.viewer.show(path, s.file, {
-   onLinkProblem: problem => {
-    bannerText.textContent = problem;
-    banner.hidden = !problem;
-   },
-  });
-
-  tab.slot.replaceChildren(banner, tab.viewer.element);
+  tab.slot.replaceChildren(banner.element, tab.viewer.element);
   if (this.activeId === tab.id) {
    this.renderFloatingControls();
   }

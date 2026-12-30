@@ -340,11 +340,15 @@ func (d *Desk) gramDownload(ctx context.Context, l *link, epoch int, id, key str
 		}
 		g := d.gramFor(l)
 		g.mu.Lock()
-		if g.flights[key] == f {
+		now := g.flights[key]
+		if now == f {
 			delete(g.flights, key)
 		}
 		g.mu.Unlock()
 		close(f.done)
+		if now != nil && now != f {
+			return // Given up, and asked for again since: the progress shown is the new one's.
+		}
 		state := "done"
 		if f.err != nil {
 			state = "failed"

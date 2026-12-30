@@ -22,7 +22,7 @@ export function terminalsSupported(scope: Scope | null | undefined): boolean {
 export function emptyRosterNewTerminal(scope: Scope, onCreate: () => void): HTMLElement | null {
   if (!deskOffers("openCreation", "createTerminal") || !terminalsSupported(scope)) return null;
   const wrap = el("div", "empty-line-actions");
-  const btn = el("button", "empty-line-action", "New terminal");
+  const btn = el("button", "button-secondary button-compact", "New terminal");
   btn.type = "button";
   btn.dataset.testid = "empty-roster-new-terminal";
   btn.onclick = onCreate;

@@ -712,7 +712,7 @@ test("a label the host refuses or never answers ends neither start, and a named 
    const desk = await connected(h.relay);
    try {
     await createDesk.openCreation(`owner:${h.relay.hostID}`, "", "c1");
-    expect(await createDesk.createAgent("c1", "", "omp", "", "Board Pack")).toEqual({ phase: "started", paneID: "p8", name: "board-pack", message: "Agent started, but its label could not be set" });
+    expect(await createDesk.createAgent("c1", "", "omp", "", "Board Pack")).toEqual({ phase: "started", paneID: "p8", name: "board-pack", message: "Agent started, but its label was not confirmed" });
     await createDesk.closeCreation("c1");
     await createDesk.openCreation(`owner:${h.relay.hostID}`, "", "c2");
     expect(await createDesk.createTerminal("c2")).toMatchObject({ phase: "started", terminal: { paneID: "p8", label: "Terminal" }, message: "" });

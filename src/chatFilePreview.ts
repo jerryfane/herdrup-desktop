@@ -73,14 +73,16 @@ function formatted(text: string, onLinkProblem?: (problem: string) => void) {
   pre.replaceWith(host);
  }
  prepareMarkdownTables(body, { scroller: "chat-table", frame: "chat-table-frame", number: "chat-table-number", gain: "chat-table-gain" });
+ let press = 0;
  body.addEventListener("click", event => {
   const link = (event.target as Element).closest("a");
   if (!link) return;
   event.preventDefault();
   const href = link.getAttribute("href")?.trim();
-  if (!href || !/^https?:\/\//i.test(href)) return;
+  if (!href || !/^(?:https?:\/\/|mailto:)/i.test(href)) return;
+  const mine = ++press;
   onLinkProblem?.("");
-  void Desk.openExternalURL(href).catch(error => onLinkProblem?.(errorText(error)));
+  void Desk.openExternalURL(href).catch(error => { if (mine === press) onLinkProblem?.(errorText(error)); });
  });
  scroller.append(body);
  return scroller;

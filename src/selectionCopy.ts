@@ -76,19 +76,27 @@ export function selectedTextIn(container: Node, selection?: Selection | null): s
  return null;
 }
 
+/** Keys pressed so far, anywhere: a key may go to another element than the one whose menu opens. */
+let keys = 0, counted: Window | null = null;
+function countKeys(): void {
+ if (counted === window) return;
+ counted = window;
+ window.addEventListener("keydown", () => { keys++; }, true);
+}
+
 /** Reads the selection a message menu should copy. Browsers on macOS select the word under the
  *  pointer between a right press and its `contextmenu` event, so only a selection that was
  *  already there at the press counts. A key opens the menu without a press. */
 export function menuSelectionReader(element: HTMLElement): () => string | null {
- let press: { text: string | null } | null = null;
+ countKeys();
+ let press: { text: string | null; keys: number } | null = null;
  element.addEventListener("pointerdown", event => {
   // A plain left press starts a selection, it doesn't open the menu: a key may do that next.
   const selects = event.pointerType === "mouse" && event.button === 0 && !event.ctrlKey;
-  press = selects ? null : { text: selectedTextIn(element) };
+  press = selects ? null : { text: selectedTextIn(element), keys };
  }, true);
- element.addEventListener("keydown", () => { press = null; }, true);
  return () => {
-  const before = press;
+  const before = press?.keys === keys ? press : null;
   press = null;
   const now = selectedTextIn(element);
   return before && before.text !== now ? null : now;

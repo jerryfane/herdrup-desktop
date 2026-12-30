@@ -227,10 +227,12 @@
  display: none;
 }
 
+/* The last row stays clear of the panel's round corner, as a shell's does. */
 .ctt-slot > .terminal-surface {
  --pane-header-inset: 0px;
  bottom: 0;
  padding-top: 0;
+ padding-bottom: 8px;
 }
 
 .ctt-shell-canvas {

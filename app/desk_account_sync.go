@@ -1248,10 +1248,12 @@ func (d *Desk) syncPass(ctx context.Context, round account.Round, push, voice bo
 		}
 		// The share writes it took are settled now: none goes again, and
 		// the account is known to hold them, whatever the rest of the round.
-		if err := d.settleShareWrites(ctx, acct, out.applied); err != nil {
-			return part, err
+		// The rest of the answer is settled even if they could not be.
+		shareErr := d.settleShareWrites(ctx, acct, out.applied)
+		if err := d.settleSend(ctx, acct, history, sent, &out); shareErr == nil {
+			shareErr = err
 		}
-		return part, d.settleSend(ctx, acct, history, sent, &out)
+		return part, shareErr
 	}
 	for len(queue) > 0 {
 		part := queue[0]

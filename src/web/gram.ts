@@ -22,7 +22,7 @@ import { agentName } from "../gramText";
 import { expireSaved, ownerAgents, ownerSavedCopies, type OwnerSavedGram, senderMachine, senderName, withSaved } from "./gramOwner";
 import { ownerCall, OwnerRefusedError, type OwnerLink } from "./ownerLink";
 import { SavedStore } from "./gramSaved";
-import { GuestError, HerdrAPIError } from "../webguest/errors";
+import { GuestError, HerdrAPIError, revoked } from "../webguest/errors";
 import { paneAttachmentPrompt } from "../chatAttachments";
 import { confirmGuestList } from "./guestList";
 import { type FolderGramMember, folderGramMembers, folderGramRecipient, sameFolderScope } from "../folderGram";
@@ -393,10 +393,10 @@ async function refreshFolderMembers(state: State, link: WebLink): Promise<void> 
 /** A guest's failed Gram read: when it says the share is revoked, its Gram is withdrawn now and its
  *  watch ends (true). */
 function withdrawnRevoked(state: State, error: unknown): boolean {
- if (state.owner || !(error instanceof GuestError) || error.kind !== "revoked") return false;
+ if (state.owner || !(error instanceof GuestError && error.kind === "revoked" || apiCode(error) === "guest_revoked")) return false;
  state.revoked = true;
  const entry = hubEntryFor(state);
- if (entry) { entry.error = error.message; withdrawSibling(entry); }
+ if (entry) { entry.error = revoked().message; withdrawSibling(entry); }
  else withdrawGram(state);
  state.wake?.();
  return true;

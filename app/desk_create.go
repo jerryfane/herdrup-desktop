@@ -209,7 +209,7 @@ func (d *Desk) CreateAgent(ctx context.Context, token, folder, kind, account, na
 	if label != "" {
 		if err := v.labelPane(ctx, pane.PaneID, label); err != nil {
 			log.Printf("new agent: labelling pane %s: %v", pane.PaneID, err)
-			message = "Agent started, but its label could not be set"
+			message = "Agent started, but its label was not confirmed"
 		}
 	}
 	d.mu.Lock()

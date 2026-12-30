@@ -178,7 +178,7 @@ func TestFirstStepsConnectFailedOnlyFirstAndOnlyBeforeConnected(t *testing.T) {
 }
 
 func TestFirstStepsUpdateOfExistingInstallSendsNothing(t *testing.T) {
-	for _, existingFile := range []string{"usage-ping.json", "machines.json", "identities"} {
+	for _, existingFile := range []string{"usage-ping.json", "machines.json", "identities", "prompts.json"} {
 		t.Run(existingFile, func(t *testing.T) {
 			stub, srv := newPingStub(t)
 			f, _, _ := testFirstSteps(t, srv.URL+"/v1/first-step")
@@ -452,7 +452,6 @@ func TestFirstStepURLGate(t *testing.T) {
 	savedSmoke, savedRelease, savedInTest := smoke, release, inTest
 	t.Cleanup(func() { smoke, release, inTest = savedSmoke, savedRelease, savedInTest })
 	t.Setenv("HERDRUP_FIRST_STEP_URL", "")
-	t.Setenv("HERDRUP_REF_STATE", "")
 	t.Setenv("HERDRUP_NO_TELEMETRY", "")
 	t.Setenv("GITHUB_ACTIONS", "")
 	t.Setenv("CI", "")

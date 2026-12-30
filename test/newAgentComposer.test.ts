@@ -346,7 +346,7 @@ async function startInPage(start: FakeElement, done: () => boolean) {
 test("a started agent whose label wasn't set opens, with a notice saying so", async () => {
   useStorage(() => pageStorage); store.clear();
   desk();
-  handlers["Desk.CreateAgent"] = () => ({ phase: "started", paneID: "p9", name: "board-pack", message: "Agent started, but its label could not be set" });
+  handlers["Desk.CreateAgent"] = () => ({ phase: "started", paneID: "p9", name: "board-pack", message: "Agent started, but its label was not confirmed" });
   const c = await compose("dev@d:22");
   const body = (globals.document as FakeDocument).body;
   const notices = () => body.all().find(n => n.id === "notices")?.text() ?? "";
@@ -354,7 +354,7 @@ test("a started agent whose label wasn't set opens, with a notice saying so", as
   await startInPage(c.start, () => notices() !== "");
   expect(opened).toHaveLength(1);
   expect(body.contains(c.dialog)).toBe(false);
-  expect(notices()).toContain("Agent started, but its label could not be set");
+  expect(notices()).toContain("Agent started, but its label was not confirmed");
   // Its dismiss timer reads `document` 5 s later, in another test file; off the page it returns early.
   body.replaceChildren();
 });

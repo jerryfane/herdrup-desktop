@@ -6,6 +6,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,6 +61,28 @@ func TestOpeningTwoLinksAtOnceDoesNotFreeze(t *testing.T) {
 	}
 	if !inherited() {
 		t.Error("the switch was not restored for this app's own WebKit")
+	}
+}
+
+// The speech helper starts while this app's own WebKit may start a process too.
+func TestAProgramWeStartDoesNotGetOurSandboxSwitch(t *testing.T) {
+	has := func() bool {
+		return slices.ContainsFunc(childEnv(), func(v string) bool { return strings.HasPrefix(v, webkitSandboxOff+"=") })
+	}
+	unsetSandboxSwitch(t)
+	fakeBubblewrap(t, "exit 1")
+	fitWebKitSandbox()
+	if has() {
+		t.Error("the program would run with our switch")
+	}
+	if os.Getenv(webkitSandboxOff) != "1" {
+		t.Error("the switch is gone for this app's own WebKit")
+	}
+	unsetSandboxSwitch(t)
+	t.Setenv(webkitSandboxOff, "1")
+	fitWebKitSandbox()
+	if !has() {
+		t.Error("the user's own value was dropped")
 	}
 }
 

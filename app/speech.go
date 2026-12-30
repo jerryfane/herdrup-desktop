@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -183,9 +182,7 @@ func (d *Dictation) launch(token string, plan dictationPlan, extraEnv []string, 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, path, args...)
-	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
-	}
+	cmd.Env = append(childEnv(), extraEnv...)
 	// The helper's stderr is model diagnostics; all actionable errors arrive as
 	// structured events. Never retain audio or recognized text in a diagnostic log.
 	cmd.Stderr = io.Discard
@@ -199,7 +196,7 @@ func (d *Dictation) launch(token string, plan dictationPlan, extraEnv []string, 
 		cancel()
 		return err
 	}
-	if err := withoutWebKitSandboxOff(cmd.Start); err != nil {
+	if err := cmd.Start(); err != nil {
 		cancel()
 		control.Close()
 		if plan.engine == voiceEngineOpenRouter {

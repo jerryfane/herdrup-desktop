@@ -488,7 +488,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
    options.setAttribute("aria-label", fieldQuestion(field));
   }
   const items: { row: HTMLButtonElement; value: string; letter: string }[] = [];
-  const item = (row: HTMLButtonElement, value: string, letter: string, checked: boolean, pick: () => void) => {
+  const item = (row: HTMLButtonElement, value: string, letter: string, checked: boolean, pick: () => void, other = false) => {
    row.setAttribute("role", role);
    row.setAttribute("aria-checked", String(checked));
    const letterEl = el("span", "ask-form-letter", letter);
@@ -513,7 +513,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
      event.preventDefault();
      if (!field.multi) {
       if (!checked) {
-       if (value === "") { pick(); return; }
+       if (other) { pick(); return; }
        set(chooseOption(field, draftOf(field), value));
       }
       next();
@@ -580,7 +580,7 @@ export function askFormCard(input: AskFormCardInput): HTMLElement[] {
     const text = el("span", "ask-form-option-text");
     text.append(el("span", "ask-form-option-label", "Something else"));
     row.append(text);
-    item(row, "", otherLetter, false, () => { set(chooseOther(field, draftOf(field))); state.focusOption = null; state.focusOther = input.surface; state.version++; input.changed(); });
+    item(row, "", otherLetter, false, () => { set(chooseOther(field, draftOf(field))); state.focusOption = null; state.focusOther = input.surface; state.version++; input.changed(); }, true);
     options.append(row);
    } else {
     // 6B-2: underline-only field aligned strictly to the option-title column (0px delta).

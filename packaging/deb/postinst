@@ -7,6 +7,9 @@ if [ "$1" = "configure" ] && [ -f "$APP_PROFILE" ]; then
     # AppArmor or with an older parser (pre-abi/4.0) do not restrict user
     # namespaces, so a parse failure must not break package installation.
     if command -v apparmor_parser >/dev/null 2>&1 && (aa-enabled --quiet 2>/dev/null || [ -d /sys/kernel/security/apparmor ]); then
-        apparmor_parser -r -T -W "$APP_PROFILE" 2>/dev/null || true
+        if ! problem=$(apparmor_parser -r -T -W "$APP_PROFILE" 2>&1) &&
+            [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            echo "herdrup: its AppArmor profile was not loaded, so web pages run without their sandbox: $problem" >&2
+        fi
     fi
 fi

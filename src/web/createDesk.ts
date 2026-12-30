@@ -393,7 +393,7 @@ export const createDesk = {
    if (label !== "") {
     try { await labelPane(v, pane.id, label); } catch (error) {
      console.warn(`new agent: labelling pane ${pane.id}:`, error);
-     message = "Agent started, but its label could not be set";
+     message = "Agent started, but its label was not confirmed";
     }
    }
    return { phase: "started", paneID: agent.pane_id ?? "", name, message };

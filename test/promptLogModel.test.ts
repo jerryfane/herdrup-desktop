@@ -661,9 +661,13 @@ test("unsupported peers are skipped until re-probe interval or saved-machine sta
 
   // A saved-machine reachability change clears the cached unsupported entry immediately.
   const prevSaved = [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "offline" }];
-  const nextSaved = [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "online" }];
+  const nextSaved = [{ profileID: "pi-burj", savedState: "coordinated", federationReachability: "reachable" }];
   const cleared = clearReconnectedUnsupportedPeers(unsupported, prevSaved, nextSaved);
   expect(cleared.cleared).toEqual(["pi-burj"]);
+  // One that goes offline is not asked again: it would only add a read error.
+  const gone = clearReconnectedUnsupportedPeers(unsupported, nextSaved, prevSaved);
+  expect(gone.cleared).toEqual([]);
+  expect(gone.map.has("pi-burj")).toBe(true);
   expect(selectRefreshMachines(all, cleared.map, t0 + 1_000).map(m => m.alias)).toEqual(["", "pi", "pi-burj"]);
 
   // Once the upgraded peer succeeds, it is removed from unsupportedPeers.

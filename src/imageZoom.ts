@@ -68,7 +68,8 @@ export function attachImageZoom(
   // `offsetWidth/Height` is the fitted (untransformed) size.
   const fitted = { width: image.offsetWidth, height: image.offsetHeight };
   const room = { width: rect.width, height: rect.height, restX: at.x - rect.left - rect.width / 2, restY: at.y - rect.top - rect.height / 2 };
-  return { stage: room, fitted, max: maxZoom(fitted, { width: image.naturalWidth, height: image.naturalHeight }) };
+  // The picture itself is what is drawn inside its border.
+  return { stage: room, fitted, max: maxZoom({ width: image.clientWidth, height: image.clientHeight }, { width: image.naturalWidth, height: image.naturalHeight }) };
  };
  const point = (event: { clientX: number; clientY: number }) => {
   const at = rest();

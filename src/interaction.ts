@@ -2992,6 +2992,7 @@ class Detail {
    canType: caps.canType,
    canList: caps.canList,
    canCreate: caps.canCreate,
+   refreshList: scope => refreshTerminals(scope, { force: true }),
    reconnectAgent: () => { this.streamReconnectAttempts = 0; void this.reconnectTerminal(); },
    expandAgent: () => void this.chooseMode("terminal"),
    onActiveChange: (opts) => { this.placeTerminal(opts); this.renderStatus(); this.relayout(); },
@@ -5697,15 +5698,12 @@ class Detail {
   let metaLinkUrl: string | null = null;
   meta.append(metaSummary, metaContext);
   const notice = el("p", "ci-sheet-notice"); notice.hidden = true;
-  // Why the last pressed link did not open, shown in place of the check's own notice until a link
-  // is pressed again.
-  let linkProblem = "", checkNotice = "";
-  const drawNotice = () => {
-   notice.textContent = linkProblem || checkNotice;
-   notice.hidden = !notice.textContent;
-  };
+  // Why the last pressed link did not open, until a link is pressed again.
+  const linkNotice = el("p", "ci-sheet-notice"); linkNotice.hidden = true;
+  let linkPress = 0;
+  const draw = (at: HTMLElement, text: string) => { at.textContent = text; at.hidden = !text; };
   const jobsList = el("section", "ci-sheet-jobs");
-  body.append(meta, notice, jobsList);
+  body.append(meta, notice, linkNotice, jobsList);
   dialog.append(header, body);
   let lastSnapshot: TranscriptCiCheck = initial;
   let lastSig = "";
@@ -5721,12 +5719,12 @@ class Detail {
     event.preventDefault();
     const targetUrl = link.getAttribute("href");
     if (!targetUrl) return;
-    linkProblem = "";
-    drawNotice();
+    const press = ++linkPress;
+    draw(linkNotice, "");
     void Desk.openExternalURL(targetUrl).catch(e => {
-     linkProblem = errorText(e);
-     drawNotice();
-     notice.scrollIntoView({ block: "nearest" });
+     if (press !== linkPress) return;
+     draw(linkNotice, errorText(e));
+     linkNotice.scrollIntoView({ block: "nearest" });
     });
    };
    return link;
@@ -5770,8 +5768,7 @@ class Detail {
   const renderSnapshot = (check: TranscriptCiCheck, omitted = false, isChecking = false) => {
    if (!omitted) lastSnapshot = check;
    const view = describeCiCheck(check, { isChecking, omitted });
-   checkNotice = view.sheetNotice ?? "";
-   drawNotice();
+   draw(notice, view.sheetNotice ?? "");
    const sig = JSON.stringify([check, omitted, view.checking]);
    if (sig === lastSig) {
     sheet.hasLiveJob = lastHasLiveJob;

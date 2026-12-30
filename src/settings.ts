@@ -721,11 +721,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     if (machines.status === "rejected") federationError = String(machines.reason);
     if (saved.status === "rejected") report(saved.reason);
     guests.setMachines(name(), statuses, peers);
-    onChatShowDetailsChanged(show => {
-    const toggle = index.querySelector<HTMLInputElement>("#settings-show-details");
-    if (toggle) toggle.checked = show;
-  });
-  renderIndex(); renderPage();
+    renderIndex(); renderPage();
   }
   events.machineStatusChanged.on(next => {
     if (!visible || share) return;

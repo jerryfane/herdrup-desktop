@@ -1,5 +1,5 @@
 /* Only the detail makes room. The machine sidebar and the window's split remain untouched. */
-.tools-divider { position: absolute; z-index: 8; right: calc(var(--tools-width) - 5px); top: 28px; bottom: 28px; width: 10px; cursor: col-resize; touch-action: none; display: grid; place-items: center; }
+.tools-divider { position: absolute; z-index: 8; right: calc(var(--tools-width) - 5px); top: 28px; bottom: calc(28px - var(--home-inset, 0px)); width: 10px; cursor: col-resize; touch-action: none; display: grid; place-items: center; }
 .tools-divider::after { content: ""; width: 3px; height: 40px; background: var(--color-text-faint); opacity: .42; border-radius: 999px; }
 .tools-divider:is(:hover, :focus-visible)::after, .sidebar-resizing .tools-divider::after { opacity: 1; }
 .chat-tools[hidden] + .tools-divider,
