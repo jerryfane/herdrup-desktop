@@ -668,9 +668,10 @@ export class ChatTools {
   if (tab?.kind !== "site") return;
   if (host === null && siteId && siteId === tab.siteId) tab.homePort = port;
   // A local site other than the tab's own, typed into its address bar. The port tells them apart: a
-  // server that starts again there gets a new id.
+  // server that starts again there gets a new id. The id does until the tab's own site has shown.
   const home = tab.port ?? tab.homePort;
-  const other = host === null && port && home && port !== home ? `localhost:${port}` : "";
+  const own = home ? port === home : !tab.siteId || siteId === tab.siteId;
+  const other = host === null && port && !own ? `localhost:${port}` : "";
   tab.showingOtherSite = host !== null || other !== "";
   tab.title = host || other || tab.label || (tab.port ? `localhost:${tab.port}` : "Website");
   this.renderHeader();

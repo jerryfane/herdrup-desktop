@@ -279,8 +279,8 @@ func (s *tinyASRPackStore) ensureAsync(locale string) {
 	}()
 }
 
-// removeAbandoned deletes the partial files of downloads the app was quit in, once per app
-// start. No running download is as old as its own time limit.
+// removeAbandoned deletes the partial files of downloads the app was quit in, at the first
+// dictation after an app start. No running download is as old as its own time limit.
 func (s *tinyASRPackStore) removeAbandoned() {
 	partial, _ := filepath.Glob(filepath.Join(s.dir, tinyASRPartialPattern))
 	for _, path := range partial {

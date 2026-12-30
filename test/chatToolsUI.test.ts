@@ -1235,6 +1235,12 @@ test("a running site's card shows that site again after another port was typed i
  report!(null, 9000, "s3");
  agentOpens();
  expect(opened).toEqual(["s1", "s1", "s2", "s2"]);
+ // One whose site was gone before it showed has another site in its place.
+ const gone = () => tools.openBrowser({ siteId: "s5" });
+ gone();
+ report!(null, 3000, "s1");
+ gone();
+ expect(opened.slice(4)).toEqual(["s5", "s5"]);
  tools.dispose();
 });
 
