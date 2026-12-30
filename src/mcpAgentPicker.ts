@@ -107,12 +107,6 @@ export class McpAgentPicker {
     return this.selected;
   }
 
-  setQuery(q: string): void {
-    this.query = q;
-    if (this.searchInput) this.searchInput.value = q;
-    this.renderList();
-  }
-
   setDisabled(disabled: boolean): void {
     this.disabled = disabled;
     if (this.searchInput) this.searchInput.disabled = disabled;

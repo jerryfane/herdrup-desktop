@@ -1,4 +1,4 @@
-import type { Token, Tokens } from "marked";
+import type { Tokens } from "marked";
 import type { DirectiveToken } from "./chatDirectives";
 
 // Pure parser (no DOM) from a `:::chart` DirectiveToken to a typed ChartModel, following
@@ -398,25 +398,4 @@ export function parseChartDirective(token: DirectiveToken): ChartParseResult {
       tableMarkdown: buildTableMarkdown(table),
     },
   };
-}
-
-/** Walks a marked token tree in document order and returns the first `:::chart` DirectiveToken. */
-export function findFirstChartDirective(tokens: Token[]): DirectiveToken | null {
-  for (const token of tokens) {
-    if (token.type === "chatDirective") {
-      const dir = token as unknown as DirectiveToken;
-      if (dir.name === "chart") return dir;
-      const nested = findFirstChartDirective(dir.tokens);
-      if (nested) return nested;
-    } else if ("tokens" in token && Array.isArray(token.tokens)) {
-      const nested = findFirstChartDirective(token.tokens as Token[]);
-      if (nested) return nested;
-    } else if (token.type === "list") {
-      for (const item of (token as Tokens.List).items) {
-        const nested = findFirstChartDirective(item.tokens);
-        if (nested) return nested;
-      }
-    }
-  }
-  return null;
 }

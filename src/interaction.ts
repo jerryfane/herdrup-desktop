@@ -2927,7 +2927,6 @@ class Detail {
  }
  applyScopeDirs(dirs: readonly string[]) {
   this.latestScopeDirs = [...dirs];
-  if (this.view) this.view.scopeDirs = this.latestScopeDirs;
   this.toolTerminals?.setScopeDirs(this.latestScopeDirs);
  }
  private toolTerminalCapabilities() {
@@ -3185,10 +3184,10 @@ class Detail {
  private restoreRememberedTools(key: string) {
   if (!this.toolsToggle || this.sidebar || !this.isChatOnScreen()) return;
   if (this.tools && !this.tools.element.hidden) return;
-  const narrow = this.toolsWouldOverlay(this.tools);
-  const plan = toolMemory.planRestore(key, { hasPendingRequest: false, narrow });
+  if (this.toolsWouldOverlay(this.tools)) return;
+  const plan = toolMemory.planRestore(key);
   // A manual close lasts for this visit, including mode changes and returning from Settings.
-  if (narrow || (plan.kind !== "open" && (this.toolsDismissed || !keepChatToolsOpen()))) return;
+  if (plan.kind !== "open" && (this.toolsDismissed || !keepChatToolsOpen())) return;
   this.suppressToolFocus = true;
   try {
    const tools = this.chatTools();

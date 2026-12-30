@@ -58,13 +58,12 @@ export interface TranscriptCapabilities {
 export function chatAvailableFor(
  harness: string,
  guest: boolean,
- viewCaps: TranscriptCapabilities | boolean | undefined,
+ caps: TranscriptCapabilities | undefined,
  guestChat: ({ available: boolean } & TranscriptCapabilities) | null | undefined,
  chatUnsupported = false,
 ): boolean {
  if (!guest && chatUnsupported) return false;
  if (ompHarness(harness)) return !guest || !!guestChat?.available;
- const caps: TranscriptCapabilities | undefined = typeof viewCaps === "boolean" ? { transcriptAgy: viewCaps } : viewCaps;
  if (agyHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptAgy) : !!caps?.transcriptAgy;
  if (claudeHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptClaude) : !!caps?.transcriptClaude;
  if (codexHarness(harness)) return guest ? (!!guestChat?.available && !!guestChat?.transcriptCodex) : !!caps?.transcriptCodex;

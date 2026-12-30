@@ -1,12 +1,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { Marked } from "marked";
-import { chatDirectiveExtension, withChartCollector } from "../src/chatDirectives";
+import { Marked, type Token, type Tokens } from "marked";
+import { chatDirectiveExtension, withChartCollector, type DirectiveToken } from "../src/chatDirectives";
 import { chatMathExtension } from "../src/chatMath";
 import { chatReplyImageExtension } from "../src/chatReplyImage";
 import {
-  findFirstChartDirective,
   isDateOrMonthLabel,
   parseChartDate,
   parseChartDirective,
@@ -17,6 +16,27 @@ import { hydrateVisualDirectives, parseStatItem, parseStepPrefix } from "../src/
 import corpus from "./fixtures/chat-visuals-cases.json";
 
 const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension);
+
+/** The first `:::chart` directive in document order. */
+function findFirstChartDirective(tokens: Token[]): DirectiveToken | null {
+  for (const token of tokens) {
+    if (token.type === "chatDirective") {
+      const dir = token as unknown as DirectiveToken;
+      if (dir.name === "chart") return dir;
+      const nested = findFirstChartDirective(dir.tokens);
+      if (nested) return nested;
+    } else if ("tokens" in token && Array.isArray(token.tokens)) {
+      const nested = findFirstChartDirective(token.tokens as Token[]);
+      if (nested) return nested;
+    } else if (token.type === "list") {
+      for (const item of (token as Tokens.List).items) {
+        const nested = findFirstChartDirective(item.tokens);
+        if (nested) return nested;
+      }
+    }
+  }
+  return null;
+}
 
 describe("chat chart conformance corpus", () => {
   for (const item of corpus.cases) {

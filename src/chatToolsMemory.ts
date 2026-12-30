@@ -41,7 +41,6 @@ export interface RememberedTools {
 
 export type RestoreToolsPlan =
  | { kind: "none" }
- | { kind: "prime_only"; tab: ChatToolName; terminalID?: string; previewPath?: string; activeTabId?: string; openTabs?: readonly RememberedTab[]; width?: number; expanded?: boolean; scrollPositions?: Readonly<Record<string, number>> }
  | { kind: "open"; tab: ChatToolName; terminalID?: string; previewPath?: string; activeTabId?: string; openTabs?: readonly RememberedTab[]; width?: number; expanded?: boolean; scrollPositions?: Readonly<Record<string, number>> };
 
 function safeLocalStorage(): ToolsMemoryStorage | null {
@@ -355,11 +354,14 @@ export class ChatToolsMemory {
   try { this.storage?.removeItem(TOOL_MEMORY_STORAGE_KEY); } catch { /* ignore */ }
  }
 
- planRestore(key: string, ctx: { hasPendingRequest: boolean; narrow: boolean }): RestoreToolsPlan {
-  if (ctx.hasPendingRequest) return { kind: "none" };
+ planRestore(key: string): RestoreToolsPlan {
   const saved = this.entries.get(key);
   if (!saved || !saved.open) return { kind: "none" };
-  const extras = {
+  const hasTabs = (saved.openTabs?.length ?? 0) > 0;
+  if (saved.tab === "preview" && !saved.previewPath && !hasTabs) return { kind: "none" };
+  return {
+   kind: "open",
+   tab: saved.tab,
    ...(saved.terminalID ? { terminalID: saved.terminalID } : {}),
    ...(saved.previewPath ? { previewPath: saved.previewPath } : {}),
    ...(saved.activeTabId !== undefined ? { activeTabId: saved.activeTabId } : {}),
@@ -367,25 +369,6 @@ export class ChatToolsMemory {
    ...(saved.width !== undefined ? { width: saved.width } : {}),
    ...(saved.expanded !== undefined ? { expanded: saved.expanded } : {}),
    ...(saved.scrollPositions !== undefined ? { scrollPositions: saved.scrollPositions } : {}),
-  };
-  if (ctx.narrow) {
-   return {
-    kind: "prime_only",
-    tab: saved.tab,
-    ...extras,
-   };
-  }
-  const hasTabs = (saved.openTabs?.length ?? 0) > 0;
-  if (saved.tab === "preview" && !saved.previewPath && !hasTabs) {
-   if (saved.terminalID) {
-    return { kind: "prime_only", tab: saved.tab, terminalID: saved.terminalID };
-   }
-   return { kind: "none" };
-  }
-  return {
-   kind: "open",
-   tab: saved.tab,
-   ...extras,
   };
  }
 
