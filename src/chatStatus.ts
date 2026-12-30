@@ -94,7 +94,7 @@ export class ChatStatus {
   [...this.board.children].reverse().forEach((section, i) => section.animate(
    [{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }],
    { duration, easing: ease, delay: i * stagger, fill: "backwards" }));
-  this.board.querySelector(".chat-plan-progress-fill")?.animate([{ width: "0" }, {}], { duration: 2 * duration, easing: ease, delay: 100, fill: "backwards" });
+  for (const bar of this.board.querySelectorAll(".chat-plan-progress-fill")) bar.animate([{ width: "0" }, {}], { duration: 2 * duration, easing: ease, delay: 100, fill: "backwards" });
  }
  private shrink() {
   const { duration, ease } = SPEC.boardClose;

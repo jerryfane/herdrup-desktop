@@ -45,8 +45,8 @@ export function renderPlanTopics(items: readonly PlanItem[], session: string, pr
  if (previous?.dataset.signature === signature) return previous;
  const same = previous?.dataset.session === session ? previous : null, card = same ?? el("section", "chat-plan chat-message");
  card.dataset.signature = signature; card.dataset.session = session;
- const chosen = (same && choices.get(same)) ?? new Map<string, boolean>(), before = same && progress.get(same), now = new Map<string, number>();
- choices.set(card, chosen); progress.set(card, now);
+ const chosen = (same && choices.get(same)) ?? new Map<string, boolean>(), shares = (same && progress.get(same)) ?? new Map<string, number>();
+ choices.set(card, chosen); progress.set(card, shares);
  const topics = planTopics(items);
  const going = topics.filter(topic => topic.left.length), finished = topics.filter(topic => !topic.left.length);
  const isOpen = (key: string, usual = false) => chosen.get(key) ?? usual;
@@ -81,8 +81,8 @@ export function renderPlanTopics(items: readonly PlanItem[], session: string, pr
   const name = topic.name || "Other", open = isOpen(`topic/${topic.name}`, topic.current);
   const head = toggle(`topic/${topic.name}`, "chat-plan-heading", open, `${name}, ${left} of ${all} left`);
   const bar = el("span", "chat-plan-progress"), fill = el("span", "chat-plan-progress-fill");
-  const share = Math.round(topic.done.length / all * 100), was = before?.get(topic.name);
-  now.set(topic.name, share);
+  const share = Math.round(topic.done.length / all * 100), was = shares.get(topic.name);
+  shares.set(topic.name, share);
   fill.style.width = `${share}%`;
   if (was !== undefined && was !== share && motionMode() !== "still") {
    fill.style.width = `${was}%`;
@@ -103,11 +103,14 @@ export function renderPlanTopics(items: readonly PlanItem[], session: string, pr
    box.append(...fold("finished", going.length ? `${finished.length} finished ${finished.length === 1 ? "topic" : "topics"}` : "Show them", rows));
    parts.push(box);
   }
-  // Every button is drawn anew; focus moves to its replacement (#132).
+  // Every button is drawn anew; focus moves to its replacement (#132), or from a topic that is now
+  // finished to the line that holds it.
   const buttons = () => [...card.querySelectorAll<HTMLElement>("button")];
   const held = buttons().find(button => button === document.activeElement)?.dataset.key;
   card.replaceChildren(...parts);
-  if (held !== undefined) buttons().find(button => button.dataset.key === held)?.focus({ preventScroll: true });
+  if (held === undefined) return;
+  const drawn = buttons();
+  (drawn.find(button => button.dataset.key === held) ?? drawn.find(button => button.dataset.key === "finished") ?? drawn[0])?.focus({ preventScroll: true });
  };
  draw(); return card;
 }
