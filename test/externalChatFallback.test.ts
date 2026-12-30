@@ -352,7 +352,7 @@ test("claude recovery does not move someone already typing in the terminal, but 
  // User types in the terminal before recovery fires.
  lastTerminalOnKey!({ key: "l", domEvent: {} as KeyboardEvent });
  const recovery = activeTimers(CHAT_RECOVERY_INTERVAL_MS);
- expect(recovery.length).toBe(1);
+ expect(recovery.map(t => t.delay)).toEqual([CHAT_RECOVERY_INTERVAL_MS]);
  fireTimer(recovery[0]!);
  await settle();
 
