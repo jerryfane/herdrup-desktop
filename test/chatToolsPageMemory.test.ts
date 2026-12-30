@@ -651,6 +651,51 @@ test("same paneID on two machines never mixes, and a searched list without the a
  expect(toolTabBtn("files").getAttribute("aria-selected")).toBe("true");
 });
 
+test("a page in the panel runs on across A -> B -> A, and ends with the panel or the machine", async () => {
+ setupHandlers();
+ const opened: string[] = [], closed: string[] = [];
+ const handle = (token: string) => ({ token, url: `herdrup-page://${token}/m.html`, origin: "", entryPath: "m.html", version: "v" });
+ answers["Desk.OpenInteractivePage"] = () => { const token = `page-${opened.length}`; opened.push(token); return handle(token); };
+ answers["Desk.ResumeInteractivePage"] = (_view: unknown, _path: unknown, token: unknown) => handle(token as string);
+ answers["Desk.CloseInteractivePage"] = (token: unknown) => { closed.push(token as string); };
+ const agent = (paneID: string): AgentTarget => ({ machineID: "m1", session: "", paneID });
+ const show = async (paneID: string) => { await pageMod.selectInteraction(agent(paneID)); await settle(); };
+ const openPage = async (paneID: string) => {
+  emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID, tool: "preview", path: "/work/m.html", requestedAtMs: 50 });
+  await settle();
+ };
+ const frames = () => agentDetailEl().all().filter(n => n.tagName.toLowerCase() === "iframe");
+
+ await show("pane-a");
+ await openPage("pane-a");
+ expect(opened.length).toBe(1);
+ const frame = frames()[0]!, panel = toolsEl()!;
+ await show("pane-b");
+ expect(frames().length === 1 && frames()[0] === frame).toBe(true);
+ expect(panel.hidden).toBe(true);
+ expect(panel.className).toBe("chat-tools-kept");
+ await show("pane-a");
+ expect(frames().length === 1 && frames()[0] === frame).toBe(true);
+ expect(toolsEl() === panel).toBe(true);
+ expect(panel.hidden).toBe(false);
+ expect([opened.length, closed.length]).toEqual([1, 0]);
+
+ // Closed by hand: the panel is forgotten, so nothing runs on.
+ closePanelBtn().click();
+ await show("pane-b");
+ expect(frames().length).toBe(0);
+ expect(closed).toEqual(["page-0"]);
+
+ // At most three run on; forgetting the machine ends them.
+ for (const pane of ["pane-a", "pane-c", "pane-d", "pane-e"]) { await show(pane); await openPage(pane); }
+ await show("pane-b");
+ expect(frames().length).toBe(3);
+ clearToolMemory();
+ await settle();
+ expect(frames().length).toBe(0);
+ expect(closed.length).toBe(opened.length);
+});
+
 test("Preview tab restores open machine file via Desk.ChatFile, and skips restoring empty Preview", async () => {
  setupHandlers({
   files: {

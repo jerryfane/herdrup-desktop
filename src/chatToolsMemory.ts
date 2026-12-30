@@ -448,14 +448,21 @@ export class ChatToolsMemory {
 
 export const defaultToolMemory = new ChatToolsMemory();
 
+let afterForgetting: () => void = () => {};
+/** `run` is called after machines (or all of them) are forgotten, for what else a panel left. */
+export function onToolMemoryForgotten(run: () => void): void { afterForgetting = run; }
+
 export function clearToolMemory(): void {
  defaultToolMemory.clear();
+ afterForgetting();
 }
 
 export function removeToolMemoryMachine(machineID: string): void {
  defaultToolMemory.removeMachine(machineID);
+ afterForgetting();
 }
 
 export function pruneToolMemoryMachines(keepMachineIDs: ReadonlySet<string>, scope?: ToolMemoryScope): void {
  defaultToolMemory.pruneMachines(keepMachineIDs, scope);
+ afterForgetting();
 }

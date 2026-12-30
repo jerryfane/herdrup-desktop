@@ -1315,6 +1315,8 @@ export interface InteractivePageHandle {
   url: string;
   origin: string;
   entryPath: string;
+  /** Version changes when the entry file's content does. */
+  version: string;
 }
 
 /**
@@ -3575,6 +3577,12 @@ export const Desk = {
    * keeps it in its journal.
    */
   reportPageError: bind<[string], void>("Desk.ReportPageError", (message: string) => [message]),
+  /**
+   * ResumeInteractivePage gives a page that kept running while its chat was closed
+   * its file access back, under the token it runs with. The reopened chat's view is
+   * checked as for a new page; a Version unlike the first means the file changed.
+   */
+  resumeInteractivePage: bind<[string, string, string], InteractivePageHandle>("Desk.ResumeInteractivePage", (viewToken: string, filePath: string, pageToken: string) => [viewToken, filePath, pageToken]),
   /**
    * ReviewTranscript is ChatTranscript for one gitmoot review run's conversation
    * (herdr #698 agent.transcript review). A server without agent_transcript_review

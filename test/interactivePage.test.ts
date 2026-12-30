@@ -321,6 +321,67 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     }
   });
 
+  test("a page runs on while its chat is closed, and loads again only when its file changed", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const { chatFileFromPath } = await import("../src/chatFiles");
+    const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+    const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+    try {
+      const calls: string[] = [];
+      let version = "v1", opened = 0, readable = true;
+      const handle = (token: string) => ({ token, url: `herdrup-page://${token}/index.html`, origin: "", entryPath: "index.html", version });
+      const file = (viewToken: string) => chatFileFromPath("/work/index.html", { paneId: "w1:p1", viewToken });
+      const viewer = openInteractivePageViewer(file("view1"), {
+        viewToken: "view1",
+        runawayTimeoutMs: 0,
+        desktopBridge: {
+          async openInteractivePage(view) { calls.push(`open ${view}`); return handle(`tok${++opened}`); },
+          async resumeInteractivePage(view, _path, token) {
+            calls.push(`resume ${view} ${token}`);
+            if (!readable) throw new Error("gone");
+            return handle(token);
+          },
+          async closeInteractivePage(token) { calls.push(`close ${token}`); },
+        },
+      });
+      const settle = () => new Promise((r) => setTimeout(r, 0));
+      const frame = () => (viewer.element as unknown as FakeElement).all().find((n) => n.tagName === "iframe");
+      expect(viewer.suspend!()).toBe(false); // still loading: nothing runs yet
+      await settle();
+      const running = frame();
+      expect(viewer.suspend!()).toBe(true);
+      viewer.resume!(file("view2"));
+      await settle();
+      expect(frame()).toBe(running);
+      expect(calls).toEqual(["open view1", "resume view2 tok1"]);
+
+      viewer.suspend!();
+      version = "v2";
+      viewer.resume!(file("view3"));
+      await settle();
+      expect(frame()).not.toBe(running);
+      expect(calls.slice(2)).toEqual(["resume view3 tok1", "close tok1", "open view3"]);
+
+      viewer.suspend!();
+      readable = false;
+      viewer.resume!(file("view4"));
+      await settle();
+      expect(calls.slice(5)).toEqual(["resume view4 tok2", "close tok2", "open view4"]);
+
+      viewer.controls().find((c) => c.id === "stop")!.run();
+      expect(viewer.suspend!()).toBe(false); // stopped by hand: nothing to keep
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
+
   test("interactivePageViewer stop+reload while first load is pending mounts once and closes stale token", async () => {
     const { FakeDocument, FakeElement } = await import("./fakeDom");
     const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
@@ -355,6 +416,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
                 pending.push({ resolve });
               });
             },
+            async resumeInteractivePage() { throw new Error("not suspended"); },
             async closeInteractivePage(token) {
               closedTokens.push(token);
             },

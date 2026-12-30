@@ -199,15 +199,34 @@ export function hadKeyboardInput(): boolean {
  return lastInputWasKeyboard;
 }
 
+/** What a closed chat leaves behind while a page in its side panel runs on: the elements around the
+ *  page stay in the document, where they are, because a frame that moves loads again. */
+export interface KeptPanel {
+ element: HTMLElement;
+ body: HTMLElement;
+ viewerPane: HTMLElement;
+ /** By path. */
+ files: Map<string, { slot: HTMLElement; viewer: ChatFileViewer }>;
+}
+
+export function discardPanel(panel: KeptPanel) {
+ for (const { viewer } of panel.files.values()) viewer.dispose();
+ panel.element.remove();
+}
+
+function removeOthers(parent: HTMLElement, keep: HTMLElement) {
+ for (const child of [...parent.children]) if (child !== keep) child.remove();
+}
+
 /** Owned by one Detail. Content-centric side panel with one row of content tabs,
  *  the "Made in this chat" start page, floating item controls, and sheet mode on Android.
  *  Keeps each open tool/viewer mounted so switching tabs preserves state. */
 export class ChatTools {
- readonly element = part("aside", "chat-tools");
+ readonly element: HTMLElement;
  private readonly scrim = part("div", "panel-sheet-scrim");
  private readonly sheetHandle = part("button", "panel-sheet-handle");
  private readonly header = part("header", "panel-header");
- private readonly body = part("div", "panel-body");
+ private readonly body: HTMLElement;
  private readonly startPane = part("section", "tool-pane panel-start-pane");
  private readonly shortcuts = part("div", "panel-other-list");
  private shortcutsHaveBrowser?: boolean;
@@ -215,7 +234,11 @@ export class ChatTools {
  private readonly startBody = part("div", "panel-start-body");
  private readonly fileGrid = part("div", "panel-files-grid");
  private fileCards = new Map<string, { file: ChatFile; card: HTMLButtonElement; frame: HTMLElement; meta: HTMLElement }>();
- private readonly viewerPane = part("section", "tool-pane panel-viewer-pane");
+ private readonly viewerPane: HTMLElement;
+ /** Pages still running from the last visit, not yet asked for in this one. */
+ private readonly keptFiles: KeptPanel["files"];
+ /** Ends this panel's listeners on elements that may outlive it. */
+ private readonly listening = new AbortController();
  private readonly preview = part("section", "tool-pane");
  private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
  private readonly floatBar = part("div", "panel-float-controls");
@@ -266,7 +289,21 @@ export class ChatTools {
  private unsubSiteListChanged: (() => void) | null = null;
  private disposed = false;
 
- constructor(private readonly actions: Actions, view: AgentView, root: HTMLElement) {
+ constructor(private readonly actions: Actions, view: AgentView, root: HTMLElement, kept?: KeptPanel) {
+  this.element = kept?.element ?? part("aside", "chat-tools");
+  this.body = kept?.body ?? part("div", "panel-body");
+  this.viewerPane = kept?.viewerPane ?? part("section", "tool-pane panel-viewer-pane");
+  this.keptFiles = kept?.files ?? new Map();
+  if (kept) {
+   this.element.className = "chat-tools";
+   this.element.inert = false;
+   delete this.element.dataset.sheet; delete this.element.dataset.sheetDetent;
+   removeOthers(this.element, this.body);
+   removeOthers(this.body, this.viewerPane);
+  } else {
+   this.body.append(this.viewerPane);
+   this.element.append(this.body);
+  }
   this.viewToken = view.token;
   this.paneId = actions.paneId ?? view.paneID ?? view.token;
   this.hostId = actions.hostId ?? "";
@@ -286,7 +323,7 @@ export class ChatTools {
   this.scrim.hidden = true;
   this.scrim.setAttribute("aria-hidden", "true");
   this.scrim.onclick = () => this.close();
-  root.append(this.scrim);
+  root.insertBefore(this.scrim, kept ? this.element : null);
 
   this.sheetHandle.type = "button";
   this.sheetHandle.setAttribute("aria-label", "Resize sheet");
@@ -327,16 +364,16 @@ export class ChatTools {
   this.panels.files.append(this.files.element);
   this.panels.prompts.append(this.prompts.element);
 
+  this.body.insertBefore(this.startPane, this.viewerPane);
   this.body.append(
-   this.startPane,
-   this.viewerPane,
    this.panels.preview,
    this.panels.files,
    this.panels.prompts,
    this.panels.terminal,
    this.floatBar,
   );
-  this.element.append(this.sheetHandle, this.header, this.body);
+  this.element.insertBefore(this.sheetHandle, this.body);
+  this.element.insertBefore(this.header, this.body);
 
   this.element.addEventListener("keydown", e => {
    if (e.key === "Escape" && !e.defaultPrevented && !this.panels.terminal.contains(e.target as Node)) {
@@ -344,7 +381,7 @@ export class ChatTools {
     e.preventDefault();
     this.close();
    }
-  });
+  }, { signal: this.listening.signal });
 
   if (isAndroidApp() || document.documentElement?.classList?.contains("platform-android")) {
    this.setSheetMode(true, "half");
@@ -547,11 +584,16 @@ export class ChatTools {
 
  private mountFileViewer(tab: Extract<PanelTab, { kind: "file" }>) {
   setActiveChatFileToken(this.viewToken);
-  setActiveCommentSender(this.actions.sendComment ?? null);
   const factory = this.actions.openViewer ?? defaultOpenViewer;
   const viewer = factory(tab.file);
-  tab.viewer = viewer;
   tab.slot.replaceChildren(viewer.element);
+  return this.useFileViewer(tab, viewer);
+ }
+
+ private useFileViewer(tab: Extract<PanelTab, { kind: "file" }>, viewer: ChatFileViewer) {
+  setActiveChatFileToken(this.viewToken);
+  setActiveCommentSender(this.actions.sendComment ?? null);
+  tab.viewer = viewer;
   viewer.onControlsChanged(() => {
    if (this.activeId === tab.id) {
     const hasTopShare = !!this.header.querySelector('button[aria-label="Share"]');
@@ -568,11 +610,13 @@ export class ChatTools {
   const id = `file:${bound.id}`;
   const existing = this.openTabs.find((t): t is Extract<PanelTab, { kind: "file" }> => t.id === id && t.kind === "file");
   if (existing) return existing;
-  const slot = part("div", "panel-file-slot");
+  const kept = this.keptFiles.get(bound.path);
+  this.keptFiles.delete(bound.path);
+  const slot = kept?.slot ?? part("div", "panel-file-slot");
   slot.dataset.tabId = id;
   slot.hidden = true;
-  slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true });
-  this.viewerPane.append(slot);
+  slot.addEventListener("scroll", () => this.recordScroll(id, slot.scrollTop), { passive: true, signal: this.listening.signal });
+  if (!kept) this.viewerPane.append(slot);
   const created: Extract<PanelTab, { kind: "file" }> = {
    id,
    kind: "file",
@@ -583,6 +627,10 @@ export class ChatTools {
    slot,
   };
   this.openTabs.push(created);
+  if (kept) {
+   this.useFileViewer(created, kept.viewer);
+   kept.viewer.resume?.(bound);
+  }
   return created;
  }
 
@@ -895,11 +943,21 @@ export class ChatTools {
   this.renderFloatingControls();
  }
 
- dispose() {
+ /** Closes the panel. What it returns runs on until a panel is made with it, or `discardPanel`. */
+ dispose(): KeptPanel | null {
+  if (this.disposed) return null;
   this.disposed = true;
+  this.listening.abort();
   this.unsubSiteListChanged?.();
   this.unsubSiteListChanged = null;
   this.cancelActiveLoad();
+  for (let i = this.openTabs.length - 1; i >= 0; i--) {
+   const tab = this.openTabs[i]!;
+   if (tab.kind !== "file" || !tab.viewer?.suspend?.()) continue;
+   tab.slot.hidden = true;
+   this.keptFiles.set(tab.file.path, { slot: tab.slot, viewer: tab.viewer });
+   this.openTabs.splice(i, 1);
+  }
   this.disposeOpenTabs();
   this.openTabs.length = 0;
   this.files.dispose();
@@ -907,6 +965,7 @@ export class ChatTools {
   this.prompts.reset();
   this.scrim.remove();
   this.removeDivider();
+  return this.keptFiles.size ? { element: this.element, body: this.body, viewerPane: this.viewerPane, files: this.keptFiles } : null;
  }
 
  private disposeOpenTabs() {

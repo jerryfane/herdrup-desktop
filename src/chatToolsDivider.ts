@@ -18,7 +18,8 @@ export function mountToolsDivider(root: HTMLElement, panel: HTMLElement, opts?: 
  handle.setAttribute("aria-label", "Resize panel");
  handle.setAttribute("aria-orientation", "vertical");
  handle.title = "Drag to resize · Double-click to reset";
- root.append(panel, handle);
+ if (panel.parentElement !== root) root.append(panel);
+ panel.after(handle);
  const min = parseFloat(getComputedStyle(root).getPropertyValue("--size-sidebar-min")) || 320;
  handle.setAttribute("aria-valuemin", String(min));
  let saved: string | null = opts?.initialWidth !== undefined ? String(Math.round(opts.initialWidth)) : null;

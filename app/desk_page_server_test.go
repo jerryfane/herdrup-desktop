@@ -60,6 +60,46 @@ func (r *localDirPageReader) ReadPageFile(_ context.Context, relPath string, max
 	}, nil
 }
 
+func TestInteractivePageResumesUnderItsToken(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "late.js"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := newDesk(t.TempDir())
+	reader := &localDirPageReader{root: root}
+	first, err := d.registerPageForView("", "view1", "pane", root, "", "index.html", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func() int {
+		req := httptest.NewRequest(http.MethodGet, "/late.js", nil)
+		req.Host = first.Token
+		rec := httptest.NewRecorder()
+		d.pageHandlerForOS("linux").ServeHTTP(rec, req)
+		return rec.Code
+	}
+	d.closeSitesAndPagesForPane("view1", "pane")
+	if got := status(); got == http.StatusOK {
+		t.Fatal("a closed chat's page still reads files")
+	}
+	resumed, err := d.registerPageForView(first.Token, "view2", "pane", root, "", "index.html", reader)
+	if err != nil || resumed.Token != first.Token {
+		t.Fatalf("resumed = %+v, %v; want token %s", resumed, err, first.Token)
+	}
+	if got := status(); got != http.StatusOK {
+		t.Fatalf("status after resume = %d, want 200", got)
+	}
+	d.closeSitesAndPagesForPane("view2", "pane")
+	if got := status(); got == http.StatusOK {
+		t.Fatal("the page still reads files after the second chat closed")
+	}
+	for _, bad := range []string{"", "x", "../../etc", strings.Repeat("a", 31)} {
+		if _, err := d.ResumeInteractivePage(t.Context(), "view", "/a/index.html", bad); err == nil || !strings.Contains(err.Error(), "resumed") {
+			t.Fatalf("token %q: err = %v", bad, err)
+		}
+	}
+}
+
 func TestInteractivePageServeAndHeaders(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

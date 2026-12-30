@@ -23,16 +23,19 @@ export interface InteractivePageHandle {
   url: string;
   origin: string;
   entryPath: string;
+  version: string;
 }
 
 export interface DesktopPageBridge {
   openInteractivePage(viewToken: string, filePath: string): Promise<InteractivePageHandle>;
+  resumeInteractivePage(viewToken: string, filePath: string, pageToken: string): Promise<InteractivePageHandle>;
   closeInteractivePage(token: string): Promise<void>;
 }
 
 function defaultDesktopBridge(): DesktopPageBridge {
   return {
     openInteractivePage: (viewToken, filePath) => Desk.openInteractivePage(viewToken, filePath),
+    resumeInteractivePage: (viewToken, filePath, pageToken) => Desk.resumeInteractivePage(viewToken, filePath, pageToken),
     closeInteractivePage: (token) => Desk.closeInteractivePage(token),
   };
 }
@@ -115,7 +118,10 @@ export function openInteractivePageViewer(
   let accessDenied = false;
   let loading = false;
   let loadSeq = 0;
+  let suspended = false;
+  let viewToken = options.viewToken ?? file.paneId;
   let activeToken = "";
+  let activeVersion = "";
   let activeFrame: HTMLIFrameElement | null = null;
   let staticFallbackEl: HTMLElement | null = null;
   let hasReportedAlive = false;
@@ -149,7 +155,7 @@ export function openInteractivePageViewer(
 
   function armRunawayTimer() {
     clearRunawayTimer();
-    if (disposed || stopped || runawayTimeoutMs <= 0) return;
+    if (disposed || stopped || suspended || runawayTimeoutMs <= 0) return;
     runawayTimer = setTimeout(() => {
       if (disposed || stopped) return;
       if (useWebSandbox && !hasReportedAlive) {
@@ -268,13 +274,13 @@ export function openInteractivePageViewer(
         viewport.append(activeFrame);
         armRunawayTimer();
       } else {
-        const viewToken = options.viewToken ?? file.paneId;
         const handle = await bridge.openInteractivePage(viewToken, file.path);
         if (disposed || stopped || seq !== loadSeq) {
           void bridge.closeInteractivePage(handle.token).catch(() => {});
           return;
         }
         activeToken = handle.token;
+        activeVersion = handle.version;
         const iframe = document.createElement("iframe");
         iframe.className = "ipv-frame";
         iframe.title = file.title || "Interactive page";
@@ -318,6 +324,25 @@ export function openInteractivePageViewer(
         if (!disposed) notifyControls();
       }
     }
+  }
+
+  /** Gives the page that ran on its file access back; loads it again if its file has changed or
+   *  can't be read (which then says why). */
+  async function resumePage() {
+    const seq = ++loadSeq;
+    let same = false;
+    try {
+      if (useWebSandbox) {
+        same = Boolean(options.webFetcher) && (await loadWebSandboxBundle(file.path, options.webFetcher!)).html === lastBundleHtml;
+      } else {
+        same = (await bridge.resumeInteractivePage(viewToken, file.path, activeToken)).version === activeVersion;
+      }
+    } catch {
+      // Loading it again says what is wrong.
+    }
+    if (disposed || stopped || suspended || seq !== loadSeq) return;
+    if (same) armRunawayTimer();
+    else void loadPage();
   }
 
   function stopPage() {
@@ -414,6 +439,22 @@ export function openInteractivePageViewer(
     },
     onControlsChanged(cb: () => void) {
       listeners.add(cb);
+    },
+    suspend() {
+      if (disposed || stopped || loading || !activeFrame) return false;
+      suspended = true;
+      ++loadSeq;
+      clearRunawayTimer();
+      commentOverlay.setActive(false);
+      listeners.clear();
+      return true;
+    },
+    resume(next: ChatFile) {
+      if (disposed || !suspended) return;
+      suspended = false;
+      file = next;
+      viewToken = next.viewToken || next.paneId;
+      void resumePage();
     },
     dispose() {
       if (disposed) return;

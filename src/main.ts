@@ -16,7 +16,7 @@ import { closeAgentActionDialogs, endAgentActionScope, expireSwitchToast, initAg
 import { avatarFace, boardShown, trackPhotoConnections } from "./avatars";
 import { accountLine, initListExtras, renderSessionPills, rowAge, rowMarkers, updateNeedsYou } from "./sessions";
 import { barActions, barCount, focusGramSearch, gramShowing, guestGramOffer, guestGramOffersGrant, initGram, selectGuestGram, setGuestGram, showGram } from "./gram";
-import { initInteraction, selectInteraction, interactionVisible, interactionShowing, interactionReconnecting, suspendInteractionForReconnect, openInteractionFind, showInteraction, closeInteraction, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer, terminalsListUpdated } from "./interaction";
+import { initInteraction, selectInteraction, interactionVisible, interactionShowing, interactionReconnecting, suspendInteractionForReconnect, openInteractionFind, showInteraction, closeInteraction, discardKeptPages, interactionBoard, refreshInteraction, onShownChatChanged, shownChat, fillComposer, terminalsListUpdated } from "./interaction";
 import { initVoiceKey } from "./voiceKey";
 import { initHosts } from "./hosts";
 import { initSettings } from "./settings";
@@ -1070,6 +1070,7 @@ events.stateChanged.on((s) => {
     } else {
       if (pendingAgent?.reconnect) pendingAgent = null;
       closeInteraction();
+      discardKeptPages();
     }
   }
   if (s.phase === "idle") board = null;
