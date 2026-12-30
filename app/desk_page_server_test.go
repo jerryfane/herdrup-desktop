@@ -100,6 +100,45 @@ func TestInteractivePageResumesUnderItsToken(t *testing.T) {
 	}
 }
 
+// changedPageReader answers "changed" with new text and lets every other read
+// wait until it is called off.
+type changedPageReader struct{}
+
+func (changedPageReader) ReadPageFile(ctx context.Context, relPath string, _ int64) (pageFileResult, error) {
+	if relPath == "changed" {
+		return pageFileResult{Data: []byte("2")}, nil
+	}
+	<-ctx.Done()
+	return pageFileResult{}, ctx.Err()
+}
+
+func TestAChangedPageFileEndsTheOtherReads(t *testing.T) {
+	served := &pageServed{files: make(map[string]pageServedFile)}
+	served.add("changed", pageVersion("1"), 1)
+	for i := range maxPageConcurrency - 1 {
+		served.add(fmt.Sprintf("slow%d", i), pageVersion("1"), 1)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if !served.changed(ctx, changedPageReader{}) {
+		t.Fatal("the changed file is not noticed")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the other reads went on after a change was found")
+	}
+}
+
+func TestAPageThatAsksForManyNamesIsRememberedInPart(t *testing.T) {
+	served := &pageServed{files: make(map[string]pageServedFile)}
+	for i := range maxPageServedFiles + 50 {
+		served.add(fmt.Sprintf("f%d", i), "", 1)
+	}
+	served.add("f0", "", 1)
+	if len(served.files) != maxPageServedFiles || !served.files["f0"].again {
+		t.Fatalf("%d names remembered, f0 asked again: %t", len(served.files), served.files["f0"].again)
+	}
+}
+
 func TestInteractivePageKnowsWhichLoadedFilesChanged(t *testing.T) {
 	root := t.TempDir()
 	write := func(name, text string) {

@@ -35,6 +35,15 @@ export function serviceEnd(entry: Entry): { name: string; end: JobEnd | null } |
  return name ? { name, end: verb === "failed" || (code && Number(code) !== 0) ? "failed" : code ? "completed" : null } : null;
 }
 
+/** The parts of a note that omp put together from several, each a note of its own: what stands before
+ *  the first line `heads` matches, then one per such line. A note without such a line is its own part. */
+export function noteParts(entry: Entry, heads: RegExp): [Entry, ...Entry[]] {
+ const body = entry.body ?? "", lines = [...body.matchAll(heads)];
+ if (!lines.length) return [entry];
+ return [{ ...entry, body: body.slice(0, lines[0]!.index).trim() },
+  ...lines.map((line, i) => ({ ...entry, id: `${entry.id}/${i + 1}`, title: line[0], body: body.slice(line.index + line[0].length, lines[i + 1]?.index).trim() }))];
+}
+
 const SERVICE_END = /^Supervised process \S+ (?:exited|failed)\b.*$/gm;
 const serviceParts = new WeakMap<Entry, readonly Entry[]>();
 /** The endings of supervised processes a note holds, each as a note of its own: omp puts those that
@@ -43,9 +52,7 @@ export function serviceEnds(entry: Entry): readonly Entry[] {
  if (!serviceEnd(entry)) return [];
  const known = serviceParts.get(entry);
  if (known) return known;
- const body = entry.body ?? "", lines = [...body.matchAll(SERVICE_END)];
- const parts = !lines.length ? [entry] : [{ ...entry, body: body.slice(0, lines[0]!.index).trim() },
-  ...lines.map((line, i) => ({ ...entry, id: `${entry.id}/${i + 1}`, title: line[0], body: body.slice(line.index + line[0].length, lines[i + 1]?.index).trim() }))];
+ const parts = noteParts(entry, SERVICE_END);
  serviceParts.set(entry, parts);
  return parts;
 }
