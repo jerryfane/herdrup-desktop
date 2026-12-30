@@ -831,7 +831,8 @@ export class ChatTools {
   }
   if (request.tool === "browser") {
    const openIfAllowed = () => {
-    if (!this.siteProxySupported) return;
+    // The answer can come after the chat was left: its running pages wait for the next visit then.
+    if (!this.siteProxySupported || this.disposed) return;
     this.restoreLastVisit();
     this.openBrowser({
      siteId: request.siteID,
