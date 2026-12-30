@@ -24,7 +24,7 @@ function endInText(part: string): JobEnd | null {
  const code = /^exit (\d+)$/.exec(first)?.[1];
  if (code !== undefined) return Number(code) === 0 ? "completed" : "failed";
  if (first === "cancelled") return "cancelled";
- return /^(?:timed out after [\d.]+s|killed by [A-Z]+\d*)$/.test(first) ? "failed" : null;
+ return /^(?:timed out after [\d.]+s|killed by \S+)$/.test(first) ? "failed" : null;
 }
 
 const timedOut = (line: string): boolean => /^\[(?:command )?timed out after .*\]$/i.test(line);

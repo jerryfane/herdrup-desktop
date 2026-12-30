@@ -669,6 +669,8 @@ class Detail {
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
  private tools?: ChatTools;
+ /** Whose panel `tools` is (agentToolKey), also once the chat is closed. */
+ private toolsKey: string | null = null;
  private toolTerminals?: ChatToolTerminals;
  private toolsToggle?: HTMLButtonElement;
  private toolsOverlay = false;
@@ -2823,8 +2825,7 @@ class Detail {
    this.allAgentsPromptLogButton = null;
   }
   const kept = this.tools?.dispose();
-  // Not this.agentToolKey(): a closed chat has none.
-  if (kept) keepPanel(agentToolKey({ machineID: this.target.machineID, session: this.target.session, paneID: this.view!.paneID }), kept);
+  if (kept) { if (this.toolsKey) keepPanel(this.toolsKey, kept); else discardPanel(kept); }
   this.toolTerminals?.dispose(); this.toolTerminals = undefined;
   closeWriter(); this.generation++; this.beginChatNav(); this.promptSeek.cancel();
   clearInterval(this.statusTimer);
@@ -2979,7 +2980,7 @@ class Detail {
  }
  private chatTools() {
   if (this.tools) return this.tools;
-  const key = this.agentToolKey();
+  const key = this.toolsKey = this.agentToolKey();
   const saved = key ? toolMemory.get(key) : undefined;
   const caps = this.toolTerminalCapabilities();
   const toolTerminals = this.toolTerminals = new ChatToolTerminals({

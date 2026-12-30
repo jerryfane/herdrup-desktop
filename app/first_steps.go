@@ -331,25 +331,26 @@ func (f *firstSteps) windowOpenLocked(state *firstStepsState, now time.Time) (op
 
 // setEnabled responds to the shared "Share anonymous usage" switch. Turning
 // off cancels any in-flight send and clears any pending unsent steps so
-// nothing is stored for sending while off or re-sent if switched back on.
-func (f *firstSteps) setEnabled(on bool) {
+// nothing is stored for sending while off or re-sent if switched back on. It
+// returns why they could not be cleared.
+func (f *firstSteps) setEnabled(on bool) error {
 	if f == nil {
-		return
+		return nil
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if on {
-		return
+		return nil
 	}
 	if f.cancel != nil {
 		f.cancel()
 	}
 	state, exists, err := f.loadLocked()
 	if err != nil || !exists || len(state.Pending) == 0 {
-		return
+		return err
 	}
 	state.Pending = nil
-	_ = f.saveLocked(state)
+	return f.saveLocked(state)
 }
 
 // record queues step for sending (if this is a new install within 14 days,

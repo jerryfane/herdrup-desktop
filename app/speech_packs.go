@@ -89,22 +89,22 @@ var tinyASRPrimaryPack = map[string]string{
 	"fr": "fr-de.tzf", "de": "fr-de.tzf",
 	"nl": "nl-sv-no-da-is-af.tzf", "sv": "nl-sv-no-da-is-af.tzf", "da": "nl-sv-no-da-is-af.tzf", "is": "nl-sv-no-da-is-af.tzf", "af": "nl-sv-no-da-is-af.tzf",
 	"pl": "pl-cs-sk.tzf", "cs": "pl-cs-sk.tzf", "sk": "pl-cs-sk.tzf",
-	"bg": "bg-sr-hr-bs-sl-mk.tzf", "sr": "bg-sr-hr-bs-sl-mk.tzf", "hr": "bg-sr-hr-bs-sl-mk.tzf", "bs": "bg-sr-hr-bs-sl-mk.tzf", "sl": "bg-sr-hr-bs-sl-mk.tzf", "mk": "bg-sr-hr-bs-sl-mk.tzf",
+	"bg": "bg-sr-hr-bs-sl-mk.tzf", "hr": "bg-sr-hr-bs-sl-mk.tzf", "bs": "bg-sr-hr-bs-sl-mk.tzf", "sl": "bg-sr-hr-bs-sl-mk.tzf", "mk": "bg-sr-hr-bs-sl-mk.tzf",
 	"hu": "hu-fi-et.tzf", "fi": "hu-fi-et.tzf", "et": "hu-fi-et.tzf",
 	"ro": "ro-sq.tzf", "sq": "ro-sq.tzf",
 	"el": "el.tzf",
 	"lt": "lt-lv.tzf", "lv": "lt-lv.tzf",
 	"be": "be.tzf",
 	"tr": "tr-az.tzf", "az": "tr-az.tzf",
-	"ar": "ar.tzf",
-	"he": "he.tzf", "iw": "he.tzf",
+	"ar":  "ar.tzf",
+	"he":  "he.tzf",
 	"fa":  "fa.tzf",
 	"yue": "yue.tzf",
 	"ja":  "ja.tzf",
 	"ko":  "ko.tzf",
 	"vi":  "vi.tzf",
 	"th":  "th-lo.tzf", "lo": "th-lo.tzf",
-	"id": "id-ms.tzf", "in": "id-ms.tzf", "ms": "id-ms.tzf",
+	"id": "id-ms.tzf", "ms": "id-ms.tzf",
 	"hi": "hi-mr-ur.tzf", "mr": "hi-mr-ur.tzf", "ur": "hi-mr-ur.tzf",
 	"bn": "bn.tzf",
 	"gu": "gu-bn-pa-si-or-as.tzf", "pa": "gu-bn-pa-si-or-as.tzf", "si": "gu-bn-pa-si-or-as.tzf", "or": "gu-bn-pa-si-or-as.tzf", "as": "gu-bn-pa-si-or-as.tzf",
@@ -279,8 +279,8 @@ func (s *tinyASRPackStore) ensureAsync(locale string) {
 	}()
 }
 
-// removeAbandoned deletes the partial files of downloads the app was quit in, once per app
-// start. No running download is as old as its own time limit.
+// removeAbandoned deletes the partial files of downloads the app was quit in, at the first
+// dictation after an app start. No running download is as old as its own time limit.
 func (s *tinyASRPackStore) removeAbandoned() {
 	partial, _ := filepath.Glob(filepath.Join(s.dir, tinyASRPartialPattern))
 	for _, path := range partial {
