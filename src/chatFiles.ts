@@ -1,5 +1,5 @@
-import { observeThumbVisible, openViewer, thumbnail, thumbnailFailed, thumbnailWaits } from "./chatFileViewers";
-import { buildChatFileCard, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
+import { observeThumbVisible, openViewer, thumbnail, thumbnailFailed } from "./chatFileViewers";
+import { buildChatFileCard, cardPreviewWaits, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
 import { isSecretFilePath, isSecretFilename } from "./chatFilePolicy";
 import { joinTreePath, treeFolders, type TreeFolder } from "./chatTreeFiles";
 import {
@@ -657,8 +657,8 @@ export function namedChatFile(path: string, otherPath: string | undefined, meta:
  return otherPath ? { ...file, otherPath } : file;
 }
 
-/** `file` at the one of its two possible paths where the agent's machine has it. Undefined: at neither, or the
- *  machine did not say; a file of the same name at the second path is then not taken for it. */
+/** `file` at the one of its two possible paths where the agent's machine has it, undefined at neither. Throws
+ *  when the machine did not say: a file of the same name at the second path is then not taken for it. */
 export async function locateChatFile(
  file: ChatFile,
  resolveFile?: FindListedFile,
@@ -666,14 +666,10 @@ export async function locateChatFile(
 ): Promise<ChatFile | undefined> {
  const { otherPath, ...first } = file;
  if (!otherPath || isSecretFilePath(otherPath)) return first;
- try {
-  if (await isThere(first)) return first;
-  const { paneId, hostId, viewToken, namedAt } = file;
-  const second = namedChatFile(otherPath, undefined, { paneId, hostId, viewToken, namedAt, resolveFile });
-  return await isThere(second) ? second : undefined;
- } catch {
-  return undefined;
- }
+ if (await isThere(first)) return first;
+ const { paneId, hostId, viewToken, namedAt } = file;
+ const second = namedChatFile(otherPath, undefined, { paneId, hostId, viewToken, namedAt, resolveFile });
+ return await isThere(second) ? second : undefined;
 }
 
 /** Collect deduplicated ChatFile entries for all `.chat-file-link` elements inside a reply. */
@@ -719,7 +715,7 @@ export function attachReplyFileCards(
  for (const card of [...strip.children] as HTMLElement[]) {
   const file = files.find(f => f.path === card.dataset.filePath);
   // Only a preview, or a second card for the same file, needs the place before a click.
-  if (!file?.otherPath || !thumbnailWaits(card.firstElementChild?.firstElementChild ?? null) && !paths.has(file.otherPath)) continue;
+  if (!file?.otherPath || !cardPreviewWaits(card) && !paths.has(file.otherPath)) continue;
   whenVisible(card, () => void placeFileCard(strip, card, file, meta.resolveFile, onOpen));
  }
  return strip;
@@ -733,7 +729,8 @@ async function placeFileCard(
  resolveFile: FindListedFile | undefined,
  onOpen: (file: ChatFile) => void,
 ) {
- const found = await locateChatFile(file, resolveFile);
+ // No answer: the card stays as it is, and a click asks again.
+ const found = await locateChatFile(file, resolveFile).catch(() => undefined);
  if (!found) return;
  if (foundPlaces.size >= MAX_FOUND_PLACES) foundPlaces.clear();
  foundPlaces.set(placeKey(file), found.path);

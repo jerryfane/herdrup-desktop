@@ -5,7 +5,7 @@ import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
 import { saveChatFile } from "./chatFileReader";
 import { buildStaticHtmlPreview } from "./chatFilePreview";
-import { fileAccessMessage } from "./chatFilePolicy";
+import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage } from "./chatFilePolicy";
 import { errorText } from "./errors";
 import { CommentOverlay } from "./commentOverlay";
 import {
@@ -118,6 +118,8 @@ export function openInteractivePageViewer(
   let narrowPanel = measureNarrowPanel();
   let stopped = false;
   let accessDenied = false;
+  /** The last load found no file: only another try is offered. */
+  let missing = false;
   let loading = false;
   let loadSeq = 0;
   let suspended = false;
@@ -254,6 +256,7 @@ export function openInteractivePageViewer(
     teardownFrame();
     hasReportedAlive = false;
     failed = false;
+    missing = false;
     lastBundle = null;
     stopped = false;
     loading = true;
@@ -318,6 +321,11 @@ export function openInteractivePageViewer(
           commentOverlay.setActive(false);
           bannerReload.hidden = true;
           showBanner(blocked);
+          return;
+        }
+        if (errorText(err) === FILE_NOT_FOUND) {
+          missing = true;
+          showBanner(FILE_MISSING);
           return;
         }
         const raw = err instanceof Error ? err.message.trim() : "";
@@ -409,7 +417,7 @@ export function openInteractivePageViewer(
   return {
     element: root,
     controls(): ViewerControl[] {
-      if (accessDenied) return [];
+      if (accessDenied || missing) return [];
       const list: ViewerControl[] = [];
       if (!narrowPanel) {
         list.push({

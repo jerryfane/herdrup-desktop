@@ -1185,16 +1185,7 @@ export function createGuestDesk(env: DeskEnv) {
       const req = decodePaneToolRequest(line.data);
       if (!req) continue;
       if (!l.agents.some(a => a.pane_id === req.paneID)) continue;
-      emit("paneToolRequested", {
-       machineID: l.id,
-       session: "",
-       paneID: req.paneID,
-       tool: req.tool,
-       ...(req.path ? { path: req.path } : {}),
-       ...(req.terminalID ? { terminalID: req.terminalID } : {}),
-       ...(req.url ? { url: req.url } : {}),
-       requestedAtMs: req.requestedAtMs,
-      });
+      emit("paneToolRequested", { ...req, machineID: l.id, session: "" });
      } else if (wantFiles && ev === "agent_files_changed") {
       const data = line.data as Record<string, unknown> | null;
       const paneID = typeof data?.pane_id === "string" ? data.pane_id.trim() : "";

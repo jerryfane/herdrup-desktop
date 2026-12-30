@@ -236,7 +236,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     G.window = doc.defaultView;
     G.HTMLElement = FakeElement;
     try {
-      let denied = false;
+      let problem = "This page is in a protected folder and can't open here.";
       const viewer = openInteractivePageViewer(
         {
           id: "f1",
@@ -251,8 +251,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
           viewToken: "tok",
           desktopBridge: {
             async openInteractivePage() {
-              if (denied) throw new Error("System files outside the workspace cannot be previewed.");
-              throw new Error("This page is in a protected folder and can't open here.");
+              throw new Error(problem);
             },
             async closeInteractivePage() {},
           },
@@ -269,7 +268,17 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       expect(saveBtn).toBeDefined();
       expect(saveBtn?.hidden).toBe(false);
       const reload = root.all().find(n => n.tagName === "button" && n.textContent === "Reload")!;
-      denied = true;
+      problem = "File not found on the remote host.";
+      reload.click();
+      await Bun.sleep(0);
+      expect(root.querySelector(".ipv-banner-text")?.textContent).toBe("This file is not on the agent’s machine. It may have been moved or deleted.");
+      expect([saveBtn?.hidden, reload.hidden, viewer.controls().length]).toEqual([true, false, 0]);
+      problem = "This page is in a protected folder and can't open here.";
+      reload.click();
+      await Bun.sleep(0);
+      expect(saveBtn?.hidden).toBe(false);
+      expect(viewer.controls().length).toBeGreaterThan(0);
+      problem = "System files outside the workspace cannot be previewed.";
       reload.click();
       await Bun.sleep(0);
       expect(root.querySelector(".ipv-banner-text")?.textContent).toContain("protected system folder");

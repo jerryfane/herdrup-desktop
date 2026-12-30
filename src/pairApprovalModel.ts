@@ -83,7 +83,7 @@ export function resultLead(name: string, rows: readonly PairRowView[]): string {
 }
 
 /** What to do about the machines that failed, or "" when none did: Try again only for those a retry
- *  may mend (retryable), herdr pair there for the rest. */
+ *  may mend (retryable), a pairing code there for the rest. */
 export function failureLine(rows: readonly PairRowView[]): string {
  const failed = rows.filter(r => r.status === "failed");
  const again = failed.filter(r => r.retryable), stuck = failed.filter(r => !r.retryable);
@@ -91,13 +91,13 @@ export function failureLine(rows: readonly PairRowView[]): string {
  if (again.length === 1) {
   const [f] = again;
   lines.push(f!.reason === "timed out"
-   ? `${f!.label} didn't answer. Try again from here later, or use herdr pair there.`
-   : `${f!.label}: ${f!.reason}. Try again from here, or use herdr pair there.`);
+   ? `${f!.label} didn't answer. Try again from here later, or pair with a code there.`
+   : `${f!.label}: ${f!.reason}. Try again from here, or pair with a code there.`);
  } else if (again.length) {
-  lines.push(`${nameList(again.map(f => f.label))} couldn't be added. Try again from here, or use herdr pair there.`);
+  lines.push(`${nameList(again.map(f => f.label))} couldn't be added. Try again from here, or pair with a code there.`);
  }
- if (stuck.length === 1) lines.push(`${stuck[0]!.label}: ${stuck[0]!.reason}. Use herdr pair there.`);
- else if (stuck.length) lines.push(`${nameList(stuck.map(f => f.label))} couldn't be added from here. Use herdr pair on each.`);
+ if (stuck.length === 1) lines.push(`${stuck[0]!.label}: ${stuck[0]!.reason}. Pair with a code there.`);
+ else if (stuck.length) lines.push(`${nameList(stuck.map(f => f.label))} couldn't be added from here. Pair with a code on each.`);
  return lines.join(" ");
 }
 

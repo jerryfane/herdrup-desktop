@@ -917,16 +917,7 @@ func (d *Desk) followGuestToolRequests(ctx context.Context, l *link) {
 				})
 				d.mu.Unlock()
 				if granted {
-					PaneToolRequestedEvent.Broadcast(PaneToolRequested{
-						MachineID:     l.id,
-						Session:       "",
-						PaneID:        req.PaneID,
-						Tool:          req.Tool,
-						Path:          req.Path,
-						TerminalID:    req.TerminalID,
-						URL:           req.URL,
-						RequestedAtMs: req.RequestedAtMs,
-					})
+					PaneToolRequestedEvent.Broadcast(paneToolRequested(l.id, "", req))
 				}
 				return
 			}

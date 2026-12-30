@@ -1,5 +1,7 @@
 import { ChatFilePreview } from "./chatFilePreview";
+import { FILE_NOT_FOUND } from "./chatFilePolicy";
 import { decodeBase64, shareChatFile } from "./chatFileReader";
+import { renderViewerError } from "./chatFileViewers";
 import {
  chatFileFromPath,
  isSecretFilePath,
@@ -604,17 +606,20 @@ export class ChatTools {
   const closed = new AbortController();
   tab.viewer = { element: status, controls: () => [], onControlsChanged() {}, dispose: () => closed.abort() };
   tab.slot.replaceChildren(status);
-  const { otherPath: _other, ...first } = tab.file;
+  // The tab keeps both paths until one is known, so that another try asks for both again.
+  const failed = (err: unknown) => {
+   if (closed.signal.aborted) return;
+   status.className = "cf-viewer";
+   renderViewerError(status, "This file could not be opened.", err, { onRetry: () => this.locateFile(tab) });
+  };
   void locateChatFile(tab.file, path => this.findChatFile(path)).then(found => {
-   // At neither path, or no answer: the viewer of the likelier one says what is wrong.
-   if (!closed.signal.aborted) this.placeFile(tab, this.bindViewToken(found ?? first));
-  });
+   if (!found) failed(new Error(FILE_NOT_FOUND));
+   else if (!closed.signal.aborted) this.placeFile(tab, this.bindViewToken(found));
+  }, failed);
  }
 
  /** Shows `file` in `tab`, or in the tab of its own path where `tab` is. Never opens a closed panel. */
  private placeFile(tab: Extract<PanelTab, { kind: "file" }>, file: ChatFile) {
-  // Drawing the header again drops its focused button, and with it Escape for the panel.
-  const focused = this.header.contains(document.activeElement);
   const open = this.openTabs.length;
   const place = this.ensureFileTab(file);
   if (this.openTabs.length > open) this.openTabs.splice(this.openTabs.indexOf(tab) + 1, 0, this.openTabs.pop()!);
@@ -630,7 +635,6 @@ export class ChatTools {
    this.renderHeader();
    this.notifyTabsChanged();
   }
-  if (focused) this.header.querySelector<HTMLButtonElement>('.panel-tab-btn[aria-selected="true"]')?.focus();
   this.syncVisiblePane();
   this.renderFloatingControls();
  }
@@ -1243,6 +1247,8 @@ export class ChatTools {
  }
 
  private renderHeader() {
+  // Drawing it again drops its focused button, and with it Escape for the panel.
+  const focused = this.header.contains(document.activeElement);
   this.header.replaceChildren();
   const isCleanStart = this.activeId === "start" && this.openTabs.length === 0;
 
@@ -1322,6 +1328,9 @@ export class ChatTools {
   right.append(expandBtn);
   right.append(headerIconBtn("Close panel", "sidebar", () => this.close()));
   this.header.append(right);
+  if (focused) {
+   (this.header.querySelector<HTMLButtonElement>('.panel-tab-btn[aria-selected="true"]') ?? expandBtn).focus({ preventScroll: true });
+  }
   this.scrollActiveTabIntoView();
  }
 

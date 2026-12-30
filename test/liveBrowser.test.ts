@@ -30,6 +30,29 @@ describe("liveBrowser address parsing", () => {
     expect(parseAddressInput("javascript:alert(1)").kind).toBe("invalid");
     expect(parseAddressInput("data:text/html,<h1>x</h1>").kind).toBe("invalid");
     expect(parseAddressInput("localhost:99999").kind).toBe("invalid");
+    expect(parseAddressInput("http://localhost:0/").kind).toBe("invalid");
+  });
+
+  test("every name of the computer itself is the agent's computer, and no other host is", () => {
+    const local = (address: string) => {
+      const parsed = parseAddressInput(address);
+      return parsed.kind === "localhost_port" ? [parsed.port, parsed.path] : parsed.kind;
+    };
+    expect(local("http://localhost/")).toEqual([80, "/"]);
+    expect(local("https://localhost")).toEqual([443, "/"]);
+    expect(local("http://0.0.0.0:5173/a?b=1#c")).toEqual([5173, "/a?b=1#c"]);
+    expect(local("0.0.0.0:5173")).toEqual([5173, "/"]);
+    expect(local("http://[::1]:8080")).toEqual([8080, "/"]);
+    expect(local("http://[::]:8080/")).toEqual([8080, "/"]);
+    expect(local("http://[::ffff:127.0.0.1]:8080/")).toEqual([8080, "/"]);
+    expect(local("http://127.0.1.1:3000/")).toEqual([3000, "/"]);
+    expect(local("http://LOCALHOST.:3000/")).toEqual([3000, "/"]);
+    expect(local("http://shop.localhost:3000/")).toEqual([3000, "/"]);
+    // As a browser reads it: 127.0.0.1.
+    expect(local("http://2130706433:3000/")).toEqual([3000, "/"]);
+    for (const other of ["http://localhost.example.com/", "http://127.0.0.1.example.com/", "http://notlocalhost/", "http://10.0.0.1:80/", "https://localhost@example.com/"]) {
+      expect([other, local(other)]).toEqual([other, "public"]);
+    }
   });
 
   test("hides phone-width toggle button when panel is already narrow (<= 430px) and shows it on desktop", () => {

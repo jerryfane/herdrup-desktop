@@ -38,8 +38,14 @@ export interface OpenSiteTabOptions {
   onSendComment?: (message: string, attachments: { name: string; blob: Blob }[]) => Promise<void> | void;
 }
 
-const LOCALHOST_PORT_RE = /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1):(\d{1,5})(\/.*)?$/i;
-const PUBLIC_URL_RE = /^https?:\/\/[^/\s]+/i;
+const WEB_URL_RE = /^https?:\/\/[^/\s]/i;
+/** A local address typed without http://. */
+const LOCAL_ADDRESS_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\]):\d/i;
+/** The computer an address is opened on, as URL writes its host. */
+const LOOPBACK_HOST_RE = /^(?:(?:[^.]+\.)*localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)\])\.?$/;
+
+/** The web app cannot reach the agent's computer, so a site there needs the desktop or mobile app. */
+export const sitesNeedApp = (): boolean => !isMyGo();
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -106,19 +112,18 @@ export function parseAddressInput(
   if (/^(?:javascript|file|data|vbscript):/i.test(trimmed)) {
     return { kind: "invalid", reason: "Only http and https addresses are allowed." };
   }
-  const localMatch = trimmed.match(LOCALHOST_PORT_RE);
-  if (localMatch) {
-    const port = Number(localMatch[1]);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      return { kind: "invalid", reason: "Port must be between 1 and 65535." };
+  const address = WEB_URL_RE.test(trimmed) ? trimmed : LOCAL_ADDRESS_RE.test(trimmed) ? `http://${trimmed}` : "";
+  if (address) {
+    const url = URL.canParse(address) ? new URL(address) : undefined;
+    if (!url || url.port === "0") {
+      return { kind: "invalid", reason: "This address is not valid. A port must be between 1 and 65535." };
     }
-    return { kind: "localhost_port", port, path: localMatch[2] || "/" };
+    if (!LOOPBACK_HOST_RE.test(url.hostname)) return { kind: "public", url: trimmed };
+    const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
+    return { kind: "localhost_port", port, path: url.pathname + url.search + url.hash };
   }
   if (trimmed.startsWith("/")) {
     return { kind: "relative", path: trimmed };
-  }
-  if (PUBLIC_URL_RE.test(trimmed)) {
-    return { kind: "public", url: trimmed };
   }
   if (/^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(trimmed)) {
     return { kind: "public", url: `https://${trimmed}` };
@@ -136,7 +141,7 @@ function decodeBase64Png(b64: string): Blob | null {
 
 function createDefaultBackend(): SiteBrowserBackend {
   const isNative = isMyGo();
-  const platformKind: RuntimePlatformKind = !isNative
+  const platformKind: RuntimePlatformKind = sitesNeedApp()
     ? "web"
     : isAndroidApp()
       ? "android"
@@ -253,6 +258,7 @@ export function openSiteTab(
   opts: OpenSiteTabOptions = {},
 ): ChatFileViewer {
   const backend = opts.backend ?? createDefaultBackend();
+  const needsApp = backend.platform() === "web";
   const appOrigin =
     typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null"
       ? window.location.origin
@@ -1118,7 +1124,7 @@ export function openSiteTab(
       navigateRelative(parsed.path);
       return;
     }
-    if (backend.platform() === "web") {
+    if (needsApp) {
       showSiteNeedsApp(`localhost:${parsed.port} can’t open in the web app`);
       return;
     }
@@ -1286,7 +1292,7 @@ export function openSiteTab(
   const showIdleOrOpenSite = async () => {
     // A site announcement must not replace an address the user just approved.
     if (publicOrigin || pendingPort === openSeq) return;
-    if (backend.platform() === "web") {
+    if (needsApp) {
       showSiteNeedsApp("This site can’t open in the web app");
       return;
     }
@@ -1344,8 +1350,15 @@ export function openSiteTab(
           addrInput.value = reqUrl;
           const agentName = opts.agentOpened.agentName || "Agent";
           const displayHost = formatHostForConsent(reqUrl, parsed);
-          if (backend.platform() === "web" && parsed.kind !== "public") {
-            showSiteNeedsApp(`${agentName} wants to show ${displayHost}`);
+          if (needsApp) {
+            if (parsed.kind !== "public") {
+              showSiteNeedsApp(`${agentName} wants to show ${displayHost}`);
+              return;
+            }
+            showStatus(`${agentName} wants to open ${displayHost}`, "This website opens in your browser.", {
+              label: "Open outside",
+              run: () => backend.openExternalBrowser(parsed.url),
+            });
             return;
           }
           const detail =
@@ -1357,24 +1370,20 @@ export function openSiteTab(
           showStatus(
             `${agentName} wants to open ${displayHost}`,
             detail,
-            backend.platform() === "web" && parsed.kind === "public"
-              ? { label: "Open outside", run: () => backend.openExternalBrowser(parsed.url) }
-              : {
-                  label: "Open",
-                  run: () => {
-                    awaitingAgentConsent = false;
-                    void submitAddress(reqUrl);
-                  },
-                },
-            backend.platform() === "web"
-              ? undefined
-              : {
-                  label: "Not now",
-                  run: () => {
-                    awaitingAgentConsent = false;
-                    void showIdleOrOpenSite();
-                  },
-                },
+            {
+              label: "Open",
+              run: () => {
+                awaitingAgentConsent = false;
+                void submitAddress(reqUrl);
+              },
+            },
+            {
+              label: "Not now",
+              run: () => {
+                awaitingAgentConsent = false;
+                void showIdleOrOpenSite();
+              },
+            },
           );
           return;
         }
@@ -1397,7 +1406,7 @@ export function openSiteTab(
 
   const getControls = (): ViewerControl[] => {
     // No site ever loads on the web, so there is nothing to go back in, reload, resize or comment on.
-    if (backend.platform() === "web") return [];
+    if (needsApp) return [];
     const list: ViewerControl[] = [
       {
         id: "back",

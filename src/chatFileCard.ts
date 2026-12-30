@@ -4,7 +4,7 @@
 import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { isSecretFilePath } from "./chatFilePolicy";
 import { formatFileSize } from "./chatFileReader";
-import { thumbnail } from "./chatFileViewers";
+import { thumbnail, thumbnailWaits } from "./chatFileViewers";
 
 export function kindLabel(kind: ChatFileKind): string {
   switch (kind) {
@@ -35,6 +35,11 @@ export function cardSubtitle(file: ChatFile, detail?: string): string {
 
 function fileBaseName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1) || path;
+}
+
+/** Whether the miniature of this card, as built below, waits until it is known at which of its two paths the file is. */
+export function cardPreviewWaits(card: HTMLElement): boolean {
+  return thumbnailWaits(card.firstElementChild?.firstElementChild ?? null);
 }
 
 /** Build one neutral clickable file card matching the approved design (v2-A.png). */

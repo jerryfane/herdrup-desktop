@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { Desk, events } from "../src/mygo";
 import { fileTabId } from "../src/chatToolsModel";
+import type { ViewerControl } from "../src/chatFiles";
 
 const G = globalThis as {
  document?: unknown;
@@ -901,18 +902,20 @@ test("secret files (.env, id_rsa, secrets.json, server.key) are hidden from star
 test("a file with two possible places opens its tab at once, and shows it where it is", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const { chatFileFromPath, setChatFileSource } = await import("../src/chatFiles");
- const asked = new Map<string, (there: boolean) => void>();
+ const asked = new Map<string, (there: boolean | string) => void>();
  setChatFileSource({
-  stat: file => new Promise((resolve, reject) => asked.set(file.path, there => there ? resolve({ size: 1, mime: "", version: "" }) : reject(new Error("File not found on the remote host.")))),
+  stat: file => new Promise((resolve, reject) => asked.set(file.path, there => there === true ? resolve({ size: 1, mime: "", version: "" }) : reject(new Error(there || "File not found on the remote host.")))),
   readRange: async () => { throw new Error("not read here"); },
  });
- const answer = async (path: string, there: boolean) => { asked.get(path)!(there); asked.delete(path); await Bun.sleep(1); };
+ const answer = async (path: string, there: boolean | string) => { asked.get(path)!(there); asked.delete(path); await Bun.sleep(1); };
  const root = document.createElement("div");
  (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
  const shown: string[] = [];
+ let controls: ViewerControl[] = [{ id: "save", label: "Save", icon: "arrow.down.circle", run() {} }];
+ let controlsChanged = () => {};
  const tools = new ChatTools({
   changed() {},
-  openViewer: file => { shown.push(file.path); return { element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose() {} }; },
+  openViewer: file => { shown.push(file.path); return { element: document.createElement("div"), controls: () => controls, onControlsChanged(run) { controlsChanged = run; }, dispose() {} }; },
   read: async () => ({ name: "x", mime: "text/plain", size: 1, dataBase64: "QQ==" }),
   jump() {}, latest() {}, reuse() {}, earlier: async () => false,
   terminalView: { element: document.createElement("div"), selectTerminal: async () => {} } as never,
@@ -944,13 +947,30 @@ test("a file with two possible places opens its tab at once, and shows it where 
   expect(tools.activeTabId).toBe(fileTabId("a.ts"));
   expect(focusedTab()).toBe("a.ts");
 
-  // At neither: the likelier one, whose viewer says what is wrong.
+  // At neither, or no answer: the tab says so, and each other try asks for both places again.
+  const tryAgain = () => findAll(tools.element, "button").find(b => b.textContent === "Try again")!.onclick!(undefined as never);
   tools.openChatFile(file("gone.ts"));
   findAll(tools.element, ".panel-tab-btn").find(t => t.getAttribute("aria-selected") === "true")!.focus();
   await answer("shop/gone.ts", false);
   await answer("gone.ts", false);
-  expect(shown.at(-1)).toBe("shop/gone.ts");
+  expect(opening()[0]).toContain("This file is not on the agent’s machine.");
   expect(focusedTab()).toBe("shop/gone.ts");
+  tryAgain();
+  expect(opening()).toEqual(["Opening gone.ts…"]);
+  await answer("shop/gone.ts", "Timed out reading the file from the remote host.");
+  expect(opening()[0]).toContain("Timed out reading the file");
+  expect(asked.has("gone.ts")).toBe(false);
+  expect(tools.rememberedTabs.at(-1)).toMatchObject({ file: { path: "shop/gone.ts", otherPath: "gone.ts" } });
+  tryAgain();
+  await answer("shop/gone.ts", false);
+  await answer("gone.ts", true);
+  expect(shown.at(-1)).toBe("gone.ts");
+  expect(focusedTab()).toBe("gone.ts");
+
+  // Its viewer loses its buttons once the file is gone: the keyboard stays in the header.
+  controls = [];
+  controlsChanged();
+  expect(focusedTab()).toBe("gone.ts");
 
   // A panel closed while the machine is asked stays closed, and holds the file when it opens again.
   tools.openChatFile(file("c.ts"));

@@ -24,11 +24,11 @@ test("the sheet's words: platform, time left, reasons, the approve count, result
  expect(nameList(["a", "b", "c"])).toBe("a, b and c");
  const rows = [{ id: "1", label: "fleet-hel1", status: "added" }, { id: "2", label: "studio", status: "already" }, { id: "3", label: "build-box", status: "failed", reason: "timed out", retryable: true }];
  expect(resultLead("MacBook Air", rows)).toBe("MacBook Air can open fleet-hel1 and studio with its own key.");
- expect(failureLine(rows)).toBe("build-box didn't answer. Try again from here later, or use herdr pair there.");
- // A failure a retry can't mend is sent to herdr pair alone.
+ expect(failureLine(rows)).toBe("build-box didn't answer. Try again from here later, or pair with a code there.");
+ // A failure a retry can't mend is sent to a pairing code alone.
  const stuck = { id: "4", label: "old-pi", status: "failed", reason: "needs a herdr update" };
- expect(failureLine([...rows, stuck])).toBe("build-box didn't answer. Try again from here later, or use herdr pair there. old-pi: needs a herdr update. Use herdr pair there.");
- expect(failureLine([stuck, { ...stuck, id: "5", label: "pi-2" }])).toBe("old-pi and pi-2 couldn't be added from here. Use herdr pair on each.");
+ expect(failureLine([...rows, stuck])).toBe("build-box didn't answer. Try again from here later, or pair with a code there. old-pi: needs a herdr update. Pair with a code there.");
+ expect(failureLine([stuck, { ...stuck, id: "5", label: "pi-2" }])).toBe("old-pi and pi-2 couldn't be added from here. Pair with a code on each.");
  expect(retryLabel(["build-box"])).toBe("Try build-box again");
  expect(retryLabel(["a", "b"])).toBe("Try 2 machines again");
  // Each row says the label herdr stored (its reply's), not the one sent; the note says how to remove it.
@@ -320,7 +320,7 @@ test("a3 and a4: keys are added one machine at a time with a spinner per row; a 
  expect(w.rowText("fleet-hel1")).toBe("fleet-hel1 | Failed: timed out");
  expect(w.row("fleet-hel1").all().some(n => n.className === "pair-approve-dot")).toBe(true);
  expect(w.rowText("old-pi")).toBe("old-pi | Listed as “MacBook Air approved on Mac Studio” | Already added");
- expect(w.problem()).toBe("fleet-hel1 didn't answer. Try again from here later, or use herdr pair there.");
+ expect(w.problem()).toBe("fleet-hel1 didn't answer. Try again from here later, or pair with a code there.");
  expect(w.dialog()!.text()).toContain("Revoke with herdr pair --revoke <name>.");
  expect(w.buttons()).toEqual(["Try fleet-hel1 again", "Done"]);
  // a4: Try again re-adds that machine only.
@@ -379,7 +379,7 @@ test("a4: once retries are over, Try again stays off and only the reason is said
  const w = await failedOne();
  w.button("Try fleet-hel1 again")!.click();
  await until("retrying", () => w.adds.length === 1);
- const late = "Too late to try again: retries end 10 minutes after approving. Use herdr pair there.";
+ const late = "Too late to try again: retries end 10 minutes after approving. Pair with a code there.";
  w.adds.shift()!({ sent: false, ended: true, problem: late, machines: [
   { id: "s", label: "studio", status: "added", keyLabel: "MacBook Air approved on Mac Studio" },
   { id: "f", label: "fleet-hel1", status: "failed", reason: "timed out", retryable: true },
@@ -399,10 +399,10 @@ test("a4: a Try again that finds the machine can't be retried any more shows its
  ] });
  await until("no retry left", () => w.buttons().join() === "Done");
  expect(w.rowText("fleet-hel1")).toBe("fleet-hel1 | Failed: that machine is no longer saved here");
- expect(w.problem()).toBe("fleet-hel1: that machine is no longer saved here. Use herdr pair there.");
+ expect(w.problem()).toBe("fleet-hel1: that machine is no longer saved here. Pair with a code there.");
 });
 
-test("only failures a retry may mend get Try again; the rest are sent to herdr pair", async () => {
+test("only failures a retry may mend get Try again; the rest are sent to a pairing code", async () => {
  const w = await matched();
  for (const id of ["s", "f", "o"]) w.probes.get(id)!({ state: "ready" });
  await until("three ticked", () => w.button("Approve 3 machines") !== undefined);
@@ -415,7 +415,7 @@ test("only failures a retry may mend get Try again; the rest are sent to herdr p
  ] });
  await until("the results", () => w.button("Try fleet-hel1 again") !== undefined);
  expect(w.buttons()).toEqual(["Try fleet-hel1 again", "Done"]);
- expect(w.problem()).toBe("fleet-hel1 didn't answer. Try again from here later, or use herdr pair there. old-pi: needs a herdr update. Use herdr pair there.");
+ expect(w.problem()).toBe("fleet-hel1 didn't answer. Try again from here later, or pair with a code there. old-pi: needs a herdr update. Pair with a code there.");
  w.button("Try fleet-hel1 again")!.click();
  await until("retrying", () => w.adds.length === 1);
  expect(w.sent("Desk.PairApproveRetry")).toEqual([["p1", ["f"]]]);
@@ -425,7 +425,7 @@ test("only failures a retry may mend get Try again; the rest are sent to herdr p
   { id: "o", label: "old-pi", status: "failed", reason: "needs a herdr update" },
  ] });
  await until("no retry left", () => w.buttons().join() === "Done");
- expect(w.problem()).toBe("old-pi: needs a herdr update. Use herdr pair there.");
+ expect(w.problem()).toBe("old-pi: needs a herdr update. Pair with a code there.");
 });
 
 test("while an earlier send's outcome is unknown the ticks are frozen: Try again sends the same list", async () => {

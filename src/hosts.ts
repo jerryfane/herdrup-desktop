@@ -19,10 +19,11 @@ import { hostEditorView, keyPathOf, latestProfile, moreSummary, parsePort, patch
 // or "this computer" (desktop); the rest of the copy is the native text.
 const setup = {
  install: "curl -fsSL https://herdrup.app/install.sh | sh",
- pair: "herdr pair",
+ pair: PAIR_COMMAND,
  start: "herdr",
  ssh: "SSH is enabled on the computer. On Mac, turn on Remote Login.",
 };
+import { PAIR_COMMAND } from "./pairWizard";
 import qrIcon from "../third_party/phosphor/web/qr-code.svg?url";
 import clipboardIcon from "../third_party/phosphor/web/clipboard.svg?url";
 import { errorText } from "./errors";
