@@ -5052,12 +5052,13 @@ class Detail {
      setActiveChatFileToken(this.token);
      const opening = ++this.fileOpening;
      const open = (file: ChatFile) => { if (!this.disposed && opening === this.fileOpening) this.chatTools().openChatFile(file); };
-     if (named.otherPath) void locateChatFile(this.token, named).then(open);
+     if (named.otherPath) void locateChatFile(this.token, named).then(file => open(resolveFile(file.path) ?? file));
      else open(named);
     };
     const resolveFile = (path: string) => this.tools?.findChatFile(path);
-    linkChatFiles(node, (path, other) => openFile(resolveFile(path) ?? (other ? resolveFile(other) : undefined)
-     ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token, otherPath: other })), this.view?.cwd);
+    linkChatFiles(node, (path, otherPath) => openFile({
+     ...(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token })), otherPath,
+    }), this.view?.cwd);
     if (row.kind === "entry" && row.entry.kind === "reply") {
      attachReplyFileCards(node, { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile }, openFile);
     }
