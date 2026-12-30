@@ -419,6 +419,22 @@ test("the to-do follows the agent from topic to topic, and keeps what the reader
  expect(shown()).toEqual([["Two2 left", "Three1 left"], ["Step 2", "Step 3", "Step 4"]]);
  expect(doc.activeElement).toBe(headings()[1]);
  expect(card().text()).toContain("1 finished topic");
+
+ // A press elsewhere does not play again how far a topic came.
+ const bars = () => card().all().filter(n => n.className === "chat-plan-progress-fill").map(n => n.style.width);
+ plan = plan.map((item, i) => i === 1 ? { ...item, status: "completed" } : i === 2 ? { ...item, status: "in_progress" } : item);
+ scheduledTimers.at(-1)!.run();
+ await settle();
+ expect(bars()).toEqual(["50%", "0%"]);
+ headings()[1]!.click();
+ expect(bars()).toEqual(["50%", "0%"]);
+
+ // The topic he stands on finishes: the keyboard goes to the line that holds it now.
+ headings()[0]!.focus();
+ plan = plan.map((item, i) => i === 2 ? { ...item, status: "completed" } : item);
+ scheduledTimers.at(-1)!.run();
+ await settle();
+ expect(doc.activeElement?.text()).toBe("2 finished topics");
 });
 
 test("opening a cached agent paints immediately without waiting for Desk.ChatTranscript and refreshes incrementally", async () => {

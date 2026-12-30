@@ -185,7 +185,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?
  if (text !== undefined) node.textContent = text;
  return node;
 }
-const clock = (ms: number) => ms > 0 ? new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+export const clock = (ms: number) => ms > 0 ? new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
 const shownName = (from: string) => from === "@system" ? "Gitmoot" : from;
 
 function face(view: AgentMessageView, name: string): HTMLElement {

@@ -1,7 +1,7 @@
 // What an agent's helpers wrote to it, as one card in the chat (owner 2026-12-30, his pick 4): each
 // helper with the last it said and whether it still works; a press shows all it wrote. It used to
 // be a card for every message. The iPhone app draws the same.
-import { agentFold, holdIn, type AgentMessageView, type AgentFold } from "./agentMessages";
+import { agentFold, clock, holdIn, type AgentMessageView, type AgentFold } from "./agentMessages";
 import { nameFace } from "./agentPresentation";
 import { fadeIn } from "./chatMotion";
 import { placeRows } from "./chatTail";
@@ -54,7 +54,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?
  if (text !== undefined) node.textContent = text;
  return node;
 }
-const clock = (ms: number) => ms > 0 ? new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
 /** A message in one line, without the marks of its Markdown. */
 const inLine = (text: string) => text.replace(/^\s*(?:#{1,6}|[-*>]|\d+\.)\s+/gm, "").replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
 
