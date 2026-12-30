@@ -1317,7 +1317,7 @@ export interface InteractivePageHandle {
   entryPath: string;
   /**
    * Version changes when the entry file's content does, and for a resumed page
-   * also when a script, style or data file it loaded once has changed.
+   * also when another file it asked for once has changed.
    */
   version: string;
 }

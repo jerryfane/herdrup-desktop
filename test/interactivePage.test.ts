@@ -88,7 +88,10 @@ describe("web page sandbox asset resolution", () => {
     const again = () => loadWebSandboxBundle("/work/report/index.html", fetcher);
     expect(sameSandboxBundle(bundle, await again())).toBe(true);
     delete files["/work/report/style.css"];
-    expect(sameSandboxBundle(bundle, await again())).toBe(true);
+    const unstyled = await again();
+    expect(sameSandboxBundle(bundle, unstyled)).toBe(true);
+    // It ran without that file, which is there now.
+    expect(sameSandboxBundle(unstyled, bundle)).toBe(false);
     files["/work/report/calc.js"] = "window.calcReady = 2;";
     expect(sameSandboxBundle(bundle, await again())).toBe(false);
   });

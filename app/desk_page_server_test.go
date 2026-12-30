@@ -109,6 +109,7 @@ func TestInteractivePageKnowsWhichLoadedFilesChanged(t *testing.T) {
 		}
 	}
 	write("app.js", "1")
+	write("chart.png", "1")
 	write("live.json", "1")
 	d := newDesk(t.TempDir())
 	reader := &localDirPageReader{root: root}
@@ -117,13 +118,17 @@ func TestInteractivePageKnowsWhichLoadedFilesChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The page asks for live.json again and again: that file it keeps current itself.
-	for _, name := range []string{"app.js", "live.json", "live.json"} {
+	for _, name := range []string{"app.js", "chart.png", "live.json", "live.json", "late.css", "poll.json", "poll.json"} {
 		req := httptest.NewRequest(http.MethodGet, "/"+name, nil)
 		req.Host = page.Token
 		rec := httptest.NewRecorder()
 		d.pageHandlerForOS("linux").ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: status %d", name, rec.Code)
+		want := http.StatusOK
+		if name == "late.css" || name == "poll.json" {
+			want = http.StatusNotFound
+		}
+		if rec.Code != want {
+			t.Fatalf("%s: status %d, want %d", name, rec.Code, want)
 		}
 	}
 	changed := func() bool {
@@ -135,19 +140,30 @@ func TestInteractivePageKnowsWhichLoadedFilesChanged(t *testing.T) {
 		reg, ok := d.lookupPage(page.Token)
 		return ok && reg.served.changed(t.Context(), reg.reader)
 	}
+	remove := func(name string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	write("live.json", "2")
+	write("poll.json", "1")
 	if changed() {
 		t.Fatal("a file the page loads again by itself counts as changed")
 	}
-	write("app.js", "2")
+	for _, name := range []string{"app.js", "chart.png"} {
+		write(name, "2")
+		if !changed() {
+			t.Fatalf("a changed %s is not noticed", name)
+		}
+		remove(name)
+		if changed() {
+			t.Fatalf("%s can't be read and counts as changed", name)
+		}
+	}
+	write("late.css", "1")
 	if !changed() {
-		t.Fatal("a changed script is not noticed")
-	}
-	if err := os.Remove(filepath.Join(root, "app.js")); err != nil {
-		t.Fatal(err)
-	}
-	if changed() {
-		t.Fatal("a file that can't be read counts as changed")
+		t.Fatal("a file that was missing at first and is there now is not noticed")
 	}
 	d.CloseInteractivePage(page.Token)
 	if len(d.pages.entries) != 0 || len(d.pages.order) != 0 {

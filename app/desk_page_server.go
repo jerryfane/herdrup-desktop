@@ -43,7 +43,7 @@ type InteractivePageHandle struct {
 	Origin    string `json:"origin"`
 	EntryPath string `json:"entryPath"`
 	// Version changes when the entry file's content does, and for a resumed page
-	// also when a script, style or data file it loaded once has changed.
+	// also when another file it asked for once has changed.
 	Version string `json:"version"`
 }
 
@@ -74,28 +74,29 @@ type pageBudget struct {
 	bytesUsed atomic.Int64
 }
 
-// pageServed holds what a page has loaded besides its entry file: scripts,
-// styles and data, by path. A file it asks for again it keeps current itself.
+// pageServed holds what a page has asked for besides its entry file, by path. A
+// file it asks for again it keeps current itself.
 type pageServed struct {
 	mu    sync.Mutex
 	files map[string]pageServedFile
 }
 
 type pageServedFile struct {
-	version string
-	again   bool
+	version  string // empty: it could not be read
+	maxBytes int64
+	again    bool
 }
 
-func (s *pageServed) add(relPath string, data []byte) {
-	version := pageVersion(data)
+func (s *pageServed) add(relPath, version string, maxBytes int64) {
 	s.mu.Lock()
 	_, again := s.files[relPath]
-	s.files[relPath] = pageServedFile{version: version, again: again}
+	s.files[relPath] = pageServedFile{version: version, maxBytes: maxBytes, again: again}
 	s.mu.Unlock()
 }
 
-// changed reports whether a file the page loaded once reads differently now. A
-// file that can't be read says nothing about a change.
+// changed reports whether a file the page asked for once reads differently now,
+// or can be read only now. A file that can't be read now says nothing about a
+// change.
 func (s *pageServed) changed(ctx context.Context, reader pageFileReader) bool {
 	s.mu.Lock()
 	files := maps.Clone(s.files)
@@ -111,7 +112,7 @@ func (s *pageServed) changed(ctx context.Context, reader pageFileReader) bool {
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			res, err := reader.ReadPageFile(ctx, relPath, maxPageTextBytes)
+			res, err := reader.ReadPageFile(ctx, relPath, file.maxBytes)
 			if err == nil && pageVersion(res.Data) != file.version {
 				found.Store(true)
 			}
@@ -1050,6 +1051,9 @@ func (d *Desk) pageHandlerForOS(goos string) http.Handler {
 			if reg.budget != nil {
 				reg.budget.bytesUsed.Add(-asset.maxBytes)
 			}
+			if r.Context().Err() == nil {
+				reg.served.add(relPath, "", asset.maxBytes)
+			}
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
@@ -1078,8 +1082,8 @@ func (d *Desk) pageHandlerForOS(goos string) http.Handler {
 			}
 		}
 
-		if asset.maxBytes == maxPageTextBytes && relPath != reg.entryRel {
-			reg.served.add(relPath, res.Data)
+		if relPath != reg.entryRel {
+			reg.served.add(relPath, pageVersion(res.Data), asset.maxBytes)
 		}
 		origin := interactivePageOriginForOS(goos, tok)
 		body := res.Data

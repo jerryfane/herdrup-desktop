@@ -136,10 +136,10 @@ function joinUnderRoot(rootDir: string, relPath: string): string {
 }
 
 /** True when `next` holds what the page that runs on `running` was made from. A file that can't be
- *  read this time says nothing about a change. */
+ *  read this time says nothing about a change; one that can be read only now is a change. */
 export function sameSandboxBundle(running: SandboxBundle, next: SandboxBundle): boolean {
   return running.html === next.html
-    && Object.entries(next.assets).every(([rel, asset]) => !running.assets[rel] || running.assets[rel].base64 === asset.base64);
+    && Object.entries(next.assets).every(([rel, asset]) => running.assets[rel]?.base64 === asset.base64);
 }
 
 /** Loads the entry HTML and referenced relative sibling assets pinned to its directory. */
