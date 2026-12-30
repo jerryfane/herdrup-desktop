@@ -446,6 +446,14 @@ test("the to-do follows the agent from topic to topic, and keeps what the reader
  expect(bars()[0]).toBe("100%");
  for (const run of frames) run(0);
  expect(bars()[0]).toBe("67%");
+
+ // The agent goes on elsewhere and the topic folds: from its "done" line the keyboard goes to the topic.
+ card().all().find(n => n.text() === "2 done")!.focus();
+ plan = plan.map(item => item.text === "Step 4" ? { ...item, status: "in_progress" } : item);
+ scheduledTimers.at(-1)!.run();
+ await settle();
+ expect(doc.activeElement).toBe(headings()[0]);
+ expect(headings()[0]!.text()).toBe("Two1 left");
 });
 
 test("opening a cached agent paints immediately without waiting for Desk.ChatTranscript and refreshes incrementally", async () => {

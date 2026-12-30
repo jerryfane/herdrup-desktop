@@ -62,21 +62,20 @@ function endedLabels(entry: Entry): string[] {
 const starts = new WeakMap<Entry, { oldest: string; step: Entry | null }>();
 /** A command without what differs between what the agent wrote and a title: the title holds it as
  *  bash prints it again, with other line breaks (spelled "\n"), spaces and semicolons. */
-const bare = (command: string) => command.replace(/\\n|[\s;\\"']/g, "");
+const IGNORED = String.raw`\\n|[\s;\\"']`, ignored = new RegExp(IGNORED, "g");
+const bare = (command: string) => command.replace(ignored, "");
 const details = new WeakMap<Entry, string>();
 function bareDetail(step: Entry): string {
  let known = details.get(step);
  if (known === undefined) details.set(step, known = bare(step.detail ?? ""));
  return known;
 }
-/** Finds `whole` (a bare command) in what the agent wrote, where the command ends with it. */
-function endingWith(whole: string): RegExp {
- const between = String.raw`(?:\\n|[\s;\\"'])*`;
- return new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(between)}[ \\t\\\\"']*(?:$|[\\n;&|)])`);
-}
+/** Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows. */
+const inBackground = (whole: string) => new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}[\\s)]*&(?!&)`);
 const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
- *  says little. The newest step with all of the command the title holds, unless it started another job
+ *  says little. The newest step that is the command the title holds, or sent it to the
+ *  background; where the title is cut, one that holds all of it will do. Not if it started another job
  *  (`claimed`: the job by a step's id) or one that fits as well began within RIVAL_MS before it.
  *  The start time comes from it too, so the label is better than a guess: of 282 real jobs 191 get
  *  their name, 5 another's, 86 the label (with an older step when the newest is claimed: 191, 8, 83). */
@@ -85,17 +84,15 @@ function startedBy(entries: readonly Entry[], at: number, first: Entry, label: s
  if (known?.oldest === oldest) return known.step;
  const trimmed = (text: string) => bare(text).replace(/^\(+/, "").replace(/[)&]+$/, "");
  const whole = trimmed(command.split("…")[0]!);
- // A title that is not cut holds all of the command: a longer one that begins the same is another.
- const ending = command.includes("…") ? null : endingWith(whole);
- let wholes: Entry[] = [];
+ // Only a title that is not cut says where the command ends. A step that ran it in the foreground,
+ // ran a longer one or only mentions it did not start the job.
+ const background = command.includes("…") ? null : inBackground(whole);
+ const wholes: Entry[] = [];
  if (whole.length >= MIN_COMMAND) for (let i = at - 1; i >= 0; i--) {
   const entry = entries[i]!;
   if (entry.kind !== "step" || !entry.intent?.trim() || !entry.detail) continue;
-  if (bareDetail(entry).includes(whole) && (!ending || ending.test(entry.detail))) wholes.push(entry);
+  if (bareDetail(entry).includes(whole) && (!background || trimmed(entry.detail) === whole || background.test(entry.detail))) wholes.push(entry);
  }
- // The very command, alone or on a line of its own sent to the background, beats a longer one that holds it.
- const exact = wholes.filter(entry => trimmed(bareDetail(entry)) === whole || entry.detail!.split("\n").some(line => /&[\s)]*$/.test(line) && trimmed(line) === whole));
- if (exact.length) wholes = exact;
  // A step that started another job may have started this one too, or not: no guess at an older one.
  const newest = wholes[0] && (claimed.get(wholes[0].id) ?? label) === label ? wholes[0] : undefined;
  const rival = newest && wholes.some(entry => entry.intent!.trim() !== newest.intent!.trim() && newest.ts_ms - entry.ts_ms < RIVAL_MS);
@@ -127,11 +124,12 @@ export function jobTimelines(entries: Entry[], working: boolean): JobTimelines {
     const job = open.get(report.label);
     // A report can be the last word: a supervised process that ended just after it.
     const endMs = report.ended ? entry.ts_ms : undefined;
+    if (report.ended) started.delete(report.label);
     if (job?.last.command === report.command) { job.row.reports.push(report.entry); job.row.endMs = endMs; job.last = report; holders.set(report.entry.id, job.row.id); continue; }
     const known = started.get(report.label);
     const step = known?.command === report.command ? known.step : startedBy(entries, at, report.entry, report.label, report.command, claimed);
     if (step) claimed.set(step.id, report.label);
-    if (report.ended) started.delete(report.label); else started.set(report.label, { command: report.command, step });
+    if (!report.ended) started.set(report.label, { command: report.command, step });
     const row: JobRow = { kind: "job", id: report.entry.id, name: step?.intent?.trim() || report.label, reports: [report.entry], startMs: step?.ts_ms ?? 0, endMs, running: false };
     begun.push(row); holders.set(row.id, row.id); open.set(report.label, { row, last: report });
    }
