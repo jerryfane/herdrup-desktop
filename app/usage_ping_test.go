@@ -335,6 +335,23 @@ func TestDeskShareUsageCountSwitch(t *testing.T) {
 	}
 }
 
+func TestSwitchOffSaysWhenUnsentStepsStay(t *testing.T) {
+	d := newDesk(t.TempDir())
+	if err := d.firstSteps.saveLocked(firstStepsState{Pending: []firstStepPending{{Step: stepOpened}}}); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing can be written over the file.
+	if err := os.Mkdir(d.firstSteps.path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetShareUsageCount(false); err == nil {
+		t.Fatal("the switch hid that unsent steps stayed on disk")
+	}
+	if on, err := d.GetShareUsageCount(); err != nil || on {
+		t.Fatalf("GetShareUsageCount() = %v, %v, want off", on, err)
+	}
+}
+
 func TestUsagePingNeverSendsWithoutAURL(t *testing.T) {
 	stub, srv := newPingStub(t)
 	_ = srv
