@@ -1224,10 +1224,12 @@ test("a running site's card shows that site again after another port was typed i
  report!(null, 9000);
  await press();
  expect(opened).toEqual(["s1", "s1"]);
- // A tab an agent opened knows its site by id only.
+ // A tab an agent opened learns its port from its site, which gets a new id when its server restarts.
  const agentOpens = () => tools.openBrowser({ siteId: "s2" });
  agentOpens();
  report!(null, 4000, "s2");
+ agentOpens();
+ report!(null, 4000, "s2-restarted");
  agentOpens();
  expect(opened).toEqual(["s1", "s1", "s2"]);
  report!(null, 9000, "s3");

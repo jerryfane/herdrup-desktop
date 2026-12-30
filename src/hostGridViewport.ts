@@ -1,7 +1,6 @@
 import type { Terminal } from "@xterm/xterm";
+import { MIN_TERMINAL_FONT_SIZE } from "./textLimits";
 
-/** The smallest terminal text, for fitting a host's grid and for the user's setting (textSize.ts). */
-export const MIN_TERMINAL_FONT_SIZE = 9;
 const FONT_STEP_EPSILON = 0.5;
 const SCROLL_EPSILON = 2;
 const FALLBACK_CELL_WIDTH_RATIO = 0.6;

@@ -2,7 +2,7 @@
 // pick 3): omp writes a note for every new matching line, which used to be a card each.
 import { isStepFailed } from "./activityWords";
 import { jobWords, noteParts, serviceEnd, serviceEnds } from "./chatJob";
-import { agentMessageRows } from "./agentMessages";
+import { agentMessageRows, clock } from "./agentMessages";
 import { helperTeams, movesOn } from "./helperTeam";
 import { chatShowDetails, foldAgentMessages } from "./chatPreference";
 import { chatDuration, groupTranscript, workGroupHolding, type ChatRow, type Entry, type JobRow, type TeamRow, type TranscriptSubagent, type TranscriptWorking } from "./interactionModel";
@@ -257,14 +257,13 @@ export function renderJobTimeline(row: JobRow, open: (entry: Entry, title: strin
   if (row.running) { runningRows.set(words, row); keepCounting(); }
  }
  const latest = row.reports.at(-1)!;
- const clock = (entry: Entry) => entry.ts_ms > 0 ? new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
- const longest = Math.max(...[...row.reports, ...(row.end ? [row.end] : [])].map(entry => clock(entry).length));
+ const longest = Math.max(...[...row.reports, ...(row.end ? [row.end] : [])].map(entry => clock(entry.ts_ms).length));
  if (longest) root.style.setProperty("--timeline-time", `${longest - 0.6}ch`);
  const line = (entry: Entry, text: string, mark: Element, title: string): HTMLElement => {
   const item = el("li"), press = el("button", "chat-timeline-report"), place = el("span", "chat-timeline-mark");
   press.type = "button"; press.addEventListener("click", () => open(entry, title));
   place.append(mark);
-  press.append(place, el("time", "chat-timeline-time", clock(entry)), el("span", "chat-timeline-text", text)); item.append(press);
+  press.append(place, el("time", "chat-timeline-time", clock(entry.ts_ms)), el("span", "chat-timeline-text", text)); item.append(press);
   if (entry === (row.end ?? latest)) item.className = "is-latest";
   return item;
  };

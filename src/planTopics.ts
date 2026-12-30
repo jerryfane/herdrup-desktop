@@ -1,7 +1,7 @@
 // The to-do by topic (owner 2026-12-30, his pick 2): each topic with how much of it is left, only
 // the one the agent works on open. What is finished stays behind a line. The iPhone app draws the
 // same.
-import { planDone, type PlanItem } from "./interactionModel";
+import { nextTask, planDone, type PlanItem } from "./interactionModel";
 import { animateHeight, motionMode } from "./motion";
 
 export interface PlanTopic {
@@ -9,7 +9,7 @@ export interface PlanTopic {
  name: string;
  left: PlanItem[];
  done: PlanItem[];
- /** The agent works on it: a task in it is in progress, else its first task is the next one. */
+ /** The agent works on it: it holds the task the status line names (nextTask). */
  current: boolean;
 }
 /** The topics in the order of their first task. */
@@ -21,10 +21,9 @@ export function planTopics(items: readonly PlanItem[]): PlanTopic[] {
   if (!topic) topics.set(name, topic = { name, left: [], done: [], current: false });
   (planDone(item) ? topic.done : topic.left).push(item);
  }
- const all = [...topics.values()];
- const current = all.find(topic => topic.left.some(item => item.status === "in_progress")) ?? all.find(topic => topic.left.length);
- if (current) current.current = true;
- return all;
+ const next = nextTask(items);
+ if (next) topics.get(next.phase?.trim() ?? "")!.current = true;
+ return [...topics.values()];
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?: string): HTMLElementTagNameMap[K] {

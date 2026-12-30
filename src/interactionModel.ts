@@ -978,6 +978,11 @@ export function planDone(item: PlanItem): boolean {
  return item.done ?? false;
 }
 
+/** The task the agent works on: the first in progress, else the first one left. */
+export function nextTask(items: readonly PlanItem[]): PlanItem | undefined {
+ return items.find(item => item.status === "in_progress") ?? items.find(item => !planDone(item));
+}
+
 /** Maximum UTF-8 bytes per single terminal input IPC write (matches app/desk_interaction.go). */
 export const MAX_TERMINAL_INPUT_BYTES = 256 * 1024;
 export interface ByteFrame { frame: string; seq: number; epoch: number; data_b64?: string; history_b64?: string; cols?: number; rows?: number; history_cursor?: string }

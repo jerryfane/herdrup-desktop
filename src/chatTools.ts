@@ -95,7 +95,7 @@ type PreviewTab = {
 
 type PanelTab =
  | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer | null; slot: HTMLElement }
- | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string; showingOtherSite?: boolean }
+ | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string; showingOtherSite?: boolean; /** Where an agent's site runs, which it opened by id. */ homePort?: number }
  | PreviewTab
  | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
 
@@ -666,10 +666,11 @@ export class ChatTools {
  private updateSiteTitle(id: string, host: string | null, port?: number, siteId?: string) {
   const tab = this.openTabs.find(t => t.id === id);
   if (tab?.kind !== "site") return;
-  // A local site other than the tab's own, typed into its address bar. A tab an agent opened knows
-  // its site by id only.
-  const own = tab.port ? port === tab.port : !tab.siteId || siteId === tab.siteId;
-  const other = host === null && port && !own ? `localhost:${port}` : "";
+  if (host === null && siteId && siteId === tab.siteId) tab.homePort = port;
+  // A local site other than the tab's own, typed into its address bar. The port tells them apart: a
+  // server that starts again there gets a new id.
+  const home = tab.port ?? tab.homePort;
+  const other = host === null && port && home && port !== home ? `localhost:${port}` : "";
   tab.showingOtherSite = host !== null || other !== "";
   tab.title = host || other || tab.label || (tab.port ? `localhost:${tab.port}` : "Website");
   this.renderHeader();

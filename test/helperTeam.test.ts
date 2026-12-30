@@ -50,6 +50,11 @@ test("a to-do is told by topic: what is left, what is done, and the one the agen
   .toEqual([["A", [], 2, false], ["B", ["b1"], 1, false], ["C", ["c1"], 0, true]]);
  // Nothing in progress: the topic with the next task.
  expect(seen([item("A", "a1", "completed"), item("B", "b1", "blocked"), item("C", "c1", "pending")]).map(topic => topic[3])).toEqual([false, true, false]);
+ // Topics that take turns: the open one holds the task the status line names, not the first topic.
+ for (const status of ["in_progress", "pending"]) {
+  const turns = [item("A", "a1", "completed"), item("B", "b1", status), item("A", "a2", status)];
+  expect(seen(turns).map(topic => topic[3])).toEqual([false, true]);
+ }
  expect(seen([item(undefined, "x", "pending"), item(undefined, "y", "completed")])).toEqual([["", ["x"], 1, true]]);
  expect(seen([item("A", "a1", "completed")])).toEqual([["A", [], 1, false]]);
 });
