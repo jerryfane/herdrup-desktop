@@ -1,7 +1,7 @@
 import { Desk, type MachinePatch, type PairedMachine, type PairingOffer, type PairingPreview, type PairOpenTarget, type PairRequestMachine, type PairRequestView, type SavedMachine, type SyncedMachine } from "./mygo";
 import { hostRowChevron, hostRowIcon, hostRowLines, hostRowValue, hostSection } from "./hostHome";
 import { dialogShell, footerButton } from "./overlay";
-import { codeFinder, fingerprintView, inlineCommand, pairingFacts, pairStepper, type CodeFinder, type CodeSource, type Scanner } from "./pairWizard";
+import { PAIR_COMMAND, codeFinder, fingerprintView, inlineCommand, pairingFacts, pairStepper, type CodeFinder, type CodeSource, type Scanner } from "./pairWizard";
 import "./pairing.css";
 import { errorText } from "./errors";
 import { isAndroidApp, thisDeviceNoun } from "./platform";
@@ -39,7 +39,7 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
   function find(source: CodeSource = "scan", note?: string, kept?: string) {
     if (disposed) return;
     phase = "find";
-    step(1, "Find the pairing code", "Run ", inlineCommand("herdr pair"), ", then scan or paste the code.");
+    step(1, "Find the pairing code", "On that computer, run ", inlineCommand(PAIR_COMMAND), ", then scan or paste the code.");
     const add = footerButton("Add host manually", "ghost", () => { dialog.close(); manual(); }); add.classList.add("pairing-start");
     const next = footerButton("Continue", "primary");
     shell.footer.replaceChildren(add, next);
@@ -65,7 +65,7 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
   function confirm(preview: PairingPreview, redeem: () => Promise<PairedMachine>, back: () => void, once = false) {
     if (disposed) return;
     phase = "confirm";
-    step(2, "Check the computer", "Adds a key for HerdrUp to this computer's SSH login. Check that this host key matches the one ", inlineCommand("herdr pair"), " printed.");
+    step(2, "Check the computer", "Adds a key for HerdrUp to this computer's SSH login. Check that this host key matches the one printed there.");
     const facts = pairingFacts([["Computer", inlineCommand(`${preview.user}@${preview.host}`)], ["Host key", fingerprintView(preview.fingerprint)]]);
     const status = el("p", "form-field-error"); status.setAttribute("role", "alert"); status.hidden = true;
     body.replaceChildren(facts, status);
@@ -84,7 +84,7 @@ export function showPairing(saved: () => Promise<void>, open: (machine: PairedMa
       if (disposed) return;
       phase = "confirm"; setBusy(connect, false); back.disabled = false;
       status.textContent = `Pairing didn't work: ${errorText(error)}`;
-      if (once) { connect.disabled = true; status.textContent += " This link works only once: open it again, or go Back and use a new code from herdr pair."; }
+      if (once) { connect.disabled = true; status.textContent += " This link works only once: open it again, or go Back and use a new code."; }
       status.hidden = false;
       return;
     }
@@ -198,15 +198,15 @@ export interface PairChoice {
   qr(): void;
 }
 
-/** n2's words and two actions: Approve from another device (filled), Use herdr pair (QR). */
+/** n2's words and two actions: Approve from another device (filled), Pair with a QR code. */
 export function pairChoiceParts(choice: PairChoice, qrIcon: HTMLElement | null, close: () => void): HTMLElement[] {
   const approve = button("Approve from another device", () => { close(); choice.approve(); }); approve.className = "button-filled button-large pairing-choice";
-  const qr = button("Use herdr pair (QR)", () => { close(); choice.qr(); }); qr.className = "button-secondary button-large pairing-choice";
+  const qr = button("Pair with a QR code", () => { close(); choice.qr(); }); qr.className = "button-secondary button-large pairing-choice";
   if (qrIcon) { qrIcon.setAttribute("aria-hidden", "true"); qr.prepend(qrIcon); }
   return [
     el("p", "pairing-choice-lead", "Add a key here for your synced machines."),
     approve, el("p", "pairing-choice-note", "Approve on another signed-in device."),
-    qr, el("p", "pairing-choice-note", "Run herdr pair on each machine and scan."),
+    qr, el("p", "pairing-choice-note", "Run the pairing command on each machine and scan."),
     ...(choice.password ? [el("p", "pairing-choice-note", "Password machines switch to a key.")] : []),
   ];
 }
@@ -264,14 +264,14 @@ export function pairRequestCard(view: PairRequestView, here: string, account: st
   const approver = view.approver || "your other device";
   if (card === "ended") {
     const again = button("Ask again", actions.again); again.className = "button-filled button-large";
-    const qr = button("Use herdr pair (QR)", actions.qr); qr.className = "button-secondary button-large";
+    const qr = button("Pair with a QR code", actions.qr); qr.className = "button-secondary button-large";
     const row = el("div", "host-home-approval-actions"); row.append(again, qr);
     switch (view.phase) {
       case "denied": head.append(title("Not approved"), lead(`${view.approver || "Your other device"} didn't approve ${here}.`)); break;
       case "expired": head.append(title("The request expired"), lead(`No device approved ${here} in 10 minutes.`)); break;
       default: head.append(title(`Couldn't pair ${here}`), pairProblem(view.problem || "Something went wrong."));
     }
-    head.append(lead("Ask again for a new code, or pair with herdr pair instead."), row);
+    head.append(lead("Ask again for a new code, or pair with a QR code instead."), row);
     return [root];
   }
   if (card === "approved") {
@@ -380,7 +380,7 @@ export function machineWrites(changed: () => void, desk: Pick<typeof Desk, "edit
 
 /** n4: "PAIRED BY ‹APPROVER›", one row per machine of the list: saved ones open, with the saved
  *  host's menu (Edit, Delete); one this computer can't reach is dimmed with "Join its network to
- *  connect" and Use herdr pair; one it kept, couldn't save or no longer has says why. A machine
+ *  connect" and Pair with a code; one it kept, couldn't save or no longer has says why. A machine
  *  the approver couldn't add shows here only when the account doesn't list it (`synced`): the
  *  account's row says it then. `saved`: the machines saved here now; null before they are known. */
 export function pairResultSection(view: PairRequestView, here: string, synced: readonly SyncedMachine[], saved: readonly SavedMachine[] | null, glyphs: { machine(): HTMLElement; chevron(): HTMLElement }, actions: PairResultActions): HTMLElement[] {
@@ -389,7 +389,7 @@ export function pairResultSection(view: PairRequestView, here: string, synced: r
   for (const m of view.machines) {
     if (m.result === "failed" && synced.some(s => s.id === m.syncedId)) continue;
     // A machine saved here opens from its row (a dimmed one too, once its network is joined) and
-    // has the saved host's menu; the rest only say why. Use herdr pair sits beside the row's
+    // has the saved host's menu; the rest only say why. Pair with a code sits beside the row's
     // button, not in it.
     const target = pairOpenTarget(m, saved), id = target?.id ?? null;
     const gone = (m.result === "saved" || m.result === "kept") && id === null;
@@ -421,7 +421,7 @@ export function pairResultSection(view: PairRequestView, here: string, synced: r
     if (value) body.append(value);
     if (id && !pair) body.append(m.reach ? hostRowChevron(glyphs.chevron()) : hostRowChevron(null, true));
     row.append(body);
-    if (pair) { const qr = button("Use herdr pair", actions.qr); qr.className = "host-home-pair-synced"; row.append(qr); }
+    if (pair) { const qr = button("Pair with a code", actions.qr); qr.className = "host-home-pair-synced"; row.append(qr); }
     rows.append(row);
   }
   const out = rows.childElementCount ? [root] : [];

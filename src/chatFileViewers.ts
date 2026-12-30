@@ -23,7 +23,7 @@ import {
   shareChatFile,
   toBlobPart,
 } from "./chatFileReader";
-import { FILE_NOT_FOUND, fileAccessMessage } from "./chatFilePolicy";
+import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage } from "./chatFilePolicy";
 import { openInteractivePageViewer } from "./interactivePageViewer";
 import type { PageAssetFetcher } from "./web/pageSandbox";
 import { attachImageZoom } from "./imageZoom";
@@ -131,11 +131,11 @@ function makeFileActions(
   };
 }
 
-function renderViewerError(
+export function renderViewerError(
   container: HTMLElement,
   fallbackMessage: string,
   err: unknown,
-  actions: { onRetry?: () => void; onSave: () => void; onShare: () => void },
+  actions: { onRetry?: () => void; onSave?: () => void; onShare?: () => void },
 ): void {
   const reason = errorText(err);
   const blocked = fileAccessMessage(reason);
@@ -144,8 +144,7 @@ function renderViewerError(
     return;
   }
   if (reason === FILE_NOT_FOUND) {
-    // Nothing to save or share; the agent may still write it.
-    renderMessageState(container, "", "This file is not on the agent’s machine. It may have been moved or deleted.", undefined, undefined, actions.onRetry);
+    renderMessageState(container, "", FILE_MISSING, undefined, undefined, actions.onRetry);
     return;
   }
   renderMessageState(

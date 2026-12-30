@@ -167,9 +167,10 @@ The latest release is the newest stable one; previews are on the
 Every release has `SHA256SUMS`: `sha256sum -c --ignore-missing SHA256SUMS` checks your download.
 Use the `arm64` files on a Raspberry Pi 4 or 5 with a 64-bit OS.
 
-**3. Connect.** Choose **Scan pairing code** and scan the code `herdr pair` prints, or, without a
-camera, **Paste pairing code** (the code itself or a `herdrup://pair#…` link). **Add host** takes
-the machine's address, user and SSH key instead. Your agents appear.
+**3. Connect.** On the computer your agents run on, run `curl -fsSL https://herdrup.app/pair | sh`.
+Choose **Scan pairing code** and scan the code it prints, or, without a camera, **Paste pairing
+code** (the code itself or a `herdrup://pair#…` link). **Add host** takes the machine's address,
+user and SSH key instead. Your agents appear.
 
 ### Supported agents
 

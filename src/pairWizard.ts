@@ -12,11 +12,13 @@ export type CodeSource = "scan" | "paste";
 export type Scanner = typeof scanQR;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") { const node = document.createElement(tag); if (cls) node.className = cls; if (text) node.textContent = text; return node; }
-/** A command in running text: rich(p, "Run ", command("herdr pair"), " on…"). */
+/** Prints a pairing code on any computer with SSH; ordinary herdr has no pair command. */
+export const PAIR_COMMAND = "curl -fsSL https://herdrup.app/pair | sh";
+/** A command in running text: rich(p, "Run ", inlineCommand("herdr"), " on…"). */
 export const inlineCommand = (text: string) => el("code", "pairing-cmd", text);
 
 const words = {
-  pair: { noun: "Pairing code", placeholder: "herdrup://pair#… or the code", hint: "A herdrup://pair# link, or the code herdr pair prints.", camera: "Pairing code camera", looking: "Looking for a pairing code…" },
+  pair: { noun: "Pairing code", placeholder: "herdrup://pair#… or the code", hint: "A herdrup://pair# link, or the code the pairing command prints.", camera: "Pairing code camera", looking: "Looking for a pairing code…" },
   guest: { noun: "Invite link", placeholder: "https://herdrup.app/i/…", hint: "The link the owner shared with you.", camera: "Invitation code camera", looking: "Looking for an invitation code…" },
 } as const;
 

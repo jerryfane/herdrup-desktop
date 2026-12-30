@@ -33,7 +33,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const invalidCode = "That code isn't a herdr pairing code. On your computer, run herdr pair and scan the code it prints."
+const invalidCode = "That code isn't a pairing code. On your computer, run the pairing command and scan the code it prints."
 
 type Payload struct {
 	Host        string
@@ -147,11 +147,11 @@ func Parse(raw string) (Payload, error) {
 	// IPv4 address. In particular, a scanned hostname must not trigger resolution.
 	address, err := netip.ParseAddr(host)
 	if err != nil || !address.Is4() {
-		return Payload{}, errors.New("Couldn't reach that computer. Pairing requires the IPv4 address printed by herdr pair.")
+		return Payload{}, errors.New("Couldn't reach that computer. Pairing requires the IPv4 address the pairing command printed.")
 	}
 	fingerprint := strings.TrimSpace(*wire.Fingerprint)
 	if fingerprint == "" {
-		return Payload{}, errors.New("That computer couldn't identify itself. Make sure SSH is enabled, then run herdr pair again.")
+		return Payload{}, errors.New("That computer couldn't identify itself. Make sure SSH is enabled, then run the pairing command again.")
 	}
 	if !strings.HasPrefix(fingerprint, "SHA256:") {
 		return Payload{}, errors.New("That pairing code has an invalid SSH host-key fingerprint.")
@@ -222,9 +222,9 @@ func proof(token string, parts ...string) []byte {
 
 // Redeem errors distinguish connection outcomes without exposing the reply.
 var (
-	ErrUnreachable = errors.New("Couldn't reach that computer. Check the network connection, then run herdr pair again.")
+	ErrUnreachable = errors.New("Couldn't reach that computer. Check the network connection, then run the pairing command again.")
 	ErrUnverified  = errors.New("That computer couldn't prove it made this pairing code, so this device wasn't paired. Get a new pairing code and try again.")
-	ErrRefused     = errors.New("The computer turned down this code. Pairing codes work once and expire; run herdr pair for a fresh one.")
+	ErrRefused     = errors.New("The computer turned down this code. Pairing codes work once and expire; run the pairing command for a fresh one.")
 )
 
 // Redeem performs one bounded exchange. It never retries: a lost response can

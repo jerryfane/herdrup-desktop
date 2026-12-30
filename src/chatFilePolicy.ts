@@ -21,6 +21,9 @@ export function fileAccessMessage(message: string): string | undefined {
 /** What the desktop (mapChatFileReadError) and the web app (mapWebFsReadFileError) say of a file that is not there. */
 export const FILE_NOT_FOUND = readErrors.notFound;
 
+/** What the person reads then: nothing to save or share, but the agent may still write it. */
+export const FILE_MISSING = "This file is not on the agent’s machine. It may have been moved or deleted.";
+
 /** Says that a file is too large to show; `size` where it is known. */
 export function overPreviewLimit(name: string, limit: string, size?: string): Error {
   return new Error(`${name}${size ? ` (${size})` : ""} exceeds the ${limit} ${readErrors.overLimitEnd}`);

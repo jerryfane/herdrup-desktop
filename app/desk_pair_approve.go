@@ -975,7 +975,7 @@ func (d *Desk) PairApproveRetry(ctx context.Context, id string, machineIDs []str
 }
 
 // pairTooLate is a retry the service no longer takes.
-const pairTooLate = "Too late to try again: retries end 10 minutes after approving. Use herdr pair there."
+const pairTooLate = "Too late to try again: retries end 10 minutes after approving. Pair with a code there."
 
 // pairEntry is m in the envelope, before its key was added.
 func pairEntry(m Machine) account.PairMachine {

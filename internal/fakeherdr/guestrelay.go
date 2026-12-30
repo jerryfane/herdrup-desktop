@@ -60,6 +60,9 @@ type GuestRelay struct {
 	// fs.read_file from FsFiles, and allows gram.upload_chunk/discard/post
 	// without Gram (matching herdr guest_gate.rs).
 	GuestTools bool
+	// ToolURL advertises pane_show_tool and events_v2, and tells each
+	// events.subscribe once that the shared agent asks to show this address.
+	ToolURL string
 	// FsFiles maps requested paths to file bytes for guest fs.read_file.
 	FsFiles map[string][]byte
 	// OnRequest hears every guest request's method as it arrives, refused
@@ -856,6 +859,9 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 			caps["agent_transcript_review"] = true
 			caps["agent_transcript_ci"] = true
 		}
+		if r.ToolURL != "" {
+			caps["pane_show_tool"], caps["events_v2"] = true, true
+		}
 		write(map[string]any{"type": "pong", "version": "fake", "protocol": 22, "capabilities": caps}, nil)
 	case "agent.list":
 		agents := []any{}
@@ -977,6 +983,14 @@ func (r *GuestRelay) request(ctx context.Context, line []byte, emit func([]byte)
 		}
 		write(result, apiErr)
 	default:
+		if req.Method == "events.subscribe" && r.ToolURL != "" && live {
+			write(map[string]any{"type": "subscribed"}, nil)
+			line, _ := json.Marshal(map[string]any{"seq": 1, "event": "pane.tool_requested",
+				"data": map[string]any{"pane_id": pane, "tool": "browser", "url": r.ToolURL, "requested_at_ms": 1}})
+			_ = emit(line)
+			<-ctx.Done()
+			return "stream"
+		}
 		stream, ok := r.Streams[req.Method]
 		if !ok || !names(p.PaneID) {
 			refuse("guest_forbidden")

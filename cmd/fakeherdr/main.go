@@ -72,6 +72,7 @@ func main() {
 	guestConnectLimit := flag.Int("guest-connect-limit", 0, "with -guest-relay, refuse a guest connect with 429 rate_limited once this many arrived in the minute before it, as the relay's GUEST_CONNECT_LIMIT (30) does a network's; 0 is no limit. Every connect is logged either way")
 	guestWebOrigin := flag.String("guest-web-origin", "", "with -guest-relay, also accept guest WebSockets from this page origin (host:port, e.g. 127.0.0.1:24753), for the web guest served locally")
 	guestPauseFile := flag.String("guest-pause-file", "", "with -guest-relay, pause the share while this file exists (agent.list shows the agent with guest_running false and its methods refuse guest_paused), as herdr does when the agent leaves its pane's foreground; checked every 500 ms")
+	guestToolURL := flag.String("guest-tool-url", "", "with -guest-relay, the shared agent asks each guest that subscribes to events to show this address, as herdr show --browser --url does")
 	guestGram := flag.Bool("guest-gram", false, "with -guest-relay, share Gram with the guest: features.gram is on and the gate serves the guest Gram methods on the fake Gram store")
 	guestMultiRequest := flag.Bool("guest-multi-request", false, "with -guest-relay, serve requests in turn on one guest session and advertise features.multi_request, as herdr does since jerryfane/herdr#356; each session's end is logged")
 	guestShares := flag.String("guest-shares", "", "with -guest-relay, serve these guest grants instead of the docs one, all on the one relay address: semicolon-separated agent|owner|machine|options, options a comma-separated set of gram (features.gram), multi (features.multi_request) and pages (120 seeded Grams, so gram.list pages); grants with the same owner and machine are one host. Each gets its own invitation, logged as \"invite <agent> <link>\", and its own Gram store seeded with messages whose times interleave across grants. -guest-web-origin applies; the other -guest-* flags do not")
@@ -321,7 +322,7 @@ func main() {
 			log.Fatal(err)
 		}
 	case *guestRelay != "":
-		if err := serveGuestRelay(s, *guestRelay, *guestOwnerAnswers, *guestGram, *guestMultiRequest, *guestConnectLimit, *guestPauseFile, *guestWebOrigin); err != nil {
+		if err := serveGuestRelay(s, *guestRelay, *guestOwnerAnswers, *guestGram, *guestMultiRequest, *guestConnectLimit, *guestPauseFile, *guestWebOrigin, *guestToolURL); err != nil {
 			log.Fatal(err)
 		}
 	}

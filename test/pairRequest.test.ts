@@ -48,7 +48,7 @@ test("a request is read every 2 s its first minute, then every 5 s, and no more 
  expect(pairReadDelay(view(), 70_000, 9)).toBe(30_000);
 });
 
-test("n2: the sheet offers another device's approval first, herdr pair second", () => {
+test("n2: the sheet offers another device's approval first, a QR code second", () => {
  const doc = page();
  const picked: string[] = [];
  const sheet = asFake(showPairChoice({ password: false, approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
@@ -58,8 +58,8 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  const text = sheet.text();
  expect(text).toContain("Add a key here for your synced machines.");
  expect(text).toContain("Approve on another signed-in device.");
- expect(text).toContain("Run herdr pair on each machine and scan.");
- const approve = buttonNamed(sheet, "Approve from another device")!, qr = buttonNamed(sheet, "Use herdr pair (QR)")!;
+ expect(text).toContain("Run the pairing command on each machine and scan.");
+ const approve = buttonNamed(sheet, "Approve from another device")!, qr = buttonNamed(sheet, "Pair with a QR code")!;
  // Owner rules: capsules, the first way filled, the second secondary.
  expect(approve.className).toContain("button-filled");
  expect(qr.className).toContain("button-secondary");
@@ -68,18 +68,18 @@ test("n2: the sheet offers another device's approval first, herdr pair second", 
  expect(picked).toEqual(["approve"]);
  expect(sheet.open).toBe(false);
  expect(doc.body.contains(sheet)).toBe(false);
- // Cancel closes it with nothing chosen; herdr pair is the scanner.
+ // Cancel closes it with nothing chosen; the QR code is the scanner.
  const again = asFake(showPairChoice({ password: false, approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
  expect(again.text()).toContain("Add a key here for your synced machines.");
  buttonNamed(again, "Cancel")!.click();
  expect(picked).toEqual(["approve"]);
  const third = asFake(showPairChoice({ password: false, approve: () => picked.push("approve"), qr: () => picked.push("qr") }, null));
- buttonNamed(third, "Use herdr pair (QR)")!.click();
+ buttonNamed(third, "Pair with a QR code")!.click();
  expect(picked).toEqual(["approve", "qr"]);
  // The parts alone carry the QR glyph in front of the words.
  const icon = doc.createElement("span");
  const parts = pairChoiceParts({ password: false, approve() {}, qr() {} }, icon as unknown as HTMLElement, () => {}).map(asFake);
- const qrButton = parts.find(p => p.text() === "Use herdr pair (QR)")!;
+ const qrButton = parts.find(p => p.text() === "Pair with a QR code")!;
  expect(qrButton.children[0]).toBe(icon);
  expect(parts[0]!.text()).toBe("Add a key here for your synced machines.");
  // Machines that sign in with a password say that they change to a key.
@@ -133,7 +133,7 @@ test("n3b: approved, the card says where and what it connects to, without Cancel
  expect(connecting.querySelector("h3")!.text()).toBe("Approved on Jerry's iPhone");
 });
 
-test("n4: the saved machines open with their menu; one off this network says so with Use herdr pair; the rest say why", () => {
+test("n4: the saved machines open with their menu; one off this network says so with Pair with a code; the rest say why", () => {
  const doc = page();
  const opened: PairOpenTarget[] = [], qr: string[] = [], menus: string[] = [];
  const synced: SyncedMachine[] = [{ id: "s1", host: "pi.lan", port: 22, user: "pi", key: true }];
@@ -182,7 +182,7 @@ test("n4: the saved machines open with their menu; one off this network says so 
  const mini = rowOf("mini");
  expect(mini.querySelector(".host-home-address")!.text()).toBe("Join its network to connect");
  expect(mini.querySelector(".host-home-paired-body")!.className).toContain("host-home-row-off");
- buttonNamed(mini, "Use herdr pair")!.click();
+ buttonNamed(mini, "Pair with a code")!.click();
  expect(qr).toEqual(["qr"]);
  expect(box.text()).toContain("mini is on another network. Join it, then open the machine.");
  expect(rowOf("old").querySelector(".host-home-address")!.text()).toBe("It didn't accept this device's key.");
@@ -286,19 +286,19 @@ test("a list that couldn't be saved yet shows on the card while it is read again
  expect(pairFailuresAfter(view({ phase: "done", retryOpen: true }), failures)).toBe(0);
 });
 
-test("n5: denied, expired or failed, the card offers Ask again and herdr pair", () => {
+test("n5: denied, expired or failed, the card offers Ask again and a QR code", () => {
  const doc = page();
  const calls: string[] = [];
  const actions = { cancel: () => calls.push("cancel"), again: () => calls.push("again"), qr: () => calls.push("qr") };
  const denied = holder(doc, pairRequestCard(view({ phase: "denied", approver: "Jerry's iPhone" }), "this Mac", "", 0, actions));
  expect(denied.querySelector("h3")!.text()).toBe("Not approved");
  expect(denied.text()).toContain("Jerry's iPhone didn't approve this Mac.");
- expect(denied.text()).toContain("Ask again for a new code, or pair with herdr pair instead.");
+ expect(denied.text()).toContain("Ask again for a new code, or pair with a QR code instead.");
  expect(buttonNamed(denied, "Cancel")).toBeUndefined();
  const again = buttonNamed(denied, "Ask again")!;
  expect(again.className).toContain("button-filled");
  again.click();
- buttonNamed(denied, "Use herdr pair (QR)")!.click();
+ buttonNamed(denied, "Pair with a QR code")!.click();
  expect(calls).toEqual(["again", "qr"]);
  const expired = holder(doc, pairRequestCard(view({ phase: "expired" }), "this Mac", "", 0, actions));
  expect(expired.querySelector("h3")!.text()).toBe("The request expired");

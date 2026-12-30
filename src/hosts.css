@@ -169,7 +169,7 @@ body.host-home-visible > .sidebar { display:none; }
 /* Pair from another device (pairing.ts pairRequestCard, pairResultSection): while a request waits
    or is approved, the card stands alone on the home; the account's machines and the host actions
    come back once it ended. A result row opens its machine from its body; a dimmed one says why,
-   with Use herdr pair beside it. */
+   with Pair with a code beside it. */
 .host-home.host-home-pairing .host-home-synced, .host-home.host-home-pairing .host-empty,
 .host-home.host-home-pairing .host-pair, .host-home.host-home-pairing .host-add, .host-home.host-home-pairing .host-invite-actions,
 .host-home.host-home-pairing .host-demo, .host-home.host-home-pairing .host-owner-setup { display:none; }

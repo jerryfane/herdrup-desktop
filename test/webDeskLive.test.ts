@@ -16,7 +16,7 @@ import { readChunks, type FileChunk } from "../src/web/gramFiles";
 import type { TranscriptPage } from "../src/interactionModel";
 import { events } from "../src/web/events";
 import { MemoryGrantStore, MemoryOwnerHint } from "../src/web/storage";
-import type { BoardUpdate, ConnState, TerminalEvent, TopicsUpdate } from "../src/mygo";
+import type { BoardUpdate, ConnState, PaneToolRequested, TerminalEvent, TopicsUpdate } from "../src/mygo";
 
 const go = Bun.which("go");
 const repo = join(import.meta.dir, "..");
@@ -32,7 +32,7 @@ beforeAll(async () => {
  if (build.exitCode !== 0) throw new Error("go build ./cmd/fakeherdr: " + build.stderr.toString());
  // A topic's turn runs past the test (-topics-turn): a message to the topic it just started is
  // queued however long the machine takes to get there (#540: at 2 s, a loaded run found it idle).
- fakeherdr = Bun.spawn([binary, "-listen", "127.0.0.1:0", "-client-key", join(dir, "client.key"), "-interactions", "-topics", "-topics-turn", "10m", "-guest-relay", "127.0.0.1:0", "-guest-gram", "-guest-pause-file", join(dir, "paused"), "-topics-list-fail-file", join(dir, "topics-fail")], { cwd: dir, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+ fakeherdr = Bun.spawn([binary, "-listen", "127.0.0.1:0", "-client-key", join(dir, "client.key"), "-interactions", "-topics", "-topics-turn", "10m", "-guest-relay", "127.0.0.1:0", "-guest-tool-url", "http://localhost:5173/shop", "-guest-gram", "-guest-pause-file", join(dir, "paused"), "-topics-list-fail-file", join(dir, "topics-fail")], { cwd: dir, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
  const found = Promise.withResolvers<string>();
  void (async () => {
   let log = "";
@@ -72,7 +72,9 @@ test.skipIf(go === null)("a browser guest redeems, lists, chats, watches and pau
  const id = `${access.endpoint.hostID}/${access.guestID}`;
  const connected = next<ConnState>((f) => events.stateChanged.on(f), (s) => s.phase === "connected");
  const listed = next<BoardUpdate>((f) => events.boardChanged.on(f), () => true);
+ const asked = next<PaneToolRequested>((f) => events.paneToolRequested.on(f), () => true);
  await desk.connectGuest(id);
+ expect(await asked).toMatchObject({ machineID: `guest:${id}`, session: "", tool: "browser", url: "http://localhost:5173/shop", requestedAtMs: 1 });
  const state = await connected, board = await listed;
  expect(state.guest?.fingerprint).toBe(reviewed.fingerprint);
  expect(state.guest?.availability).toBeUndefined();
@@ -82,7 +84,7 @@ test.skipIf(go === null)("a browser guest redeems, lists, chats, watches and pau
 
  const view = await desk.openAgentView({ machineID: board.machineID, session: "", paneID: row.id }, "view-1");
  expect(view).toMatchObject({ guest: true, guestOwner: "Fixture Owner", name: "docs" });
- expect(await desk.guestChatAvailable("view-1")).toEqual({ available: true, ownerOrigin: false });
+ expect(await desk.guestChatAvailable("view-1")).toEqual({ available: true, ownerOrigin: false, paneShowTool: true });
  const before = JSON.parse(await desk.chatTranscript("view-1", "", "", "", ""));
  expect(Array.isArray(before.entries)).toBe(true);
  expect(before.type).toBeUndefined();

@@ -222,7 +222,7 @@ test("a server that cannot tell a file's size is asked for the file itself", asy
  expect(await read({ "a.ts": overPreviewLimit("a.ts", "2.0 MB", "3.0 MB") })).toBe("a.ts");
  expect(await read({})).toBeUndefined();
  // No answer about the first path: the one of the same name at the second is not taken for it.
- expect(await read({ "shop/a.ts": new Error("Timed out reading the file from the remote host."), "a.ts": "x" })).toBeUndefined();
+ await expect(read({ "shop/a.ts": new Error("Timed out reading the file from the remote host."), "a.ts": "x" })).rejects.toThrow("Timed out");
 });
 
 test("a tree file's card shows the file where it is, once", async () => {

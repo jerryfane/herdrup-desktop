@@ -25,7 +25,7 @@ const guestRelayAgent = "t2"
 // none); every connect is logged, so a guest's connect rate can be counted.
 // While pauseFile exists the share is paused (GuestRelay.Pause); every
 // change is logged.
-func serveGuestRelay(s *fakeherdr.Server, addr string, ownerOnly, gram, multiRequest bool, connectLimit int, pauseFile string, webOrigin string) error {
+func serveGuestRelay(s *fakeherdr.Server, addr string, ownerOnly, gram, multiRequest bool, connectLimit int, pauseFile, webOrigin, toolURL string) error {
 	relay, err := fakeherdr.NewGuestRelay()
 	if err != nil {
 		return err
@@ -36,6 +36,7 @@ func serveGuestRelay(s *fakeherdr.Server, addr string, ownerOnly, gram, multiReq
 	relay.TerminalID, relay.AgentName = guestRelayAgent, "docs"
 	relay.OwnerName, relay.MachineLabel, relay.GuestName = "Fixture Owner", "fakeherdr", "visitor"
 	relay.OwnerOnlyAnswers, relay.Streams, relay.Gram, relay.MultiRequest = ownerOnly, s.Streams, gram, multiRequest
+	relay.ToolURL = toolURL
 	relay.LimitConnects(connectLimit)
 	relay.OnRequest = func(method string) { log.Printf("fakeherdr guest relay: request %s", method) }
 	connects := 0

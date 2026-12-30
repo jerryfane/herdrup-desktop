@@ -172,6 +172,20 @@ type PaneToolRequested struct {
 	RequestedAtMs int64  `json:"requestedAtMs"`
 }
 
+// paneToolRequested is what the page is told of an agent's request on a machine.
+func paneToolRequested(machineID, session string, req *live.PaneToolRequested) PaneToolRequested {
+	return PaneToolRequested{
+		MachineID:     machineID,
+		Session:       session,
+		PaneID:        req.PaneID,
+		Tool:          req.Tool,
+		Path:          req.Path,
+		TerminalID:    req.TerminalID,
+		URL:           req.URL,
+		RequestedAtMs: req.RequestedAtMs,
+	}
+}
+
 // AgentFilesChanged is broadcast when an agent's named/sent file list changes
 // (herdr agent.files_changed, gated by capabilities.agent_files).
 type AgentFilesChanged struct {
@@ -1816,16 +1830,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				current := wctx.Err() == nil && d.link == l
 				d.mu.Unlock()
 				if current {
-					PaneToolRequestedEvent.Broadcast(PaneToolRequested{
-						MachineID:     l.id,
-						Session:       name,
-						PaneID:        u.ToolRequested.PaneID,
-						Tool:          u.ToolRequested.Tool,
-						Path:          u.ToolRequested.Path,
-						TerminalID:    u.ToolRequested.TerminalID,
-						URL:           u.ToolRequested.URL,
-						RequestedAtMs: u.ToolRequested.RequestedAtMs,
-					})
+					PaneToolRequestedEvent.Broadcast(paneToolRequested(l.id, name, u.ToolRequested))
 				}
 				return
 			}
