@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -53,7 +52,7 @@ func (m *Manager) OpenPublicTab(origin string, opts TabOptions) (TabHandle, erro
 func newPublicTab(origin *url.URL, transport *http.Transport, opts TabOptions) (*TabProxy, error) {
 	site := &publicSite{origin: origin.Scheme + "://" + origin.Host, transport: transport}
 	opts.SiteID, opts.InjectPicker = site.origin, true
-	return newTabProxy(site, opts, site.origin, strings.ToLower(origin.Hostname()))
+	return newTabProxy(site, opts, site.origin, strings.ToLower(origin.Hostname()), publicSiteHeaders)
 }
 
 var specialNetworks = [...]netip.Prefix{
@@ -88,7 +87,7 @@ type publicSite struct {
 
 const publicSiteCSP = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
 
-// publicSiteHeaders are the limits of a preview: on every answer, also a refusal.
+// publicSiteHeaders are the limits of a preview: the tab sends them with every answer.
 var publicSiteHeaders = []SiteHeader{
 	{Name: "Cache-Control", Value: "no-store"},
 	{Name: "Referrer-Policy", Value: "no-referrer"},
@@ -143,7 +142,7 @@ func (s *publicSite) HTTPStream(ctx context.Context, params HTTPStreamParams) (H
 		return refusePublic("Couldn't load this website. Check the address or open it in a separate window.", http.StatusBadGateway, nil), nil
 	}
 	cookies := resp.Header.Values("Set-Cookie")
-	headers := appendSiteHeaders(slices.Clone(publicSiteHeaders), "Set-Cookie", cookies)
+	headers := appendSiteHeaders(nil, "Set-Cookie", cookies)
 	if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_ = resp.Body.Close()
 		next, err := upstream.URL.Parse(loc)
@@ -177,10 +176,10 @@ func appendSiteHeaders(headers []SiteHeader, name string, values []string) []Sit
 // refusePublic answers with a line of text instead of the site. Cookies the site
 // set with the refused response are kept.
 func refusePublic(message string, status int, cookies []string) *publicStream {
-	headers := append(slices.Clone(publicSiteHeaders),
-		SiteHeader{Name: "Content-Type", Value: "text/plain; charset=utf-8"},
-		SiteHeader{Name: "X-Content-Type-Options", Value: "nosniff"},
-	)
+	headers := []SiteHeader{
+		{Name: "Content-Type", Value: "text/plain; charset=utf-8"},
+		{Name: "X-Content-Type-Options", Value: "nosniff"},
+	}
 	return &publicStream{status: status, headers: appendSiteHeaders(headers, "Set-Cookie", cookies), body: io.NopCloser(strings.NewReader(message + "\n"))}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -90,8 +91,70 @@ func TestLargeUploadsWaitForRoom(t *testing.T) {
 			t.Errorf("upload %d answered %d", i+1, code)
 		}
 	}
-	if left := len(tp.bodies.units); left != 0 {
+	if left := tp.bodies.used; left != 0 {
 		t.Errorf("%d units stay reserved after all uploads", left)
+	}
+}
+
+// On a real connection the server does not notice that a client gave up before it
+// reads the body: such an upload must not keep small requests waiting.
+func TestGivenUpUploadLetsSmallRequestsPass(t *testing.T) {
+	b := slowUploads{arrived: make(chan int, 8), answer: make(chan struct{})}
+	tp, err := NewTabProxy(b, TabOptions{PaneID: "w1:p1", SiteID: "site_1", AppOrigin: "mygo://app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tp.Close()
+	answer := sync.OnceFunc(func() { close(b.answer) })
+	defer answer()
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 20 * time.Second}
+	defer client.CloseIdleConnections()
+	upload := func(ctx context.Context, size int) <-chan error {
+		done := make(chan error, 1)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tp.origin+"/upload", strings.NewReader(strings.Repeat("x", size)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		go func() {
+			resp, err := client.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					err = errors.New(resp.Status)
+				}
+			}
+			done <- err
+		}()
+		return done
+	}
+	arrived := func(what string) {
+		t.Helper()
+		select {
+		case <-b.arrived:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s never reached the site", what)
+		}
+	}
+	running := []<-chan error{}
+	for range 3 {
+		running = append(running, upload(context.Background(), maxProxyRequestBody))
+		arrived("a large upload")
+	}
+	ctx, giveUp := context.WithCancel(context.Background())
+	givenUp := upload(ctx, maxProxyRequestBody)
+	time.Sleep(100 * time.Millisecond) // it reaches the server and waits there
+	giveUp()
+	if err := <-givenUp; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the fourth upload ended with %v before it was given up", err)
+	}
+	running = append(running, upload(context.Background(), 100))
+	arrived("a small request behind an upload that was given up")
+	answer()
+	for i, done := range running {
+		if err := <-done; err != nil {
+			t.Errorf("request %d: %v", i+1, err)
+		}
 	}
 }
 
