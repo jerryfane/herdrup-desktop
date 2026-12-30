@@ -10,7 +10,7 @@ function parse(html: string): Parsed {
  const node = (nodeType: 1 | 3, attributes = "", data = "", tagName = "div"): Parsed => {
   const getAttribute = (name: string) => new RegExp(`${name}="([^"]*)"`).exec(attributes)?.[1] ?? null, names = (getAttribute("class") ?? "").split(" ");
   return { nodeType, tagName, data, start: Number(getAttribute("start") ?? 1), childNodes: [], getAttribute,
-   matches: selector => selector.split(", ").some(s => s.startsWith(".") ? names.includes(s.slice(1)) : s === tagName) };
+   matches: selector => selector.split(", ").some(s => s.startsWith(".") ? names.includes(s.slice(1)) : s.startsWith("[") ? getAttribute(s.slice(1, -1)) !== null : s === tagName) };
  };
  const root = node(1), open = [root];
  for (const [, close, tag, attributes, text] of html.matchAll(/<(\/?)([a-z]+\d?)([^>]*)>|([^<]+)/g)) {
@@ -84,17 +84,17 @@ test("the short text shows a match only where it is the same one (#1645)", () =>
 });
 
 test("Find reads a folded message's whole text once, not its short one too (#1684, #1639)", () => {
- const row = parse(`<div><div class="chat-agent-text"><span class="chat-agent-preview">the build…</span><div class="chat-markdown"><p>the build is green now</p></div></div></div>`);
+ const row = parse(`<div><div class="chat-agent-text"><span class="chat-agent-preview" data-find-skip="">the build…</span><div class="chat-markdown"><p>the build is green now</p></div></div></div>`);
  expect(findText(row as unknown as Node).text).toBe("the build is green now");
  // A helper's line on its card: the last message again, and its state in a word nobody sees.
- const helper = parse(`<details><summary><b>Scout</b><span class="chat-team-state">finished</span><span class="chat-team-last">All green</span></summary><div class="chat-team-body"><p>All green</p></div></details>`);
+ const helper = parse(`<details><summary><b>Scout</b><span class="chat-team-state" data-find-skip="">finished</span><span class="chat-team-last" data-find-skip="">All green</span></summary><div class="chat-team-body"><p>All green</p></div></details>`);
  expect(findText(helper as unknown as Node).text.match(/All green|finished/g)).toEqual(["All green"]);
 });
 
 test("Find searches a formula's visible glyphs, not KaTeX's hidden MathML copy or a running step list", () => {
  const formula = katex.renderToString("x^2 + \\frac{a}{b}", { output: "htmlAndMathml", throwOnError: true });
  expect(formula).toContain("katex-mathml");
- const row = parse(`<div><p>Area <span class="chat-math chat-math-typeset">${formula}</span> today</p><div class="chat-running-steps"><code>x frac</code></div></div>`);
+ const row = parse(`<div><p>Area <span class="chat-math chat-math-typeset">${formula}</span> today</p><div class="chat-running-steps" data-find-skip=""><code>x frac</code></div></div>`);
  const { text, nodes } = findText(row as unknown as Node);
  expect(text).not.toContain("frac");
  expect(text.match(/x/g)).toHaveLength(1);

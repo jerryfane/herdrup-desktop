@@ -65,6 +65,8 @@ function helperLine(view: AgentMessageView, name: string): Line {
  const words = el("span", "chat-team-words"), who = el("span", "chat-team-who"), time = el("time"), last = el("span", "chat-team-last");
  const chevron = el("span", "chat-quiet-chevron"), state = el("span", "chat-team-state"), body = el("div", "chat-team-body");
  face.setAttribute("aria-hidden", "true"); chevron.setAttribute("aria-hidden", "true");
+ // The last message stands below as well, and the word for the state is only for screen readers.
+ last.dataset.findSkip = state.dataset.findSkip = "";
  face.append(initialTile(nameFace(name)), badge);
  who.append(el("b", "", name), time, state); words.append(who, last);
  fold.summary.append(face, words, chevron); fold.root.append(body);

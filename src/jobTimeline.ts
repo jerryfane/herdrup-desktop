@@ -240,10 +240,13 @@ let counting: number | undefined;
 /** A running job's time goes on between two reports, which is when nothing else redraws its row. */
 function keepCounting() {
  counting ??= window.setInterval(() => {
+  let running = false;
   for (const since of document.querySelectorAll<HTMLElement>(".chat-timeline-since")) {
    const row = runningRows.get(since);
-   if (row) since.textContent = jobSince(row);
+   if (row) { since.textContent = jobSince(row); running = true; }
   }
+  // The next running timeline that is drawn starts it again.
+  if (!running) { window.clearInterval(counting); counting = undefined; }
  }, 15_000);
 }
 const runningRows = new WeakMap<HTMLElement, JobRow>();

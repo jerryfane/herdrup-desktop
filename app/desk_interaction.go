@@ -151,7 +151,6 @@ type interaction struct {
 	pollNudge           chan struct{}
 	pollVisSeq          uint64
 	pollLastText        string
-	pollScroll          herdrapi.PaneScrollInfo
 	checkedFiles        map[string]string // file path asked for -> version whose resolved path was checked
 	composer            *gramstore.Composer
 	topicComposers      map[string]*gramstore.Composer
@@ -865,7 +864,7 @@ func startPaneReadPoller(
 	token, streamID string,
 	visible *atomic.Bool,
 	nudge <-chan struct{},
-	onSnapshot func(text string, scroll herdrapi.PaneScrollInfo),
+	onSnapshot func(text string),
 	emit func(TerminalEvent),
 ) {
 	// Read once here: the poller outlives its caller, tests set these.
@@ -1018,7 +1017,7 @@ func startPaneReadPoller(
 				}
 				lastRev = res.Read.Revision
 				lastText = res.Read.Text
-				onSnapshot(lastText, scroll)
+				onSnapshot(lastText)
 				seq++
 				data := base64.StdEncoding.EncodeToString([]byte(formatPaneReadRedraw(lastText)))
 				dataFrame := &herdrapi.PaneStreamFrame{
@@ -1387,13 +1386,11 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 		v.pollNudge = pollNudge
 		v.pollVisSeq = 0
 		v.pollLastText = pollInitial.Read.Text
-		v.pollScroll = pollScroll
 	} else {
 		v.pollVisible = nil
 		v.pollNudge = nil
 		v.pollVisSeq = 0
 		v.pollLastText = ""
-		v.pollScroll = herdrapi.PaneScrollInfo{}
 	}
 	v.input = client.OpenPaneInputAsync(ctx, paneID, func(err error) {
 		if ctx.Err() != nil {
@@ -1407,11 +1404,10 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	})
 	v.mu.Unlock()
 	if pollInitial != nil {
-		onSnapshot := func(text string, scroll herdrapi.PaneScrollInfo) {
+		onSnapshot := func(text string) {
 			v.mu.Lock()
 			if v.terminalID == streamID {
 				v.pollLastText = text
-				v.pollScroll = scroll
 			}
 			v.mu.Unlock()
 		}
@@ -1486,7 +1482,6 @@ func (d *Desk) StopTerminal(token, streamID string) {
 	v.pollVisible = nil
 	v.pollNudge = nil
 	v.pollLastText = ""
-	v.pollScroll = herdrapi.PaneScrollInfo{}
 	v.terminalID, v.terminalCtx = "", nil
 	v.mu.Unlock()
 	if unconfirmed != nil {
