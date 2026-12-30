@@ -50,8 +50,8 @@ type HTTPStreamParams struct {
 	BodyBase64   *string      `json:"body_base64,omitempty"`
 	MaxBodyBytes *int64       `json:"max_body_bytes,omitempty"`
 	Download     bool         `json:"download,omitempty"`
-	// Document says that the response replaces the page. Not part of the request to herdr.
-	Document bool `json:"-"`
+	// Dest is what the browser will use the response for (see requestDest). Not part of the request to herdr.
+	Dest string `json:"-"`
 }
 
 // HTTPStreamOpened is the initial header ack for site.http.stream.
@@ -143,6 +143,11 @@ type WSTunnel interface {
 type Backend interface {
 	ListSites(ctx context.Context, target string) (ListResult, error)
 	OpenPort(ctx context.Context, paneID string, port uint16) (OpenPortResult, error)
+	TabBackend
+}
+
+// TabBackend is what one open tab needs from its site.
+type TabBackend interface {
 	HTTPStream(ctx context.Context, params HTTPStreamParams) (HTTPStream, error)
 	OpenWS(ctx context.Context, params WSOpenParams) (WSTunnel, error)
 	CloseSite(ctx context.Context, paneID, siteID string) (CloseResult, error)
