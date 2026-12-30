@@ -489,29 +489,39 @@ describe("SiteHistory table tests", () => {
       h.onFrameLoad();
       h.onHelperAlive(4, "/plain");
       if (byPath) h.onNestedPath("/plain-child.html"); else h.onNestedLoad(3);
-      expect(h.entries.map(e => e.path)).toEqual(["/old", "/plain"]);
       expect(h.reload()).toEqual({ action: "proxy", path: "/plain" });
       expect(h.back()).toEqual({ action: "proxy", path: "/old" });
+      expect(h.canGoBack()).toBe(false);
     }
   });
 
-  test("two late child reports correct a visit the same in either order", () => {
-    for (const order of [[4, 3], [3, 4]]) {
+  // Loads 2, 3 and 4 answered in one visit, then /plain was opened. Any of them can be a frame's,
+  // reported late, in any order or never.
+  test("late child reports correct a visit the same in any order, and a silent frame leaves no extra stop", () => {
+    for (const [paths, order, stops] of [
+      [["/a", "/plain", "/child"], [4, 3], ["/a", "/old"]],
+      [["/a", "/plain", "/child"], [3, 4], ["/a", "/old"]],
+      [["/a", "/plain", "/child"], [4], ["/old"]],
+      [["/a", "/plain", "/child"], [4, 2], ["/old"]],
+      [["/a", "/plain", "/child"], [2, 4], ["/old"]],
+    ] as const) {
       const h = new SiteHistory();
       h.open("/old");
       h.onDocLoad("/old", 1);
       h.onHelperAlive(1);
       h.onLeaving(1);
-      h.onDocLoad("/a", 2);
-      h.onDocLoad("/plain", 3);
-      h.onDocLoad("/child", 4);
+      paths.forEach((path, i) => h.onDocLoad(path, i + 2));
       h.onFrameLoad();
       h.onDocLoad("/plain", 5);
       h.onFrameLoad();
       h.onHelperAlive(5, "/plain");
       for (const load of order) h.onNestedLoad(load);
-      expect(h.entries.map(e => e.path)).toEqual(["/old", "/a", "/plain"]);
-      expect(h.back()).toEqual({ action: "proxy", path: "/a" });
+      const visited: string[] = [];
+      while (h.canGoBack()) {
+        h.back();
+        visited.push(h.entries[h.index]!.path);
+      }
+      expect(visited).toEqual([...stops]);
     }
   });
 

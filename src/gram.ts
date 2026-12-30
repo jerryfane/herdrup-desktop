@@ -743,7 +743,8 @@ function renderHeader() {
 }
 
 function renderBanner() {
-  const text = snap?.status ?? "";
+  // Saved has no Retry panel to explain an inbox that cannot be reached: the banner says it there.
+  const text = snap?.status || (showingSaved && snap?.phase === "unavailable" && snap.unavailable) || "";
   banner.hidden = text === "";
   banner.textContent = text;
 }

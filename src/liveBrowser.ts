@@ -31,7 +31,8 @@ export interface OpenSiteTabOptions {
   backend?: SiteBrowserBackend;
   agentOpened?: AgentOpenedNotice;
   initialUrl?: string;
-  onSiteChanged?: (host: string | null) => void;
+  /** The site now shown: a public one's host, or null and the local one's port. */
+  onSiteChanged?: (host: string | null, port?: number) => void;
   /** When hosted inside ChatTools, let the host floatBar render viewer controls instead of duplicating the pill. */
   embedControlsInHost?: boolean;
   onSendComment?: (message: string, attachments: { name: string; blob: Blob }[]) => Promise<void> | void;
@@ -796,7 +797,8 @@ export function openSiteTab(
       publicOrigin = targetSite instanceof URL ? targetSite.origin : "";
       selectedSiteId = activeSite?.id ?? "";
       activeSiteStopped = false;
-      opts.onSiteChanged?.(targetSite instanceof URL ? targetSite.host : null);
+      if (targetSite instanceof URL) opts.onSiteChanged?.(targetSite.host);
+      else opts.onSiteChanged?.(null, targetSite.port);
       const openAct = openOpts?.preserveHistory
         ? siteHistory.resetForNewProxy()
         : siteHistory.open(cleanPath);
