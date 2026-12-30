@@ -293,11 +293,13 @@ export function inlineMarkdown(text: string): HTMLSpanElement {
 /** How many drawings `token` leaves open: its <svg> tags minus its </svg> tags. Code spans do not count. */
 function openDrawings(token: Token): number {
  const tags = "tokens" in token && token.tokens ? token.tokens.filter(part => part.type === "html").map(part => part.raw).join("") : token.raw;
- return (tags.match(/<svg(?:\s[^>]*)?(?<!\/)>/gi)?.length ?? 0) - (tags.match(/<\/svg/gi)?.length ?? 0);
+ // No lookbehind: a WebKit before 16.4 cannot parse one, and then loads none of the page.
+ return (tags.match(/<svg(?:\s(?:[^>]*[^>/])?)?>/gi)?.length ?? 0) - (tags.match(/<\/svg/gi)?.length ?? 0);
 }
 
 /** A blank line inside a drawing ends its Markdown block. This makes the blocks from <svg> to its
- *  </svg> one again, so that keepTypeArguments sees both. An <svg> that is only named stays as it is. */
+ *  </svg> one again, so that keepTypeArguments sees both. A drawing's <svg> has attributes, or only
+ *  blocks that start with a tag follow it; any other <svg> is only named and stays as it is. */
 function joinDrawings(tokens: Token[]): Token[] {
  const inDrawing = (token: Token) => ["html", "paragraph", "text", "space"].includes(token.type)
   || token.type === "code" && (token as Tokens.Code).codeBlockStyle === "indented";
@@ -306,8 +308,11 @@ function joinDrawings(tokens: Token[]): Token[] {
   const first = tokens[start]!;
   let end = start, open = first.type === "code" || !inDrawing(first) ? 0 : openDrawings(first);
   while (open > 0 && ++end < tokens.length && inDrawing(tokens[end]!)) open += openDrawings(tokens[end]!);
-  if (end === start || open > 0) { joined.push(first); continue; }
-  const raw = tokens.slice(start, end + 1).map(token => token.raw).join("").trimEnd();
+  const drawn = /<svg\s+[^>]/i.test(first.raw) || tokens.slice(start + 1, end + 1).every(token => /^\s*(?:<|$)/.test(token.raw));
+  if (end === start || open > 0 || !drawn) { joined.push(first); continue; }
+  // The space between the drawing's own tags is not text; labels (<text>, <tspan>) stay apart.
+  const raw = tokens.slice(start, end + 1).map(token => token.raw).join("").trimEnd()
+   .replace(/<svg[^]*<\/svg/i, drawing => drawing.replace(/\s+/g, " ").replace(/ (?=<(?!text|tspan))/gi, "").replace(/> (?!<)/g, ">"));
   joined.push({ type: "html", raw, text: raw, block: true, pre: false } as Tokens.HTML);
   start = end;
  }
@@ -317,10 +322,9 @@ function joinDrawings(tokens: Token[]): Token[] {
 // One selectable text surface, matching Swift's readable message: explicit list
 // markers, tab-separated table cells, source for diagrams, and no Copy controls.
 export function readableMarkdown(text: string): HTMLElement {
- const mayDraw = /<svg/i.test(text);
  const blocks = (tokens: Token[], depth = 0, separator = "\n\n"): HTMLElement => {
   const body = document.createElement("span");
-  for (const token of mayDraw ? joinDrawings(tokens) : tokens) {
+  for (const token of joinDrawings(tokens)) {
    let block: Node;
    switch (token.type) {
     case "space": case "checkbox": continue; // A task's marker is emitted by its list item.
