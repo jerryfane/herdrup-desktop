@@ -32,12 +32,12 @@ func newFakeKeepAliveEnv(t *testing.T) *fakeKeepAliveEnv {
 		_ = c2.Close()
 	})
 	env := &fakeKeepAliveEnv{
-		cur:     time.Unix(1_700_000_000, 0),
+		cur:      time.Unix(1_700_000_000, 0),
 		ticks:    make(chan time.Time),
 		afterCh:  make(chan chan time.Time, 8),
 		checked:  make(chan struct{}, 16),
 		done:     make(chan struct{}),
-		closedC: make(chan struct{}),
+		closedC:  make(chan struct{}),
 		peerConn: c2,
 	}
 	env.lastInbound.Store(env.cur.UnixNano())

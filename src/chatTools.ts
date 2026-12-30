@@ -1623,26 +1623,24 @@ export class ChatTools {
     const latest = h.latest(s.path);
     const previous = h.files.find(other => other.path === s.path && other !== latest);
 
+    const reload = this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true);
     if (kind === "html") {
      const back = this.microAction("Previous preview", () => {
       h.move(-1);
-      this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path);
       this.renderPreviewTab(active);
      }, "back", true);
      const forward = this.microAction("Next preview", () => {
       h.move(1);
-      this.setPreviewPath(h.current?.attachment ? undefined : h.current?.path);
       this.renderPreviewTab(active);
      }, "next", true);
      back.disabled = !h.canBack;
      forward.disabled = !h.canForward;
-     const reload = this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true);
      items.push(back, forward, reload, active.viewer.controls);
     } else {
      if (!active.viewer.footerActions.hidden) items.push(active.viewer.footerActions);
      if (latest && s !== latest) items.push(this.microAction("View latest", () => this.visit(active, latest)));
      else if (previous) items.push(this.microAction("View earlier", () => this.visit(active, previous)));
-     items.push(this.microAction(s.attachment ? "Reload attachment" : "Reload from machine", () => void this.read(path, s.attachment), "reload", true));
+     items.push(reload);
     }
    }
   } else if (active.kind === "prompts") {

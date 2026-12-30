@@ -4,6 +4,7 @@
 // was, which the tests hold.
 
 import { Desk, type BoardUpdate, type ConnState, type PeerSummary, type SavedMachineStatus } from "./mygo";
+import { grantKey } from "./grantKey";
 import { isAndroidApp, webGuest } from "./platform";
 import { ACCESS_CHOICES, choiceLabel } from "./webAccessModel";
 import type { BrowserAccess } from "./hostHome";
@@ -143,9 +144,7 @@ export function federatedMachines(localLabel: string, saved: Pick<SavedMachineSt
 
 /** The active guest connection's grant id ("<hostID>/<guestID>"), or null when not on a guest link. */
 export function guestGrantID(state: Pick<ConnState, "guest">): string | null {
-  const g = state.guest;
-  if (!g) return null;
-  return `${g.access.endpoint.hostID}/${g.access.guestID}`;
+  return state.guest ? grantKey(state.guest.access) : null;
 }
 
 export interface GuestGramPushDeps {

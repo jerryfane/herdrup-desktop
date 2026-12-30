@@ -32,8 +32,6 @@ export interface TerminalCacheSnapshot {
 export interface TerminalCacheChange {
   scope: TerminalScope;
   snapshot: TerminalCacheSnapshot;
-  supportedChanged: boolean;
-  listChanged: boolean;
 }
 
 export function isPlainTerminalPane(pane: RawPaneInfo): boolean {
@@ -231,11 +229,9 @@ export class TerminalListCache {
       entry.loaded = true;
       entry.error = error;
     }
-    const supportedChanged = !wasLoaded || prevSupported !== entry.supported;
-    const listChanged = !wasLoaded || !panesEqual(prevPanes, entry.panes) || prevError !== entry.error || prevSupported !== entry.supported;
-    if (supportedChanged || listChanged) {
+    if (!wasLoaded || !panesEqual(prevPanes, entry.panes) || prevError !== entry.error || prevSupported !== entry.supported) {
       const snapshot: TerminalCacheSnapshot = { panes: entry.panes, supported: entry.supported, loaded: entry.loaded, error: entry.error };
-      const change: TerminalCacheChange = { scope: { machineID: scope.machineID, session: normSession(scope.session) }, snapshot, supportedChanged, listChanged };
+      const change: TerminalCacheChange = { scope: { machineID: scope.machineID, session: normSession(scope.session) }, snapshot };
       for (const listener of this.listeners) {
         // One failing listener must not keep the others, or the refreshes waiting on this fetch, from their answer.
         try {

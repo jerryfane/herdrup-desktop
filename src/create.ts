@@ -174,7 +174,7 @@ export async function showNewAgent(scope: Scope) {
     else if (accountList.state === "failed" && unlistedAccounts()) note.textContent = `Couldn't list the accounts on ${machine || "this machine"}: ${accountList.message || "no reason given"}. Retry from the account menu, or choose the default account there.`;
     else if (!task.value.trim()) note.textContent = "";
     else note.textContent = "Opens in the chat. You send it.";
-    note.hidden = note.childNodes.length === 0 || (note.childNodes.length === 1 && note.textContent === "");
+    note.hidden = !note.textContent;
   }
   function update() {
     folderChip.disabled = busy || !ready;
