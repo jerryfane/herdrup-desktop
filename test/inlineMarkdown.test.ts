@@ -102,4 +102,15 @@ test("copied text drops a drawing's tags and optional closing tags, and keeps th
  // A tag only named in a sentence opens nothing.
  expect(copy("Put <svg> in Foo<Bar> and open <file>")).toBe("Put  in Foo<Bar> and open <file>");
  expect(copy("Put <ul> around List<LI>")).toBe("Put  around List<LI>");
+ // A blank line inside a drawing ends its Markdown block, not the drawing. Compared without
+ // spaces: the fake DOM puts the blank lines between blocks first.
+ const words = (text: string) => copy(text).replace(/\s+/g, "");
+ const svg = "<svg viewBox=\"0 0 1 1\">\n<path d=\"M0 0\"/>";
+ expect(words(`Icon:\n\n${svg}\n\n</svg>\n\nDone.`)).toBe("Icon:Done.");
+ expect(words(`Icon:\n\n${svg}\n\n    <path d="M1 1"/>\n\n</svg>\n\nSee <path>`)).toBe("Icon:See<path>");
+ expect(words("- a <svg><path d=\"M0\"/>\n\n  <path d=\"M1\"/></svg> b <path>")).toBe("•ab<path>");
+ // Named, not drawn: never closed, around a code block, or in code itself.
+ expect(words("Put <svg> in Foo<Bar>\n\nand open <file>")).toBe("PutinFoo<Bar>andopen<file>");
+ expect(words("Start with <svg>\n\n```\n<path/>\n```\n\nand end with </svg>")).toBe("Startwith<path/>andendwith");
+ expect(words("Write `<svg>`, then <path>\n\nand `</svg>`")).toBe("Write<svg>,then<path>and</svg>");
 });
