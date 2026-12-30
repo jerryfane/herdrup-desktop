@@ -12,7 +12,7 @@ import { grantKey } from "./grantKey";
 import { removeChatMachine } from "./chatMemory";
 import { webGuest } from "./platform";
 import { errorText } from "./errors";
-import { openShared, type SharedGrant, type SharedMachine, type ShareOpen } from "./sharedWithYou";
+import { openShared, shareDisplayTitle, type SharedGrant, type SharedMachine, type ShareOpen } from "./sharedWithYou";
 import { initial as avatarInitial, tintIndex as nameTintIndex } from "./agentPresentation";
 import { dialogShell, footerButton } from "./overlay";
 import { rosterSkeleton } from "./skeleton";
@@ -71,14 +71,6 @@ export function combinedGuestMachines(active: GuestState["access"], shares: read
  return [activeMachine, ...others];
 }
 
-/** Leave share's words. A share herdr bound to the HerdrUp account (Access.accountBound, #700)
- *  leaves every device signed in to it: leaving deletes the account's item (forgetGuestConnection,
- *  the desktop's and the browser's, which go by accountBound, not by Access.accountShare); a plain
- *  one, this device. */
-export function shareDisplayTitle(access: Pick<GuestState["access"], "agentName" | "folderID" | "folderName">): string {
- return access.folderID ? (access.folderName || access.agentName || access.folderID) : access.agentName;
-}
-
 /** Local mute preference key for a guest share (matches the guest board's machineID "guest:<id>"). */
 export function guestShareMuteKey(grantID: string): string {
  return `guest:${grantID}`;
@@ -98,6 +90,10 @@ export function filterGuestFolderRows(query: string, rows: readonly Row[], conta
  return rows.filter(row => matchesGuestSearch(query, [row.name, row.id, row.agent]));
 }
 
+/** Leave share's words. A share herdr bound to the HerdrUp account (Access.accountBound, #700)
+ *  leaves every device signed in to it: leaving deletes the account's item (forgetGuestConnection,
+ *  the desktop's and the browser's, which go by accountBound, not by Access.accountShare); a plain
+ *  one, this device. */
 export function leaveWords(access: Pick<GuestState["access"], "machineLabel" | "agentName" | "folderID" | "folderName" | "ownerName" | "accountBound">): { title: string; message: string; note: string } {
  const title = access.folderID ? `folder ${shareDisplayTitle(access)}` : shareDisplayTitle(access);
  const back = `To come back, ${access.ownerName} has to send a new invite.`;

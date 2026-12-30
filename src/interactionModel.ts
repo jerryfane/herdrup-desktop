@@ -839,6 +839,12 @@ export function chatDayLabel(ms: number, now: Date, locale?: string): { day: str
  return { day: date.toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric" }), time };
 }
 
+/** When something happened, on one line: the time alone today, else "<day>, <time>". */
+export function chatTimeLabel(ms: number, now: Date, locale?: string): string {
+ const { day, time } = chatDayLabel(ms, now, locale);
+ return day === "Today" ? time : `${day}, ${time}`;
+}
+
 /** A transcript row as its kept node is matched against (interaction.ts drawChat, topicsView.ts
  *  TopicChat.draw): a day separator with the label it reads now (chatDayLabel), which turns from
  *  Today to Yesterday at midnight while the row stays the same; any other row as it is. */
