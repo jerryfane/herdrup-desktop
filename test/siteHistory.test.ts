@@ -495,6 +495,26 @@ describe("SiteHistory table tests", () => {
     }
   });
 
+  test("two late child reports correct a visit the same in either order", () => {
+    for (const order of [[4, 3], [3, 4]]) {
+      const h = new SiteHistory();
+      h.open("/old");
+      h.onDocLoad("/old", 1);
+      h.onHelperAlive(1);
+      h.onLeaving(1);
+      h.onDocLoad("/a", 2);
+      h.onDocLoad("/plain", 3);
+      h.onDocLoad("/child", 4);
+      h.onFrameLoad();
+      h.onDocLoad("/plain", 5);
+      h.onFrameLoad();
+      h.onHelperAlive(5, "/plain");
+      for (const load of order) h.onNestedLoad(load);
+      expect(h.entries.map(e => e.path)).toEqual(["/old", "/a", "/plain"]);
+      expect(h.back()).toEqual({ action: "proxy", path: "/a" });
+    }
+  });
+
   test("a frame that loads a file an earlier visit held too never becomes the page", () => {
     for (const settled of [true, false]) {
       const h = new SiteHistory();

@@ -646,7 +646,9 @@ export class SiteHistory {
         visit.loadId = replacement;
         visit.path = this.finishedResponses.get(replacement)!.path;
         if (this.activeLoadId === loadId) this.activeLoadId = replacement;
-        this.joinSamePath(visit);
+        // Another late report can still correct the visit again: it keeps its place until then.
+        const settled = ![...this.finishedResponses].some(([id, response]) => response.visit === visit && id !== replacement);
+        if (settled) this.joinSamePath(visit);
       }
     }
     const changed = replacement !== 0 || this.removeCommittedLoad(loadId);
