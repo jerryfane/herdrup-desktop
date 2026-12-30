@@ -111,7 +111,8 @@ func (x *Interaction) Handle(method string, raw json.RawMessage) (any, *APIError
 		}
 		entries := x.entries
 		if p.After == fmt.Sprint(len(x.entries)) {
-			entries = nil
+			// herdr sends an empty list, never null.
+			entries = entries[:0]
 		}
 		page := map[string]any{"type": "agent_transcript", "agent": "omp", "pane_id": p.Target, "session_id": "demo-session", "after": fmt.Sprint(len(x.entries)), "entries": entries,
 			"subagents": x.subagents(),
