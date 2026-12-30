@@ -293,7 +293,8 @@ function settingsRow(tab: Tab, saved: () => Promise<void> = async () => {}) {
   } finally { globals.document = before; }
   subscribeUsagePing(() => { void row.refresh(); }, tab.win);
   const input = (row.root as unknown as FakeElement).children.at(-1)!;
-  return { row, shows: () => input.checked, flip: (on: boolean) => { input.checked = on; input.onchange!(); } };
+  const status = (row.root as unknown as FakeElement).children[1]!.children.at(-1)!;
+  return { row, shows: () => input.checked, says: () => status.hidden ? "" : status.textContent, flip: (on: boolean) => { input.checked = on; input.onchange!(); } };
 }
 
 test("Settings follows only the setting's own key (or the storage cleared), until it stops", () => {
@@ -351,6 +352,21 @@ test("another tab's Off, saved while this row was saving On, is what the row end
   await settle();
   expect(a.sent).toEqual([]);
   expect(site.state()).toEqual({ off: true });
+});
+
+test("a save that fails after Off was stored leaves the row on Off, with what failed", async () => {
+  const site = origin(), a = site.tab();
+  site.items.set(USAGE_PING_KEY, JSON.stringify({ install: "AAAAAAAAAAAAAAAAAAAAAA" }));
+  const row = settingsRow(a, async () => { throw new Error("could not delete"); });
+  await row.row.refresh();
+  row.flip(false);
+  await settle();
+  expect([row.shows(), row.says()]).toEqual([false, "could not delete"]);
+  // One that stored nothing goes back.
+  a.ping.setEnabled = async () => { throw new Error("not saved"); };
+  row.flip(true);
+  await settle();
+  expect([row.shows(), row.says()]).toEqual([false, "not saved"]);
 });
 
 test("On saved when it is on already keeps the install ID and the day's acceptance; only Off to On makes a new ID", async () => {

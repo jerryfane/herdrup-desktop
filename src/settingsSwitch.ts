@@ -62,17 +62,19 @@ export class SavedSwitch {
   }
   private async save() {
     this.running = true;
-    try {
-      while (this.pending !== undefined) {
-        const value = this.pending;
+    while (this.pending !== undefined) {
+      const value = this.pending;
+      try {
         await this.options.save(value);
         this.saved = value;
         if (this.pending === value) this.pending = undefined;
+      } catch (error) {
+        this.pending = undefined; this.report(error);
+        // A failed save may have stored the value all the same (SetShareUsageCount).
+        try { this.saved = await this.options.load(); } catch { /* the row already says what failed */ }
       }
-    } catch (error) { this.pending = undefined; this.report(error); }
-    finally {
-      this.running = false; this.render();
-      if (this.refreshAfterSave) { this.refreshAfterSave = false; void this.refresh(); }
     }
+    this.running = false; this.render();
+    if (this.refreshAfterSave) { this.refreshAfterSave = false; void this.refresh(); }
   }
 }
