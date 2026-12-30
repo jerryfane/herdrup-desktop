@@ -256,6 +256,8 @@
  cursor: pointer;
  flex: none;
 }
+/* The tab cap leaves room for this button: both read --add-width. */
+.chat-tools button.panel-add-btn { width: var(--add-width); min-width: var(--add-width); }
 .chat-tools button.panel-add-btn:hover,
 .chat-tools button.panel-icon-btn:hover { background: var(--color-surface-raised); color: var(--color-text); }
 .chat-tools button.panel-add-btn[aria-pressed="true"],
@@ -713,7 +715,7 @@
  .panel-float-btn { min-height: 44px; min-width: 44px; }
 }
 .chat-tools.is-sheet .panel-tabs-strip { --add-width: max(40px, var(--size-control)); }
-.chat-tools.is-sheet .panel-add-btn,
+.chat-tools.is-sheet .panel-add-btn { min-height: 40px; }
 .chat-tools.is-sheet .panel-icon-btn,
 .chat-tools.is-sheet .panel-float-btn { min-height: 40px; min-width: 40px; }
 

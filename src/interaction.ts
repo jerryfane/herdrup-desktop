@@ -11,7 +11,7 @@ import { openAvatarSheet } from "./agentActions";
 import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./chatBoard.css";
-import { agentMascot, agentRowSignature, isAgentRow, isOwnSent, renderAgentMessages, rowsFrom, type AgentMessageView, type ChatHold } from "./agentMessages";
+import { agentMascot, agentRowSignature, clock, isAgentRow, isOwnSent, renderAgentMessages, rowsFrom, type AgentMessageView, type ChatHold } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { avatarFace } from "./avatars";
 import { initialTile } from "./faces";
@@ -6428,7 +6428,7 @@ class Detail {
   card.className = "chat-message chat-job";
   const chevron = el("span", "chat-quiet-chevron"); chevron.setAttribute("aria-hidden", "true");
   card.append(jobMark(mark), el("span", "chat-job-text", text));
-  if (entry.ts_ms > 0) card.append(el("span", "chat-job-time", new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })));
+  if (entry.ts_ms > 0) card.append(el("span", "chat-job-time", clock(entry.ts_ms)));
   card.append(chevron); return card;
  }
  renderNote(entry: Entry): HTMLElement {
@@ -6454,7 +6454,7 @@ class Detail {
   card.className = "chat-message chat-note";
   card.setAttribute("aria-label", `${style.label} note: ${entry.title ?? ""}`);
   let kicker = style.label.toUpperCase();
-  if (entry.ts_ms > 0) kicker += " · " + new Date(entry.ts_ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }).toUpperCase();
+  if (entry.ts_ms > 0) kicker += " · " + clock(entry.ts_ms).toUpperCase();
   const lines = el("span", "chat-note-lines");
   lines.append(el("span", "chat-note-kicker", kicker), el("span", "chat-note-title", title));
   const chevron = el("span", "chat-note-chevron", "›"); chevron.setAttribute("aria-hidden", "true");

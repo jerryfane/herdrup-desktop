@@ -495,8 +495,6 @@ describe("SiteHistory table tests", () => {
     }
   });
 
-  // Loads 2, 3 and 4 answered in one visit, then /plain was opened. Any of them can be a frame's,
-  // reported late, in any order or never.
   test("a corrected visit stays one stop with its neighbour after a new proxy and a replaceState", () => {
     const visits = (paths: string[], next: string, child: number) => {
       const h = new SiteHistory();
@@ -526,6 +524,8 @@ describe("SiteHistory table tests", () => {
     expect(replaced.canGoBack()).toBe(false);
   });
 
+  // Loads 2, 3 and 4 answered in one visit, then /plain was opened. Any of them can be a frame's,
+  // reported late, in any order or never.
   test("late child reports correct a visit the same in any order, and a silent frame leaves no extra stop", () => {
     for (const [paths, order, stops] of [
       [["/a", "/plain", "/child"], [4, 3], ["/a", "/old"]],

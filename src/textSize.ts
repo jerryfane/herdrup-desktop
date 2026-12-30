@@ -1,6 +1,6 @@
 // Swift's device-local terminal.fontSize and chat.fontSize settings. Terminal
 // zoom never changes Chat's independent scale, and neither scales the chrome.
-import { MIN_TERMINAL_FONT_SIZE } from "./hostGridViewport";
+import { MIN_TERMINAL_FONT_SIZE } from "./textLimits";
 
 export type TextSurface = "terminal" | "chat";
 const defaults = { terminal: 12.5, chat: 16 } as const;

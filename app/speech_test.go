@@ -398,8 +398,44 @@ func TestDownloadVerifiedGzipRefusesWrongHashAndSize(t *testing.T) {
 	}
 }
 
-func TestPackDownloadRemovesWhatAnEarlierQuitLeftBehind(t *testing.T) {
-	dir := t.TempDir()
+func TestPackDownloadErrorNamesTheFileAndNoFolder(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	dir := filepath.Join(t.TempDir(), "Person Name")
+	spec := tinyASRFile{Name: "vad.onnx", URL: srv.URL + "/vad.onnx.gz", Size: 1, SHA256: strings.Repeat("0", 64)}
+	store := &tinyASRPackStore{dir: dir, client: srv.Client()}
+	failure := func() string {
+		t.Helper()
+		err := store.downloadFile(t.Context(), spec, filepath.Join(dir, "tinyasr", spec.Name))
+		if err == nil {
+			t.Fatal("the download did not fail")
+		}
+		if !strings.HasPrefix(err.Error(), "vad.onnx: ") || strings.Contains(err.Error(), "Person Name") {
+			t.Errorf("unexpected error text: %v", err)
+		}
+		return err.Error()
+	}
+	if got := failure(); !strings.Contains(got, "HTTP 404") {
+		t.Errorf("the status is missing: %s", got)
+	}
+	// A file where the folder should be: the folder can't be made.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := failure(); !strings.Contains(got, "mkdir") {
+		t.Errorf("the failed step is missing: %s", got)
+	}
+}
+
+func TestPackStoreRemovesWhatAnEarlierQuitLeftBehind(t *testing.T) {
+	dataDir := t.TempDir()
+	dir := filepath.Join(dataDir, "speech", "tinyasr")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	old, running := filepath.Join(dir, ".tinyasr-1.tmp"), filepath.Join(dir, ".tinyasr-2.tmp")
 	pack := filepath.Join(dir, "en.tzf")
 	for _, path := range []string{old, running, pack} {
@@ -414,13 +450,8 @@ func TestPackDownloadRemovesWhatAnEarlierQuitLeftBehind(t *testing.T) {
 		}
 	}
 
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
-	missing := tinyASRFile{Name: "vad.onnx", URL: srv.URL + "/vad.onnx.gz", Size: 1, SHA256: strings.Repeat("0", 64)}
-	store := &tinyASRPackStore{dir: dir, client: srv.Client(), vadFile: missing,
-		lookup: func(string) (tinyASRFile, string, bool) { return tinyASRFile{Name: "it.tzf"}, "it", true }}
-	store.ensureAsync("it-IT")
-	store.wg.Wait()
+	// Also when every file is there already and nothing is downloaded.
+	newTinyASRPackStore(dataDir)
 
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Errorf("the abandoned partial file is still there: %v", err)

@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { Terminal } from "@xterm/xterm";
 import {
-  MIN_TERMINAL_FONT_SIZE,
   applyHostGridViewport,
   computeHostGridFontSize,
   resetHostGridViewport,
   scrollHostGridCursorIntoView,
 } from "../src/hostGridViewport";
+import { MIN_TERMINAL_FONT_SIZE } from "../src/textLimits";
 
 function fakeCanvas(width: number, height: number, screenW = 0, screenH = 0) {
   const classes = new Set<string>();

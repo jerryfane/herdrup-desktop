@@ -1,6 +1,6 @@
 // The line above the text box (owner 2026-12-29, design S1): what the agent is doing in one line;
 // a tap opens its to-do, reviews, checks and helpers above it. It replaces those cards in the chat.
-import { ciCheckIsFinished, ciCheckStatus, planDone, reviewIsFinished, type PlanItem, type TranscriptCiCheck, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
+import { ciCheckIsFinished, ciCheckStatus, nextTask, planDone, reviewIsFinished, type PlanItem, type TranscriptCiCheck, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
 import { chatMoves } from "./chatMotion";
 import { placeRows } from "./chatTail";
 import { motionMode, SPEC } from "./motion";
@@ -25,7 +25,7 @@ export function chatStatusLine(facts: ChatStatusFacts): ChatStatusLine | null {
  const { plan, agents, reviews, checks } = facts;
  if (!plan.length && !agents.length && !reviews.length && !checks.length) return null;
  const done = plan.filter(planDone).length;
- const next = plan.find(item => item.status === "in_progress") ?? plan.find(item => !planDone(item));
+ const next = nextTask(plan);
  // A check still running names its failed jobs at once, as its own card does.
  const failed = checks.filter(check => ciCheckStatus(check.status) === "failed" || (check.failed ?? 0) > 0).length;
  const count = [plan.length ? `${done} of ${plan.length}` : "", failed ? `${counted(failed, "check")} failed` : ""].filter(Boolean).join(" · ");
