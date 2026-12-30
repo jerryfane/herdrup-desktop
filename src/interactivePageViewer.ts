@@ -121,6 +121,8 @@ export function openInteractivePageViewer(
   let loading = false;
   let loadSeq = 0;
   let suspended = false;
+  /** The page crashed or stopped answering, and has not answered since. */
+  let failed = false;
   let viewToken = options.viewToken ?? file.paneId;
   let activeToken = "";
   let activeVersion = "";
@@ -163,6 +165,7 @@ export function openInteractivePageViewer(
       if (useWebSandbox && !hasReportedAlive) {
         showUnavailableFallback("This page could not load here.");
       } else {
+        failed = true;
         showBanner(
           hasReportedAlive ? "This page stopped responding." : "This page could not load here.",
           { showSave: true },
@@ -227,6 +230,7 @@ export function openInteractivePageViewer(
     if (disposed || stopped) return;
     if (msg.type === "alive") {
       hasReportedAlive = true;
+      failed = false;
       armRunawayTimer();
       hideBanner();
     } else if (msg.type === "height") {
@@ -238,6 +242,7 @@ export function openInteractivePageViewer(
       }
     } else if (msg.type === "crashed") {
       clearRunawayTimer();
+      failed = true;
       showBanner("This page ran into a problem and stopped.", { showSave: true });
     }
     options.onPageMessage?.(msg);
@@ -248,6 +253,7 @@ export function openInteractivePageViewer(
     const seq = ++loadSeq;
     teardownFrame();
     hasReportedAlive = false;
+    failed = false;
     lastBundle = null;
     stopped = false;
     loading = true;
@@ -347,7 +353,7 @@ export function openInteractivePageViewer(
       // Loading it again says what is wrong.
     }
     if (disposed || stopped || suspended || seq !== loadSeq) return;
-    if (same && banner.hidden) armRunawayTimer();
+    if (same && !failed) armRunawayTimer();
     else void loadPage();
   }
 
@@ -447,8 +453,7 @@ export function openInteractivePageViewer(
       listeners.add(cb);
     },
     suspend() {
-      // The banner is up while the page has failed: that one starts over.
-      if (disposed || stopped || loading || !activeFrame || !banner.hidden) return false;
+      if (disposed || stopped || loading || !activeFrame || failed) return false;
       suspended = true;
       ++loadSeq;
       clearRunawayTimer();
