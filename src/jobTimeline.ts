@@ -71,8 +71,9 @@ function bareDetail(step: Entry): string {
  return known;
 }
 /** Finds `whole` (a bare command) where the agent sent it to the background: a single "&" follows
- *  ("&&" runs it in the foreground, and so does "&>", which names a file for its output). */
-const inBackground = (whole: string) => new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}(?:${IGNORED}|\\))*&(?![&>])`);
+ *  ("&&" runs it in the foreground, and so does "&>", which names a file for its output). A quote
+ *  before the "&" is the command's own (`quoted`), or the line only mentions the command. */
+const inBackground = (whole: string, quoted: boolean) => new RegExp(`${[...whole].map(letter => letter.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(`(?:${IGNORED})*`)}[\\s)${quoted ? `"'` : ""}]*&(?![&>])`);
 const MIN_COMMAND = 8, RIVAL_MS = 5 * 60_000;
 /** The job's name is what the agent said it was doing as it started it: a label ("fleet-job-7")
  *  says little. The newest step that is the command the title holds, or sent it to the
@@ -87,7 +88,7 @@ function startedBy(entries: readonly Entry[], at: number, first: Entry, label: s
  const whole = trimmed(command.split("…")[0]!);
  // Only a title that is not cut says where the command ends. A step that ran it in the foreground,
  // ran a longer one or only mentions it did not start the job.
- const background = command.includes("…") ? null : inBackground(whole);
+ const background = command.includes("…") ? null : inBackground(whole, /["'][\s)&]*$/.test(command));
  const wholes: Entry[] = [];
  if (whole.length >= MIN_COMMAND) for (let i = at - 1; i >= 0; i--) {
   const entry = entries[i]!;

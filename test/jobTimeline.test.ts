@@ -153,7 +153,7 @@ test("a job never takes another command's name", () => {
  for (const script of ["cd /work; bun run test &", "(\ncd /work\nbun run test\n) &\necho started", "bun run test & disown", "cd /work && (bun run test\n) &"])
   expect(names([all, step("s2", 20, "Second run", script), uncut("a", 21, "bun run test")])).toEqual(["Second run"]);
  // Run in the foreground or only mentioned, it did not: not even when no other step is there.
- for (const script of ["cd /work\nbun run test &&\ngit commit -m done", "cd /work\nbun run test &> /tmp/out.log", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'"]) {
+ for (const script of ["cd /work\nbun run test &&\ngit commit -m done", "cd /work\nbun run test &> /tmp/out.log", "cd /work && bun run test | tail -5", "pgrep -f 'bun run test'", "ssh build 'bun run test' &", "echo bun run test \\& more"]) {
   expect(names([all, step("s2", 20, "Something else", script), uncut("a", 21, "bun run test")])).toEqual(["Running all tests"]);
   expect(names([step("s2", 20, "Something else", script), uncut("a", 21, "bun run test")])).toEqual(["job-1"]);
  }
