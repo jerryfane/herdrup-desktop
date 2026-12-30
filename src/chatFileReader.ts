@@ -3,6 +3,7 @@ import { Desk } from "./mygo";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { DOCUMENT_SIZE_LIMITS, isSecretFilePath } from "./chatFilePolicy";
 import { inferMimeFromPath } from "./chatToolsModel";
+import { errorText } from "./errors";
 
 export const RANGE_CHUNK_BYTES = 512 * 1024; // 512 KiB per range call (<= 1 MiB server cap)
 
@@ -449,6 +450,23 @@ export async function loadFileBytes(
     : await readFullViaRanges(source, file, limit, signal, onProgress);
   putCache(file, result);
   return result;
+}
+
+/** Whether the agent's machine has `file`. A server that cannot tell without reading it is asked to read it. */
+export async function chatFileIsThere(file: ChatFile): Promise<boolean> {
+  try {
+    await getChatFileSource().stat(file);
+    return true;
+  } catch (err) {
+    if (!isRangeUnsupportedError(err)) return false;
+  }
+  try {
+    await loadFileBytes(file);
+    return true;
+  } catch (err) {
+    // Too large to show is there all the same; the desktop and the web app each say so in these words.
+    return err instanceof FileSizeLimitError || / exceeds the .+ preview limit\.$/.test(errorText(err));
+  }
 }
 
 /** Read up to `maxBytes` from the start of a single file snapshot using range requests, stopping cleanly at `maxBytes`

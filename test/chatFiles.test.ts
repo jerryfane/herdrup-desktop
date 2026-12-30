@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { chatFileFromPath, collectReplyChatFiles, linkChatFiles, locateChatFile } from "../src/chatFiles";
+import { attachReplyFileCards, chatFileFromPath, collectReplyChatFiles, linkChatFiles, locateChatFile, setChatFileSource } from "../src/chatFiles";
+import { Desk } from "../src/mygo";
 import { hydrateVisualDirectives } from "../src/chatVisualBlocks";
 
 /** Minimal standard-DOM node tree (nodeType 1 / 3) for testing browser-DOM traversal in Bun. */
@@ -32,12 +33,16 @@ class StdElement extends StdNode {
  /** Only what a directive block and the file cards ask for: `:scope > TAG`, `section[data-directive="NAME"]`, the links. */
  querySelectorAll(selector: string): StdElement[] {
   if (selector === ".chat-file-link[data-file-path]") return this.findAll(el => el.className === "chat-file-link");
+  if (selector === ":scope > .cf-card-list") return this.children.filter(el => el.className === "cf-card-list");
   const child = /^:scope > (\w+)$/.exec(selector)?.[1], name = /^section\[data-directive="(\w+)"\]$/.exec(selector)?.[1];
   if (child) return this.childNodes.filter((c): c is StdElement => c.nodeType === 1 && (c as StdElement).tagName === child.toUpperCase());
   if (name) return this.findAll(el => el.getAttribute("data-directive") === name);
   throw new Error(`unknown selector ${selector}`);
  }
  querySelector(selector: string): StdElement | null { return this.querySelectorAll(selector)[0] ?? null; }
+ get children(): StdElement[] { return this.childNodes.filter((c): c is StdElement => c.nodeType === 1); }
+ remove() { this.parentNode?.removeChild(this); }
+ replaceWith(node: StdNode) { this.parentNode?.insertBefore(node, this); this.remove(); }
  appendChild<T extends StdNode>(node: T): T {
   node.parentNode = this;
   this.childNodes.push(node);
@@ -184,15 +189,75 @@ test("a file in a tree is not taken for its namesake that the file list has", ()
 
 test("a file with two possible places opens where it is", async () => {
  const file = chatFileFromPath("shop/src/main.ts", { paneId: "p1", viewToken: "t", otherPath: "src/main.ts" });
+ const listed = chatFileFromPath("src/main.ts", { paneId: "p1", viewToken: "t", title: "Start here" });
  const at = async (...there: string[]) => {
   const asked: string[] = [];
-  const found = await locateChatFile("t", file, async (_token, path) => { asked.push(path); if (!there.includes(path)) throw new Error("not found"); });
-  return [found.path, found.id === chatFileFromPath(found.path, { paneId: "p1" }).id, asked.length];
+  const found = await locateChatFile(file, path => path === listed.path ? listed : undefined, async f => { asked.push(f.path); return there.includes(f.path); });
+  return [found?.path, found?.title, asked.length];
  };
- expect(await at("shop/src/main.ts", "src/main.ts")).toEqual(["shop/src/main.ts", true, 1]);
- expect(await at("src/main.ts")).toEqual(["src/main.ts", true, 2]);
- // In neither place, or the machine is away: the likelier one, whose viewer says what is wrong.
- expect(await at()).toEqual(["shop/src/main.ts", true, 2]);
+ expect(await at("shop/src/main.ts", "src/main.ts")).toEqual(["shop/src/main.ts", "Main", 1]);
+ expect(await at("src/main.ts")).toEqual(["src/main.ts", "Start here", 2]);
+ expect(await at()).toEqual([undefined, undefined, 2]);
+});
+
+test("a server that cannot tell a file's size is asked for the file itself", async () => {
+ const read = async (files: Record<string, string | Error>) => {
+  const before = { stat: Desk.chatFileStat, range: Desk.chatFileRange, file: Desk.chatFile };
+  Desk.chatFileStat = Desk.chatFileRange = (async () => { throw new Error("fs_read_range_unsupported"); }) as never;
+  Desk.chatFile = (async (_token: string, path: string) => {
+   const body = files[path] ?? new Error("File not found on the remote host.");
+   if (body instanceof Error) throw body;
+   return { name: path, mime: "text/plain", size: body.length, dataBase64: btoa(body) };
+  }) as never;
+  try {
+   return (await locateChatFile(chatFileFromPath("shop/a.ts", { paneId: "p1", viewToken: "t", otherPath: "a.ts" })))?.path;
+  } finally {
+   Object.assign(Desk, { chatFileStat: before.stat, chatFileRange: before.range, chatFile: before.file });
+  }
+ };
+ expect(await read({ "a.ts": "x" })).toBe("a.ts");
+ expect(await read({ "shop/a.ts": "x", "a.ts": "x" })).toBe("shop/a.ts");
+ expect(await read({ "a.ts": new Error("a.ts (3.0 MB) exceeds the 2.0 MB preview limit.") })).toBe("a.ts");
+ expect(await read({})).toBeUndefined();
+});
+
+test("a tree file's card shows the file where it is, once", async () => {
+ const G = globalThis as unknown as { document: unknown }, before = G.document;
+ const seen: (() => void)[] = [];
+ const read: string[] = [];
+ setChatFileSource({
+  async stat(file) { if (file.path.startsWith("shop/")) throw new Error("File not found on the remote host."); return { size: 1, mime: "image/png", version: "" }; },
+  async readRange() { throw new Error("read whole here"); },
+  async readAll(file) { read.push(file.path); throw new Error("no picture in this test"); },
+ });
+ const reply = drawTree([["shop/", "logo.png", "main.ts"]]);
+ G.document = reply.ownerDocument;
+ try {
+  const text = reply.ownerDocument.createElement("p");
+  text.append(reply.ownerDocument.createTextNode("The start is main.ts."));
+  reply.append(text);
+  const node = reply as unknown as HTMLElement;
+  linkChatFiles(node, () => {}, "/home/me/wt-12");
+  const opened: (string | undefined)[][] = [];
+  const cards = () => reply.findAll(el => el.className === "cf-card").map(c => c.dataset.filePath);
+  const draw = () => attachReplyFileCards(node, { paneId: "p1", viewToken: "cards" }, f => opened.push([f.path, f.otherPath]), (_card, run) => seen.push(run));
+  draw();
+  expect(cards()).toEqual(["shop/logo.png", "shop/main.ts", "main.ts"]);
+  expect(read).toEqual([]);
+  for (const show of seen.splice(0)) show();
+  await Bun.sleep(5);
+  expect(cards()).toEqual(["logo.png", "main.ts"]);
+  expect(read).toEqual(["logo.png"]);
+  for (const card of reply.findAll(el => el.className === "cf-card")) card.click();
+  expect(opened).toEqual([["logo.png", undefined], ["main.ts", undefined]]);
+  // Drawn again: known at once, nobody is asked.
+  draw();
+  expect(cards()).toEqual(["logo.png", "main.ts"]);
+  expect(seen.length).toBe(0);
+ } finally {
+  setChatFileSource(null);
+  G.document = before;
+ }
 });
 
 test("linkChatFiles decorates filenames, inline code, and local anchors while preserving text, code copy, and external links", () => {

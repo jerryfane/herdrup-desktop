@@ -90,10 +90,9 @@ import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsM
 import { ChatToolTerminals } from "./chatToolTerminals";
 import {
  attachReplyFileCards,
- chatFileFromPath,
- locateChatFile,
  classifyChatFileKind,
  linkChatFiles,
+ namedChatFile,
  setActiveChatFileToken,
  type ChatFile,
  type ChatFileKind,
@@ -671,8 +670,6 @@ class Detail {
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
  private tools?: ChatTools;
- /** Counts the files opened from the chat: one whose place is still being looked up gives way to a later one. */
- private fileOpening = 0;
  /** Whose panel `tools` is (agentToolKey), also once the chat is closed. */
  private toolsKey: string | null = null;
  private toolTerminals?: ChatToolTerminals;
@@ -5047,18 +5044,13 @@ class Detail {
    if (this.toolsToggle && (row.kind === "work" || (row.kind === "entry" && (row.entry.kind === "user" || row.entry.kind === "reply")))) {
     const paneId = this.view?.paneID ?? this.target.paneID;
     const hostId = this.target.machineID;
-    const openFile = (named: ChatFile) => {
+    const openFile = (file: ChatFile) => {
      if (this.disposed) return;
      setActiveChatFileToken(this.token);
-     const opening = ++this.fileOpening;
-     const open = (file: ChatFile) => { if (!this.disposed && opening === this.fileOpening) this.chatTools().openChatFile(file); };
-     if (named.otherPath) void locateChatFile(this.token, named).then(file => open(resolveFile(file.path) ?? file));
-     else open(named);
+     this.chatTools().openChatFile(file);
     };
     const resolveFile = (path: string) => this.tools?.findChatFile(path);
-    linkChatFiles(node, (path, otherPath) => openFile({
-     ...(resolveFile(path) ?? chatFileFromPath(path, { paneId, hostId, viewToken: this.token })), otherPath,
-    }), this.view?.cwd);
+    linkChatFiles(node, (path, otherPath) => openFile(namedChatFile(path, otherPath, { paneId, hostId, viewToken: this.token, resolveFile })), this.view?.cwd);
     if (row.kind === "entry" && row.entry.kind === "reply") {
      attachReplyFileCards(node, { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile }, openFile);
     }

@@ -1,6 +1,6 @@
 {
   "name": "herdrup-desktop",
-  "version": "0.1.2-preview.92",
+  "version": "0.1.2-preview.93",
   "private": true,
   "type": "module",
   "scripts": {

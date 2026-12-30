@@ -1,8 +1,9 @@
-import { openViewer, thumbnail, thumbnailFailed } from "./chatFileViewers";
+import { observeThumbVisible, openViewer, thumbnail, thumbnailFailed, thumbnailReads } from "./chatFileViewers";
 import { buildChatFileCard, renderChatFileCards, cardSubtitle, kindLabel } from "./chatFileCard";
 import { isSecretFilePath, isSecretFilename } from "./chatFilePolicy";
 import { joinTreePath, treeFolders, type TreeFolder } from "./chatTreeFiles";
 import {
+  chatFileIsThere,
   setActiveChatFileToken,
   setChatFileSource,
   saveChatFile,
@@ -643,23 +644,36 @@ export function chatFileFromPath(
  };
 }
 
-/** `file` at the one of its two possible paths where the agent's machine has it. */
+type FindListedFile = (path: string) => ChatFile | undefined;
+interface NamedFileMeta { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; resolveFile?: FindListedFile }
+
+/** The file a reply names: the file list's own entry where it has one. `otherPath` is kept beside it, and
+ *  never looked up here: the first place may have the file too, and unlisted. */
+export function namedChatFile(path: string, otherPath: string | undefined, meta: NamedFileMeta): ChatFile {
+ const { resolveFile, ...rest } = meta;
+ const listed = resolveFile?.(path);
+ const file = !listed ? chatFileFromPath(path, rest)
+  : listed.viewToken || !meta.viewToken ? listed : { ...listed, viewToken: meta.viewToken };
+ return otherPath ? { ...file, otherPath } : file;
+}
+
+/** `file` at the one of its two possible paths where the agent's machine has it. Undefined: at neither. */
 export async function locateChatFile(
- token: string,
  file: ChatFile,
- stat: (token: string, path: string) => Promise<unknown> = async (t, path) => Desk.chatFileStat(t, path),
-): Promise<ChatFile> {
+ resolveFile?: FindListedFile,
+ isThere: (file: ChatFile) => Promise<boolean> = chatFileIsThere,
+): Promise<ChatFile | undefined> {
  const { otherPath, ...first } = file;
- if (!otherPath || isSecretFilePath(otherPath)) return first;
- const isThere = (path: string) => stat(token, path).then(() => true, () => false);
- if (await isThere(file.path) || !await isThere(otherPath)) return first;
- return chatFileFromPath(otherPath, { paneId: file.paneId, hostId: file.hostId, viewToken: file.viewToken, namedAt: file.namedAt });
+ if (!otherPath || isSecretFilePath(otherPath) || await isThere(first)) return first;
+ const { paneId, hostId, viewToken, namedAt } = file;
+ const second = namedChatFile(otherPath, undefined, { paneId, hostId, viewToken, namedAt, resolveFile });
+ return await isThere(second) ? second : undefined;
 }
 
 /** Collect deduplicated ChatFile entries for all `.chat-file-link` elements inside a reply. */
 export function collectReplyChatFiles(
  container: HTMLElement,
- meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined } = {},
+ meta: NamedFileMeta = {},
 ): ChatFile[] {
  const seen = new Set<string>();
  const files: ChatFile[] = [];
@@ -667,29 +681,58 @@ export function collectReplyChatFiles(
   const path = el.dataset.filePath || el.getAttribute("data-file-path") || "";
   if (!path || seen.has(path) || isSecretFilePath(path)) continue;
   seen.add(path);
-  const otherPath = el.dataset.fileOther;
-  // Never the second place because the list has it: the first may be there too, and unlisted.
-  const resolved = meta.resolveFile?.(path);
-  if (resolved) {
-   if (isSecretFilePath(resolved.path)) continue;
-   const file = resolved.viewToken || !meta.viewToken ? resolved : { ...resolved, viewToken: meta.viewToken };
-   files.push(otherPath ? { ...file, otherPath } : file);
-  } else {
-   files.push(chatFileFromPath(path, { ...meta, otherPath }));
-  }
+  const file = namedChatFile(path, el.dataset.fileOther, meta);
+  if (!isSecretFilePath(file.path)) files.push(file);
  }
  return files;
 }
 
+/** Where the machine had a file with two possible paths, so that a reply drawn again shows it at once.
+ *  By view: another one may be in another folder. */
+const foundPlaces = new Map<string, string>();
+const MAX_FOUND_PLACES = 500;
+const placeKey = (file: ChatFile): string => [file.viewToken, file.hostId, file.paneId, file.path, file.otherPath].join("\0");
+
 /** Append one deduplicated neutral file card per unique file named in a rendered reply. */
 export function attachReplyFileCards(
  container: HTMLElement,
- meta: { paneId?: string; hostId?: string; viewToken?: string; namedAt?: number; resolveFile?: (path: string) => ChatFile | undefined },
+ meta: NamedFileMeta,
  onOpen: (file: ChatFile) => void,
+ whenVisible: (card: HTMLElement, run: () => void) => void = observeThumbVisible,
 ): HTMLElement | null {
  container.querySelector(":scope > .cf-card-list")?.remove();
- const files = collectReplyChatFiles(container, meta);
+ const files = collectReplyChatFiles(container, meta).map(file => {
+  const place = file.otherPath && foundPlaces.get(placeKey(file));
+  return place ? namedChatFile(place, undefined, meta) : file;
+ });
  const strip = renderChatFileCards(files, onOpen);
- if (strip) container.append(strip);
+ if (!strip) return null;
+ container.append(strip);
+ const paths = new Set(files.map(file => file.path));
+ for (const card of [...strip.children] as HTMLElement[]) {
+  const file = files.find(f => f.path === card.dataset.filePath);
+  // Only a preview, or a second card for the same file, needs the place before a click.
+  if (!file?.otherPath || !thumbnailReads(file.kind) && !paths.has(file.otherPath)) continue;
+  whenVisible(card, () => void placeFileCard(strip, card, file, meta.resolveFile, onOpen));
+ }
  return strip;
+}
+
+/** Gives a card whose file has two possible paths the one where it is, unless that one has a card. */
+async function placeFileCard(
+ strip: HTMLElement,
+ card: HTMLElement,
+ file: ChatFile,
+ resolveFile: FindListedFile | undefined,
+ onOpen: (file: ChatFile) => void,
+) {
+ const found = await locateChatFile(file, resolveFile);
+ if (!found) return;
+ if (foundPlaces.size >= MAX_FOUND_PLACES) foundPlaces.clear();
+ foundPlaces.set(placeKey(file), found.path);
+ const focused = card.ownerDocument.activeElement === card;
+ let shown = ([...strip.children] as HTMLElement[]).find(c => c !== card && c.dataset.filePath === found.path);
+ if (shown) card.remove();
+ else card.replaceWith(shown = buildChatFileCard(found, onOpen));
+ if (focused) shown.focus({ preventScroll: true });
 }
