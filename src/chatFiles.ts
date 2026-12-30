@@ -86,6 +86,11 @@ export interface ChatFileViewer {
   controls(): ViewerControl[];
   onControlsChanged(cb: () => void): void;
   getData?(): Uint8Array | Blob | undefined;
+  /** For a viewer whose content runs (a page): its chat closes and may come back. True when there
+   *  is something to keep; the element must then stay in the document, where it is. */
+  suspend?(): boolean;
+  /** The chat is open again, with `file` bound to its new view. */
+  resume?(file: ChatFile): void;
   dispose(): void;
 }
 

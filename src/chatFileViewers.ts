@@ -1299,13 +1299,14 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
     case "page": {
+      let bound = file;
       const webFetcher: PageAssetFetcher | undefined = isMyGo()
         ? undefined
         : {
             async readFile(fullPath, maxBytes) {
-              if (fullPath === file.path) return loadFileBytes(file);
+              if (fullPath === bound.path) return loadFileBytes(bound);
               const target = chatFileFromPath(fullPath, {
-                hostId: file.hostId, paneId: file.paneId, viewToken: file.viewToken,
+                hostId: bound.hostId, paneId: bound.paneId, viewToken: bound.viewToken,
               });
               const source = getChatFileSource();
               return source.readAll
@@ -1313,10 +1314,11 @@ export function openViewer(file: ChatFile): ChatFileViewer {
                 : readFullViaRanges(source, target, maxBytes);
             },
           };
-      return openInteractivePageViewer(file, {
+      const viewer = openInteractivePageViewer(file, {
         viewToken: file.viewToken || getActiveChatFileToken() || file.paneId,
         webFetcher,
       });
+      return { ...viewer, resume(next) { bound = next; viewer.resume?.(next); } };
     }
     case "text": return createTextViewer(file);
     case "archive": return createArchiveViewer(file);

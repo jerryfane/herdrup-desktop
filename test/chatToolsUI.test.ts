@@ -395,6 +395,56 @@ test("ChatTools plays streamed mediaUrl directly and offers open/save on oversiz
  tools.dispose();
 });
 
+test("a reopened chat's panel takes over the page that ran on, and ends the ones nobody asks for", async () => {
+ const { ChatTools, discardPanel } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const log: string[] = [];
+ const viewerFor = (file: { path: string }) => {
+  const name = file.path.split("/").pop()!;
+  const runs = name.endsWith(".html");
+  log.push(`open ${name}`);
+  return {
+   element: document.createElement("div"), controls: () => [], onControlsChanged() {},
+   ...(runs ? { suspend: () => true, resume: (next: { viewToken?: string }) => { log.push(`resume ${name} ${next.viewToken}`); } } : {}),
+   dispose() { log.push(`dispose ${name}`); },
+  };
+ };
+ const panel = (token: string, kept?: ReturnType<InstanceType<typeof ChatTools>["dispose"]>) => new ChatTools({
+  changed() {}, read: async () => ({ name: "", mime: "", size: 0, dataBase64: "" }), jump() {}, latest() {}, reuse() {}, earlier: async () => false,
+  openViewer: viewerFor as never, terminalView: { element: document.createElement("div"), selectTerminal: async () => {} } as never,
+ }, { token } as never, root, kept ?? undefined);
+ const page = (path: string) => chatFileFromPath(path, { paneId: "t1" });
+
+ const first = panel("t1");
+ first.openChatFile(page("/work/a.html"));
+ first.openChatFile(page("/work/b.html"));
+ first.openChatFile(page("/work/notes.txt"));
+ const slotOf = (tools: typeof first, path: string) => findAll(tools.element, ".panel-file-slot").find(s => s.dataset.tabId === `file:${page(path).id}`)!;
+ const slot = slotOf(first, "/work/a.html");
+ log.length = 0;
+ const kept = first.dispose();
+ expect(log).toEqual(["dispose notes.txt"]);
+ expect(kept!.files.size).toBe(2);
+ expect(first.dispose()).toBe(null);
+
+ const second = panel("t2", kept);
+ expect(second.element).toBe(first.element);
+ second.restoreState({ openTabs: [{ kind: "file", file: page("/work/a.html") }], activeTabId: `file:${page("/work/a.html").id}` });
+ expect(slotOf(second, "/work/a.html")).toBe(slot);
+ expect(slot.hidden).toBe(false);
+ expect(log.slice(1)).toEqual(["resume a.html t2"]);
+ expect(findAll(second.element, ".panel-header").length).toBe(1);
+
+ const again = second.dispose()!;
+ expect([...again.files.keys()].sort()).toEqual(["/work/a.html", "/work/b.html"]);
+ log.length = 0;
+ discardPanel(again);
+ expect(log.sort()).toEqual(["dispose a.html", "dispose b.html"]);
+ expect(second.element.parentElement).toBe(null);
+});
+
 test("ChatTools skips explicit cancelChatFilePreview on same-key re-open but cancels a different key", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const root = document.createElement("div");

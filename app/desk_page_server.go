@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -40,6 +41,18 @@ type InteractivePageHandle struct {
 	URL       string `json:"url"`
 	Origin    string `json:"origin"`
 	EntryPath string `json:"entryPath"`
+	// Version changes when the entry file's content does.
+	Version string `json:"version"`
+}
+
+func pageVersion[T []byte | string](content T) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:pageTokenByteCount])
+}
+
+func isPageToken(token string) bool {
+	raw, err := hex.DecodeString(token)
+	return err == nil && len(raw) == pageTokenByteCount
 }
 
 // pageFileResult is one file read for an interactive page.
@@ -531,21 +544,26 @@ func isBlockedPageRootDirForCwd(dir, cwd string) bool {
 }
 
 func (d *Desk) registerPage(rootDir, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
-	return d.registerPageForView("", "", rootDir, "", entryRel, reader)
+	return d.registerPageForView("", "", "", rootDir, "", entryRel, reader)
 }
 
-func (d *Desk) registerPageForView(viewToken, paneID, rootDir, cwd, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
+// registerPageForView registers a page under token, or under a fresh one when token is empty.
+func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
 	if isBlockedPageRootDirForCwd(rootDir, cwd) {
 		return InteractivePageHandle{}, errors.New("This page is in a protected folder and can't open here.")
 	}
 	if hasDotfileSegment(entryRel) || isSecretFilename(path.Base(entryRel)) {
 		return InteractivePageHandle{}, errors.New("This file can't open as an interactive page.")
 	}
-	var raw [pageTokenByteCount]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return InteractivePageHandle{}, err
+	if token == "" {
+		var raw [pageTokenByteCount]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return InteractivePageHandle{}, err
+		}
+		token = hex.EncodeToString(raw[:])
+	} else {
+		d.CloseInteractivePage(token)
 	}
-	token := hex.EncodeToString(raw[:])
 	reg := pageRegistration{
 		token:     token,
 		viewToken: viewToken,
@@ -580,6 +598,20 @@ func (d *Desk) registerPageForView(viewToken, paneID, rootDir, cwd, entryRel str
 // OpenInteractivePage registers an agent HTML page under a fresh 128-bit token
 // origin on herdrup-page://, pinned to the entry HTML file's parent directory.
 func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath string) (InteractivePageHandle, error) {
+	return d.openInteractivePage(ctx, viewToken, filePath, "")
+}
+
+// ResumeInteractivePage gives a page that kept running while its chat was closed
+// its file access back, under the token it runs with. The reopened chat's view is
+// checked as for a new page; a Version unlike the first means the file changed.
+func (d *Desk) ResumeInteractivePage(ctx context.Context, viewToken, filePath, pageToken string) (InteractivePageHandle, error) {
+	if !isPageToken(pageToken) {
+		return InteractivePageHandle{}, errors.New("This page can't be resumed.")
+	}
+	return d.openInteractivePage(ctx, viewToken, filePath, pageToken)
+}
+
+func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pageToken string) (InteractivePageHandle, error) {
 	v, l, cwd, err := d.chatFileView(viewToken)
 	if err != nil {
 		return InteractivePageHandle{}, err
@@ -629,13 +661,15 @@ func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath stri
 		canonical := normalizePagePath(res.Path)
 		rootDir := path.Dir(canonical)
 		entryRel := path.Base(canonical)
-		return d.registerPageForView(viewToken, v.PaneID, rootDir, spec.cwd, entryRel, &guestPageReader{
+		handle, err := d.registerPageForView(pageToken, viewToken, v.PaneID, rootDir, spec.cwd, entryRel, &guestPageReader{
 			desk:      d,
 			viewToken: viewToken,
 			client:    v.client,
 			target:    target,
 			rootDir:   rootDir,
 		})
+		handle.Version = pageVersion(res.DataBase64)
+		return handle, err
 	}
 
 	if l.client == nil {
@@ -665,12 +699,14 @@ func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath stri
 	if strings.TrimSpace(effectiveCwd) == "" {
 		effectiveCwd = spec.cwd
 	}
-	return d.registerPageForView(viewToken, v.PaneID, rootDir, effectiveCwd, entryRel, &sshPageReader{
+	handle, err := d.registerPageForView(pageToken, viewToken, v.PaneID, rootDir, effectiveCwd, entryRel, &sshPageReader{
 		desk:      d,
 		viewToken: viewToken,
 		client:    l.client,
 		rootDir:   rootDir,
 	})
+	handle.Version = pageVersion(res.Data)
+	return handle, err
 }
 
 // CloseInteractivePage unregisters a page token so no further assets can load

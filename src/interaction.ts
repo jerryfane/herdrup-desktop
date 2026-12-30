@@ -83,8 +83,8 @@ import { reconcileCommentAttachments } from "./commentModeModel";
 import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind } from "./chatAttachmentStrip";
 import { cachedGitmootMessage, forgetGitmootMessages, loadGitmootMessage, openGitmootNoteSheet } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
-import { ChatTools, hadKeyboardInput } from "./chatTools";
-import { defaultToolMemory as toolMemory } from "./chatToolsMemory";
+import { ChatTools, discardPanel, hadKeyboardInput, type KeptPanel } from "./chatTools";
+import { defaultToolMemory as toolMemory, onToolMemoryForgotten } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
 import {
@@ -161,6 +161,38 @@ let root: HTMLElement;
 let symbol: (name: string, size: number, weight: string) => Promise<HTMLElement>;
 const modeChoices = new Map<string, PageChoice>();
 const toolRouter = new ChatToolRouter();
+/** Side panels of closed chats whose pages run on, by agent (agentToolKey), the newest last. They
+ *  stay in `root`, hidden. */
+const keptPanels = new Map<string, KeptPanel>();
+const MAX_KEPT_PANELS = 3;
+function keepPanel(key: string, panel: KeptPanel) {
+ if (!toolMemory.get(key)) { discardPanel(panel); return; }
+ const older = keptPanels.get(key);
+ if (older) { keptPanels.delete(key); discardPanel(older); }
+ keptPanels.set(key, panel);
+ for (const [oldest, old] of keptPanels) {
+  if (keptPanels.size <= MAX_KEPT_PANELS) break;
+  keptPanels.delete(oldest); discardPanel(old);
+ }
+}
+/** Ends the pages that run on in closed chats: all of them once the machine is left, else those
+ *  whose panel is no longer remembered (a share that ended). */
+export function discardKeptPages(all = true) {
+ for (const [key, panel] of keptPanels) {
+  if (!all && toolMemory.get(key)) continue;
+  keptPanels.delete(key); discardPanel(panel);
+ }
+}
+onToolMemoryForgotten(() => discardKeptPages(false));
+/** Empties the page but for the kept panels, which only hide. */
+function clearRoot() {
+ const kept = new Set<Element>([...keptPanels.values()].map(panel => panel.element));
+ for (const child of [...root.children]) {
+  if (!kept.has(child)) { child.remove(); continue; }
+  (child as HTMLElement).hidden = true;
+  child.className = "chat-tools-kept";
+ }
+}
 let current: Detail | null = null;
 let opening: Promise<void> = Promise.resolve();
 let selectionChanged: ((target: AgentTarget | null) => void) | undefined;
@@ -331,8 +363,8 @@ export function closeInteraction(animated = false) {
   const leaving = root.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(40px)" }],
    { duration: seconds * 1000, easing: getComputedStyle(document.documentElement).getPropertyValue("--motion-page-ease").trim() || "ease-out", fill: "forwards" });
   closing = leaving;
-  leaving.onfinish = () => { if (closing !== leaving) return; closing = null; leaving.cancel(); root.inert = false; root.replaceChildren(); root.hidden = true; };
- } else if (root) { root.inert = false; root.replaceChildren(); root.hidden = true; }
+  leaving.onfinish = () => { if (closing !== leaving) return; closing = null; leaving.cancel(); root.inert = false; clearRoot(); root.hidden = true; };
+ } else if (root) { root.inert = false; clearRoot(); root.hidden = true; }
  selectionChanged?.(null);
  shownChatListener();
 }
@@ -1724,7 +1756,8 @@ class Detail {
   bar.append(back, this.titleBlock, this.findBar, modes, capsule);
   if (this.disposed) return;
   // The floating header sits above the body; the note sits above the key row and composer.
-  root.replaceChildren(bar, this.body, ...(this.topics ? [this.topics.sidebar] : []));
+  clearRoot();
+  root.prepend(bar, this.body, ...(this.topics ? [this.topics.sidebar] : []));
   this.observeToolbar(bar, modes);
   this.body.append(this.status);
   try {
@@ -2780,7 +2813,9 @@ class Detail {
    this.allAgentsPromptLogButton.remove();
    this.allAgentsPromptLogButton = null;
   }
-  this.tools?.dispose();
+  const kept = this.tools?.dispose();
+  // Not this.agentToolKey(): a closed chat has none.
+  if (kept) keepPanel(agentToolKey({ machineID: this.target.machineID, session: this.target.session, paneID: this.view!.paneID }), kept);
   this.toolTerminals?.dispose(); this.toolTerminals = undefined;
   closeWriter(); this.generation++; this.beginChatNav(); this.promptSeek.cancel();
   clearInterval(this.statusTimer);
@@ -2953,6 +2988,8 @@ class Detail {
    onSelectionChange: terminalID => { const k = this.agentToolKey(); if (k) toolMemory.rememberTerminal(k, terminalID); },
   });
   if (saved?.terminalID) toolTerminals.restoreTerminal(saved.terminalID);
+  const kept = key ? keptPanels.get(key) : undefined;
+  if (key) keptPanels.delete(key);
   const tools = this.tools = new ChatTools({
    changed: (opts) => {
     const focus = opts?.focus !== false && !this.suppressToolFocus;
@@ -3078,7 +3115,7 @@ class Detail {
     return outcome === "loaded" && before !== this.oldestCursor;
    },
    terminalView: toolTerminals,
-  }, this.view!, root);
+  }, this.view!, root, kept);
   if (saved) {
    tools.prime(saved.tab, saved.previewPath, {
     openTabs: saved.openTabs,
