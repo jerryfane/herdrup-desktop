@@ -237,16 +237,15 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?
  return node;
 }
 let counting: number | undefined;
-/** A running job's time goes on between two reports, which is when nothing else redraws its row. */
+/** A running job's time goes on between two reports, which is when nothing else redraws its row.
+ *  Never stopped: a topic left and opened again puts its rows back without drawing them, so
+ *  nothing would start it again (#1728). */
 function keepCounting() {
  counting ??= window.setInterval(() => {
-  let running = false;
   for (const since of document.querySelectorAll<HTMLElement>(".chat-timeline-since")) {
    const row = runningRows.get(since);
-   if (row) { since.textContent = jobSince(row); running = true; }
+   if (row) since.textContent = jobSince(row);
   }
-  // The next running timeline that is drawn starts it again.
-  if (!running) { window.clearInterval(counting); counting = undefined; }
  }, 15_000);
 }
 const runningRows = new WeakMap<HTMLElement, JobRow>();
