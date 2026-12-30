@@ -47,11 +47,24 @@ describe("liveBrowser address parsing", () => {
     expect(local("http://[::ffff:127.0.0.1]:8080/")).toEqual([8080, "/"]);
     expect(local("http://127.0.1.1:3000/")).toEqual([3000, "/"]);
     expect(local("http://LOCALHOST.:3000/")).toEqual([3000, "/"]);
-    expect(local("http://shop.localhost:3000/")).toEqual([3000, "/"]);
+    expect(local("localhost:3000?a=1")).toEqual([3000, "/?a=1"]);
+    expect(local("127.0.0.1/a")).toEqual([80, "/a"]);
     // As a browser reads it: 127.0.0.1.
     expect(local("http://2130706433:3000/")).toEqual([3000, "/"]);
     for (const other of ["http://localhost.example.com/", "http://127.0.0.1.example.com/", "http://notlocalhost/", "http://10.0.0.1:80/", "https://localhost@example.com/"]) {
       expect([other, local(other)]).toEqual([other, "public"]);
+    }
+  });
+
+  test("a named local site is refused with its port's main site, never opened as another site", () => {
+    for (const address of ["http://shop.localhost:3000/a", "shop.localhost:3000", "http://SHOP.localhost.:3000/"]) {
+      const parsed = parseAddressInput(address);
+      expect([address, parsed.kind, "reason" in parsed && parsed.reason.includes("localhost:3000 opens the main site")]).toEqual([address, "invalid", true]);
+    }
+    expect(parseAddressInput("shop.localhost/a").kind).toBe("invalid");
+    // Typed without http://, only a real website name is one.
+    for (const other of ["3000", "10.0.0.1:80", "myserver:3000", "two words"]) {
+      expect([other, parseAddressInput(other).kind]).toEqual([other, "invalid"]);
     }
   });
 

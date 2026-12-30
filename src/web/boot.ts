@@ -5,6 +5,7 @@
 // loaded: they are imported dynamically, once the choice is made.
 
 import "core-js/actual/promise/with-resolvers";
+import "core-js/actual/url/can-parse";
 import "../style.css";
 import "../focus.css";
 import "../components/controls.css";

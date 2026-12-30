@@ -39,10 +39,12 @@ export interface OpenSiteTabOptions {
 }
 
 const WEB_URL_RE = /^https?:\/\/[^/\s]/i;
-/** A local address typed without http://. */
-const LOCAL_ADDRESS_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\]):\d/i;
-/** The computer an address is opened on, as URL writes its host. */
-const LOOPBACK_HOST_RE = /^(?:(?:[^.]+\.)*localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)\])\.?$/;
+/** An address typed without http://: a host, and maybe a port and a path. */
+const BARE_ADDRESS_RE = /^(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::\d+)?(?:[/?#].*)?$/i;
+/** The computer an address is opened on, as URL writes its host. The one list of its names. */
+const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)\])\.?$/;
+/** A named site on that computer. Sites are opened by port alone, so its name would get lost. */
+const NAMED_LOCAL_HOST_RE = /\.localhost\.?$/;
 
 /** The web app cannot reach the agent's computer, so a site there needs the desktop or mobile app. */
 export const sitesNeedApp = (): boolean => !isMyGo();
@@ -112,18 +114,24 @@ export function parseAddressInput(
   if (/^(?:javascript|file|data|vbscript):/i.test(trimmed)) {
     return { kind: "invalid", reason: "Only http and https addresses are allowed." };
   }
-  const address = WEB_URL_RE.test(trimmed) ? trimmed : LOCAL_ADDRESS_RE.test(trimmed) ? `http://${trimmed}` : "";
-  if (address) {
+  if (trimmed.startsWith("/")) {
+    return { kind: "relative", path: trimmed };
+  }
+  const typedScheme = WEB_URL_RE.test(trimmed);
+  if (typedScheme || BARE_ADDRESS_RE.test(trimmed)) {
+    const address = typedScheme ? trimmed : `http://${trimmed}`;
     const url = URL.canParse(address) ? new URL(address) : undefined;
     if (!url || url.port === "0") {
       return { kind: "invalid", reason: "This address is not valid. A port must be between 1 and 65535." };
     }
-    if (!LOOPBACK_HOST_RE.test(url.hostname)) return { kind: "public", url: trimmed };
     const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
-    return { kind: "localhost_port", port, path: url.pathname + url.search + url.hash };
-  }
-  if (trimmed.startsWith("/")) {
-    return { kind: "relative", path: trimmed };
+    if (NAMED_LOCAL_HOST_RE.test(url.hostname)) {
+      return { kind: "invalid", reason: `Sites with their own name, like ${url.hostname}, can’t be shown here. localhost:${port} opens the main site on that port.` };
+    }
+    if (LOOPBACK_HOST_RE.test(url.hostname)) {
+      return { kind: "localhost_port", port, path: url.pathname + url.search + url.hash };
+    }
+    if (typedScheme) return { kind: "public", url: trimmed };
   }
   if (/^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(trimmed)) {
     return { kind: "public", url: `https://${trimmed}` };

@@ -325,6 +325,7 @@ export function openInteractivePageViewer(
         }
         if (errorText(err) === FILE_NOT_FOUND) {
           missing = true;
+          commentOverlay.setActive(false);
           showBanner(FILE_MISSING);
           return;
         }

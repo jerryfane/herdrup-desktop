@@ -967,6 +967,25 @@ test("a file with two possible places opens its tab at once, and shows it where 
   expect(shown.at(-1)).toBe("gone.ts");
   expect(focusedTab()).toBe("gone.ts");
 
+  // A pressed header button keeps the keyboard, so a second press undoes the first; an arrow key moves to the next tab.
+  const press = (label: string) => {
+    const b = findAll(tools.element, "button").find(b => b.getAttribute("aria-label") === label)!;
+    b.focus();
+    b.click();
+    return document.activeElement?.getAttribute("aria-label");
+  };
+  expect(press("Full size")).toBe("Exit full size");
+  expect(press("Exit full size")).toBe("Full size");
+  expect(press("Made in this chat")).toBe("Made in this chat");
+  expect(press("Made in this chat")).toBe("Made in this chat");
+  const tab = findAll(tools.element, ".panel-tab-btn").find(t => t.getAttribute("aria-selected") === "true")!;
+  tab.focus();
+  tab.onkeydown!({ key: "ArrowLeft", preventDefault() {} } as never);
+  expect(focusedTab()).toBe("b.ts");
+  findAll(tools.element, ".panel-tab-btn").at(-1)!.click();
+  findAll(tools.element, ".panel-tab-btn").at(-1)!.focus();
+  expect(focusedTab()).toBe("gone.ts");
+
   // Its viewer loses its buttons once the file is gone: the keyboard stays in the header.
   controls = [];
   controlsChanged();

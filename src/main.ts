@@ -1,4 +1,5 @@
 import "core-js/actual/promise/with-resolvers";
+import "core-js/actual/url/can-parse";
 import { initGlass } from "@themartianapp/glass";
 import { initGlisseGlass } from "./glisseGlass";
 import { errorDetail, startWithFallback } from "./startup";
