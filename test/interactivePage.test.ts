@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   collectReferencedRelativeAssets,
   loadWebSandboxBundle,
+  sameSandboxBundle,
   mountWebSandboxFrame,
   parsePageHostMessage,
   sanitizeRelativeAssetPath,
@@ -82,6 +83,14 @@ describe("web page sandbox asset resolution", () => {
     expect(Object.keys(bundle.assets).sort()).toEqual(["calc.js", "style.css"]);
     expect(bundle.assets["style.css"]?.mime).toBe("text/css; charset=utf-8");
     expect(bundle.assets["calc.js"]?.mime).toBe("text/javascript; charset=utf-8");
+
+    // A page that ran on is still current unless one of its files reads differently.
+    const again = () => loadWebSandboxBundle("/work/report/index.html", fetcher);
+    expect(sameSandboxBundle(bundle, await again())).toBe(true);
+    delete files["/work/report/style.css"];
+    expect(sameSandboxBundle(bundle, await again())).toBe(true);
+    files["/work/report/calc.js"] = "window.calcReady = 2;";
+    expect(sameSandboxBundle(bundle, await again())).toBe(false);
   });
 });
 

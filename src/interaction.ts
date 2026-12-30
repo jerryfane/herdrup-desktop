@@ -84,7 +84,7 @@ import { forgetAttachmentImages, renderAttachmentStrip, syncAttachmentStripFind 
 import { cachedGitmootMessage, forgetGitmootMessages, loadGitmootMessage, openGitmootNoteSheet } from "./gitmootNote";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools, discardPanel, hadKeyboardInput, type KeptPanel } from "./chatTools";
-import { defaultToolMemory as toolMemory, onToolMemoryForgotten } from "./chatToolsMemory";
+import { defaultToolMemory as toolMemory, onToolMemoryForgotten, removeToolMemoryMachine } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
 import {
@@ -247,7 +247,7 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
   const lostID = state.guest.ownerScope !== undefined
    ? `owner:${state.guest.access.endpoint.hostID}`
    : `guest:${grantKey(state.guest.access)}`;
-  toolMemory.removeMachine(lostID);
+  removeToolMemoryMachine(lostID);
  }
  const view = current?.view, access = state.guest?.access;
   // A guest's share or a web owner's machine (connectionOfView): the page's own connection only.

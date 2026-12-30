@@ -812,6 +812,11 @@ export class ChatTools {
  }
 
  showRequest(request: PaneToolRequest) {
+  // The tabs of the last visit come back beside what the agent asks for, with their running pages.
+  if (this.openTabs.length === 0 && this.primedState) {
+   this.restoreTabs(this.primedState.openTabs ?? []);
+   this.primedState = undefined;
+  }
   if (request.tool === "preview") {
    if (request.path && !isSecretFilePath(request.path)) {
     const namedAt = request.requestedAtMs || Date.now();
@@ -884,23 +889,7 @@ export class ChatTools {
     this.element.dataset.sheetDetent = this.sheetDetent;
    }
   }
-  if (plan.openTabs) {
-   for (const item of plan.openTabs) {
-    if (item.kind === "file") {
-     if (!isSecretFilePath(item.file.path)) this.ensureFileTab(item.file);
-    } else if (item.kind === "site") {
-     this.ensureRememberedSiteTab(item.port, item.label);
-    } else if (item.kind === "tool") {
-     const id: `tool:${ToolTabKind}` = `tool:${item.tool}`;
-     if (!this.openTabs.some(t => t.id === id)) {
-      const meta = TOOL_TAB_META[item.tool];
-      this.openTabs.push({ id, kind: item.tool, title: meta.title, icon: meta.icon });
-     }
-    } else if (item.kind === "preview") {
-     if (!isSecretFilePath(item.path)) this.ensurePreviewTab(item.path);
-    }
-   }
-  }
+  if (plan.openTabs) this.restoreTabs(plan.openTabs);
   if (plan.activeTabId === "start") {
    this.openStartPage({ focus: false });
   } else if (plan.activeTabId && this.openTabs.some(t => t.id === plan.activeTabId)) {
@@ -908,6 +897,27 @@ export class ChatTools {
   } else if (this.openTabs.length > 0) {
    this.activateTab(this.openTabs[this.openTabs.length - 1]!.id, { focus: false });
   }
+ }
+
+ private restoreTabs(tabs: readonly RememberedTab[]) {
+  for (const item of tabs) {
+   if (item.kind === "file") {
+    if (!isSecretFilePath(item.file.path)) this.ensureFileTab(item.file);
+   } else if (item.kind === "site") {
+    this.ensureRememberedSiteTab(item.port, item.label);
+   } else if (item.kind === "tool") {
+    const id: `tool:${ToolTabKind}` = `tool:${item.tool}`;
+    if (!this.openTabs.some(t => t.id === id)) {
+     const meta = TOOL_TAB_META[item.tool];
+     this.openTabs.push({ id, kind: item.tool, title: meta.title, icon: meta.icon });
+    }
+   } else if (item.kind === "preview") {
+    if (!isSecretFilePath(item.path)) this.ensurePreviewTab(item.path);
+   }
+  }
+  // A page without a tab could not be stopped.
+  for (const { viewer, slot } of this.keptFiles.values()) { viewer.dispose(); slot.remove(); }
+  this.keptFiles.clear();
  }
 
  update(entries: readonly Entry[], more: boolean) {

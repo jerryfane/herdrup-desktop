@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,7 +42,8 @@ type InteractivePageHandle struct {
 	URL       string `json:"url"`
 	Origin    string `json:"origin"`
 	EntryPath string `json:"entryPath"`
-	// Version changes when the entry file's content does.
+	// Version changes when the entry file's content does, and for a resumed page
+	// also when a script, style or data file it loaded once has changed.
 	Version string `json:"version"`
 }
 
@@ -72,6 +74,53 @@ type pageBudget struct {
 	bytesUsed atomic.Int64
 }
 
+// pageServed holds what a page has loaded besides its entry file: scripts,
+// styles and data, by path. A file it asks for again it keeps current itself.
+type pageServed struct {
+	mu    sync.Mutex
+	files map[string]pageServedFile
+}
+
+type pageServedFile struct {
+	version string
+	again   bool
+}
+
+func (s *pageServed) add(relPath string, data []byte) {
+	version := pageVersion(data)
+	s.mu.Lock()
+	_, again := s.files[relPath]
+	s.files[relPath] = pageServedFile{version: version, again: again}
+	s.mu.Unlock()
+}
+
+// changed reports whether a file the page loaded once reads differently now. A
+// file that can't be read says nothing about a change.
+func (s *pageServed) changed(ctx context.Context, reader pageFileReader) bool {
+	s.mu.Lock()
+	files := maps.Clone(s.files)
+	s.mu.Unlock()
+	var found atomic.Bool
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxPageConcurrency)
+	for relPath, file := range files {
+		if file.again {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			res, err := reader.ReadPageFile(ctx, relPath, maxPageTextBytes)
+			if err == nil && pageVersion(res.Data) != file.version {
+				found.Store(true)
+			}
+		}()
+	}
+	wg.Wait()
+	return found.Load()
+}
+
 type pageRegistration struct {
 	token     string
 	viewToken string
@@ -81,6 +130,9 @@ type pageRegistration struct {
 	reader    pageFileReader
 	gen       uint64
 	budget    *pageBudget
+	served    *pageServed
+	// closed: its chat is closed. The page may run on, but reads no files until resumed.
+	closed bool
 }
 
 type pageRegistry struct {
@@ -547,7 +599,8 @@ func (d *Desk) registerPage(rootDir, entryRel string, reader pageFileReader) (In
 	return d.registerPageForView("", "", "", rootDir, "", entryRel, reader)
 }
 
-// registerPageForView registers a page under token, or under a fresh one when token is empty.
+// registerPageForView registers a page under token, or under a fresh one when
+// token is empty. A known token keeps what its page has loaded.
 func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
 	if isBlockedPageRootDirForCwd(rootDir, cwd) {
 		return InteractivePageHandle{}, errors.New("This page is in a protected folder and can't open here.")
@@ -561,9 +614,12 @@ func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entry
 			return InteractivePageHandle{}, err
 		}
 		token = hex.EncodeToString(raw[:])
-	} else {
-		d.CloseInteractivePage(token)
 	}
+	served := d.pageServed(token)
+	if served == nil {
+		served = &pageServed{files: make(map[string]pageServedFile)}
+	}
+	d.CloseInteractivePage(token)
 	reg := pageRegistration{
 		token:     token,
 		viewToken: viewToken,
@@ -573,6 +629,7 @@ func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entry
 		reader:    reader,
 		gen:       d.gramCacheGen.Load(),
 		budget:    &pageBudget{sem: make(chan struct{}, maxPageConcurrency)},
+		served:    served,
 	}
 	d.pages.mu.Lock()
 	if d.pages.entries == nil {
@@ -603,12 +660,30 @@ func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath stri
 
 // ResumeInteractivePage gives a page that kept running while its chat was closed
 // its file access back, under the token it runs with. The reopened chat's view is
-// checked as for a new page; a Version unlike the first means the file changed.
+// checked as for a new page; a Version unlike the first means a file changed.
 func (d *Desk) ResumeInteractivePage(ctx context.Context, viewToken, filePath, pageToken string) (InteractivePageHandle, error) {
 	if !isPageToken(pageToken) {
 		return InteractivePageHandle{}, errors.New("This page can't be resumed.")
 	}
-	return d.openInteractivePage(ctx, viewToken, filePath, pageToken)
+	handle, err := d.openInteractivePage(ctx, viewToken, filePath, pageToken)
+	if err != nil {
+		return handle, err
+	}
+	if reg, ok := d.lookupPage(pageToken); ok {
+		ctx, cancel := context.WithTimeout(ctx, pageAssetTimeout)
+		defer cancel()
+		if reg.served.changed(ctx, reg.reader) {
+			handle.Version += " with a changed file"
+		}
+	}
+	return handle, nil
+}
+
+// pageServed is what the page under token has loaded, or nil for an unknown one.
+func (d *Desk) pageServed(token string) *pageServed {
+	d.pages.mu.Lock()
+	defer d.pages.mu.Unlock()
+	return d.pages.entries[token].served
 }
 
 func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pageToken string) (InteractivePageHandle, error) {
@@ -742,17 +817,7 @@ func (d *Desk) closePagesForView(viewToken string) {
 	if viewToken == "" {
 		return
 	}
-	d.pages.mu.Lock()
-	kept := d.pages.order[:0]
-	for _, tok := range d.pages.order {
-		if reg, ok := d.pages.entries[tok]; ok && reg.viewToken == viewToken {
-			delete(d.pages.entries, tok)
-			continue
-		}
-		kept = append(kept, tok)
-	}
-	d.pages.order = kept
-	d.pages.mu.Unlock()
+	d.closePagesWhere(func(reg pageRegistration) bool { return reg.viewToken == viewToken })
 }
 
 func (d *Desk) closePagesForPane(paneID string) {
@@ -760,17 +825,20 @@ func (d *Desk) closePagesForPane(paneID string) {
 	if paneID == "" {
 		return
 	}
+	d.closePagesWhere(func(reg pageRegistration) bool { return reg.paneID == paneID })
+}
+
+// closePagesWhere takes the file access of a closed chat's pages. What they have
+// loaded stays known for a resume, within maxInteractivePages.
+func (d *Desk) closePagesWhere(match func(pageRegistration) bool) {
 	d.pages.mu.Lock()
-	kept := d.pages.order[:0]
-	for _, tok := range d.pages.order {
-		if reg, ok := d.pages.entries[tok]; ok && reg.paneID == paneID {
-			delete(d.pages.entries, tok)
-			continue
+	defer d.pages.mu.Unlock()
+	for token, reg := range d.pages.entries {
+		if match(reg) {
+			reg.closed, reg.reader = true, nil
+			d.pages.entries[token] = reg
 		}
-		kept = append(kept, tok)
 	}
-	d.pages.order = kept
-	d.pages.mu.Unlock()
 }
 
 func (d *Desk) lookupPage(token string) (pageRegistration, bool) {
@@ -780,7 +848,7 @@ func (d *Desk) lookupPage(token string) (pageRegistration, bool) {
 	d.pages.mu.Lock()
 	reg, ok := d.pages.entries[token]
 	d.pages.mu.Unlock()
-	if !ok || reg.gen != d.gramCacheGen.Load() {
+	if !ok || reg.closed || reg.gen != d.gramCacheGen.Load() {
 		return pageRegistration{}, false
 	}
 	return reg, true
@@ -1010,6 +1078,9 @@ func (d *Desk) pageHandlerForOS(goos string) http.Handler {
 			}
 		}
 
+		if asset.maxBytes == maxPageTextBytes && relPath != reg.entryRel {
+			reg.served.add(relPath, res.Data)
+		}
 		origin := interactivePageOriginForOS(goos, tok)
 		body := res.Data
 		if asset.isHTML {
