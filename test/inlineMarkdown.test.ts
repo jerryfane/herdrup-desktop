@@ -129,6 +129,8 @@ test("copied text drops a drawing's tags and optional closing tags, and keeps th
  expect(labels("<foreignObject><p><b>big</b> <i>world</i></p></foreignObject>\n\n<text>Low</text>")).toBe("big world Low");
  // Text between two drawings is the reply's own.
  expect(copy(`${svg}\n\n</svg> Home\n\n${svg}\n\n</svg> Search`).trim()).toMatch(/^Home\s+Search$/);
+ // A drawing inside a drawing ends where the outer one does.
+ expect(copy("<svg viewBox=\"0 0 9 9\">\n<svg x=\"1\">\n<text>one</text>\n</svg>\n\n<text>two</text>\n<text>three</text>\n</svg>").trim()).toBe("one two three");
  // Named, not drawn: prose between, never closed, around a code block, or in code itself.
  expect(words("It starts with <svg>.\n\nThe loader returns Promise<object> and takes Foo<Bar>.\n\nClose it with </svg>."))
   .toBe("Itstartswith.TheloaderreturnsPromise<object>andtakesFoo<Bar>.Closeitwith.");

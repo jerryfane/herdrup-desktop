@@ -213,18 +213,8 @@ function hydrateSteps(section: HTMLElement): void {
   });
 }
 
-/** The folder a tree row stands for, ending in "/" ("" is the working folder); null when its label is
- *  no plain folder name, so names below it keep only what they say themselves. */
-export function treeFolder(parent: string | null, label: string): string | null {
-  const text = label.trim();
-  const name = /^(\S+\/)(?:\s|$)/.exec(text)?.[1] ?? (/^\S+$/.test(text) ? `${text}/` : null);
-  if (!name || name.includes("\\") || /(?:^|\/)\.\.\//.test(name)) return null;
-  if (name.startsWith("/") || name.startsWith("~/")) return name;
-  return parent === null ? null : parent + name.replace(/^(?:\.\/)+/, "");
-}
-
-/** `root`: the only top row's folder, which may be the working folder itself (see linkChatFiles). */
-function decorateTreeList(ul: HTMLUListElement, depth: number, folder: string | null = "", root = ""): void {
+/** The classes set here also tell chatTreeFiles.ts where each file row lies. */
+function decorateTreeList(ul: HTMLUListElement, depth: number): void {
   ul.classList.add(depth === 0 ? "chat-tree" : "chat-tree-branch");
   const rows = ul.querySelectorAll<HTMLLIElement>(":scope > li");
   for (const li of rows) {
@@ -243,10 +233,6 @@ function decorateTreeList(ul: HTMLUListElement, depth: number, folder: string | 
     const isDir = labelText.trim().endsWith("/") || nested !== null;
     labelSpan.classList.add(isDir ? "chat-tree-dir" : "chat-tree-file");
     for (const node of toMove) labelSpan.append(node);
-    if (!isDir && folder) {
-      labelSpan.setAttribute("data-file-dir", folder);
-      if (root) labelSpan.setAttribute("data-file-root", root);
-    }
 
     const row = document.createElement("div");
     row.className = "chat-tree-row";
@@ -257,10 +243,7 @@ function decorateTreeList(ul: HTMLUListElement, depth: number, folder: string | 
     row.append(marker, labelSpan);
     li.insertBefore(row, nested);
 
-    if (nested) {
-      const inside = treeFolder(folder, labelText);
-      decorateTreeList(nested, depth + 1, inside, depth === 0 ? (rows.length === 1 && inside) || "" : root);
-    }
+    if (nested) decorateTreeList(nested, depth + 1);
   }
 }
 

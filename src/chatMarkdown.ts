@@ -290,10 +290,26 @@ export function inlineMarkdown(text: string): HTMLSpanElement {
  return span;
 }
 
+/** An opening <svg> tag that needs a closing one, or a closing tag. */
+const DRAWING_TAG = /<svg(?:\s(?:[^>]*[^>/])?)?>|<\/svg/gi;
+
+/** `html` with `tidy` applied to each whole drawing: a drawing inside another is part of it. */
+function tidyDrawings(html: string, tidy: (drawing: string) => string): string {
+ let out = "", done = 0, start = 0, depth = 0;
+ for (const { 0: tag, index } of html.matchAll(DRAWING_TAG)) {
+  if (tag[1] !== "/") { if (depth++ === 0) start = index; continue; }
+  if (depth === 0 || --depth > 0) continue;
+  const end = index + tag.length;
+  out += html.slice(done, start) + tidy(html.slice(start, end));
+  done = end;
+ }
+ return out + html.slice(done);
+}
+
 /** How many drawings `token` leaves open: its <svg> tags minus its </svg> tags. Code spans do not count. */
 function openDrawings(token: Token): number {
  const tags = "tokens" in token && token.tokens ? token.tokens.filter(part => part.type === "html").map(part => part.raw).join("") : token.raw;
- return (tags.match(/<svg(?:\s(?:[^>]*[^>/])?)?>/gi)?.length ?? 0) - (tags.match(/<\/svg/gi)?.length ?? 0);
+ return (tags.match(DRAWING_TAG) ?? []).reduce((open, tag) => open + (tag[1] === "/" ? -1 : 1), 0);
 }
 
 /** A blank line inside a drawing ends its Markdown block. This makes the blocks from <svg> to its
@@ -310,9 +326,8 @@ function joinDrawings(tokens: Token[]): Token[] {
   const drawn = /<svg\s+[^>]/i.test(first.raw) || tokens.slice(start + 1, end + 1).every(token => /^\s*(?:<|$)/.test(token.raw));
   if (end === start || open > 0 || !drawn) { joined.push(first); continue; }
   // The space between two of a drawing's tags is not text. A label (its title too) keeps its own, and stays apart from the next.
-  const raw = tokens.slice(start, end + 1).map(token => token.raw).join("").trimEnd()
-   .replace(/<svg[^]*?<\/svg/gi, drawing => drawing.replace(/\s+/g, " ")
-    .replace(/<(text|title|desc|foreignObject)[ >][^]*?<\/\1 ?> ?|(<[^>]*>) (?=<)/gi, (label: string, _name?: string, tag?: string) => tag ?? `${label.trimEnd()} `));
+  const raw = tidyDrawings(tokens.slice(start, end + 1).map(token => token.raw).join("").trimEnd(),
+   drawing => drawing.replace(/\s+/g, " ").replace(/<(text|title|desc|foreignObject)[ >][^]*?<\/\1 ?> ?|(<[^>]*>) (?=<)/gi, (label: string, _name?: string, tag?: string) => tag ?? `${label.trimEnd()} `));
   joined.push({ type: "html", raw, text: raw, block: true, pre: false } as Tokens.HTML);
   start = end;
  }
