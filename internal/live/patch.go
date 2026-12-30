@@ -15,10 +15,12 @@ import (
 
 // PaneToolRequested is one decoded pane.tool_requested event from herdr.
 type PaneToolRequested struct {
-	PaneID        string `json:"pane_id"`
-	Tool          string `json:"tool"`
-	Path          string `json:"path,omitempty"`
-	TerminalID    string `json:"terminal_id,omitempty"`
+	PaneID     string `json:"pane_id"`
+	Tool       string `json:"tool"`
+	Path       string `json:"path,omitempty"`
+	TerminalID string `json:"terminal_id,omitempty"`
+	// URL is the page a browser request names; empty from servers that send none.
+	URL           string `json:"url,omitempty"`
 	RequestedAtMs int64  `json:"requested_at_ms"`
 }
 
@@ -42,13 +44,15 @@ func DecodeToolRequested(e herdrapi.SubscriptionStreamEvent) *PaneToolRequested 
 		if p.Path == "" || !strings.HasPrefix(p.Path, "/") {
 			return nil
 		}
-		p.TerminalID = ""
+		p.TerminalID, p.URL = "", ""
 	case "terminal":
 		p.TerminalID = strings.TrimSpace(p.TerminalID)
-		p.Path = ""
+		p.Path, p.URL = "", ""
+	case "browser":
+		p.URL = strings.TrimSpace(p.URL)
+		p.Path, p.TerminalID = "", ""
 	case "files", "prompts":
-		p.Path = ""
-		p.TerminalID = ""
+		p.Path, p.TerminalID, p.URL = "", "", ""
 	default:
 		return nil
 	}

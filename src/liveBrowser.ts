@@ -1118,6 +1118,10 @@ export function openSiteTab(
       navigateRelative(parsed.path);
       return;
     }
+    if (backend.platform() === "web") {
+      showSiteNeedsApp(`localhost:${parsed.port} can’t open in the web app`);
+      return;
+    }
     const seq = ++openSeq;
     pendingPort = seq;
     try {
@@ -1274,9 +1278,18 @@ export function openSiteTab(
     return rawUrl.trim();
   };
 
+  // Reopening a site or typing its port ends here on the web, which has no way to the agent's computer.
+  const showSiteNeedsApp = (title: string) => {
+    showStatus(title, "It runs on the agent’s computer, which a web browser can’t reach. The Herdrup desktop or mobile app can show it.");
+  };
+
   const showIdleOrOpenSite = async () => {
     // A site announcement must not replace an address the user just approved.
     if (publicOrigin || pendingPort === openSeq) return;
+    if (backend.platform() === "web") {
+      showSiteNeedsApp("This site can’t open in the web app");
+      return;
+    }
     if (activeSite) {
       const exact = sites.find((s) => s.id === activeSite!.id);
       if (exact) {
@@ -1331,6 +1344,10 @@ export function openSiteTab(
           addrInput.value = reqUrl;
           const agentName = opts.agentOpened.agentName || "Agent";
           const displayHost = formatHostForConsent(reqUrl, parsed);
+          if (backend.platform() === "web" && parsed.kind !== "public") {
+            showSiteNeedsApp(`${agentName} wants to show ${displayHost}`);
+            return;
+          }
           const detail =
             parsed.kind === "public"
               ? backend.platform() === "desktop"
@@ -1340,20 +1357,24 @@ export function openSiteTab(
           showStatus(
             `${agentName} wants to open ${displayHost}`,
             detail,
-            {
-              label: "Open",
-              run: () => {
-                awaitingAgentConsent = false;
-                void submitAddress(reqUrl);
-              },
-            },
-            {
-              label: "Not now",
-              run: () => {
-                awaitingAgentConsent = false;
-                void showIdleOrOpenSite();
-              },
-            },
+            backend.platform() === "web" && parsed.kind === "public"
+              ? { label: "Open outside", run: () => backend.openExternalBrowser(parsed.url) }
+              : {
+                  label: "Open",
+                  run: () => {
+                    awaitingAgentConsent = false;
+                    void submitAddress(reqUrl);
+                  },
+                },
+            backend.platform() === "web"
+              ? undefined
+              : {
+                  label: "Not now",
+                  run: () => {
+                    awaitingAgentConsent = false;
+                    void showIdleOrOpenSite();
+                  },
+                },
           );
           return;
         }
@@ -1375,6 +1396,8 @@ export function openSiteTab(
   };
 
   const getControls = (): ViewerControl[] => {
+    // No site ever loads on the web, so there is nothing to go back in, reload, resize or comment on.
+    if (backend.platform() === "web") return [];
     const list: ViewerControl[] = [
       {
         id: "back",

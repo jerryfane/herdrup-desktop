@@ -194,9 +194,9 @@ func chatFileTooLargeError(name string, size, limit int64) error {
 		clean = "File"
 	}
 	if size > 0 {
-		return fmt.Errorf("%s (%s) exceeds the %s preview limit.", clean, gramstore.DisplaySize(uint64(size)), gramstore.DisplaySize(uint64(limit)))
+		clean += " (" + gramstore.DisplaySize(uint64(size)) + ")"
 	}
-	return fmt.Errorf("%s exceeds the %s preview limit.", clean, gramstore.DisplaySize(uint64(limit)))
+	return fmt.Errorf("%s exceeds the %s %s", clean, gramstore.DisplaySize(uint64(limit)), filepolicy.ReadErrors.OverLimitEnd)
 }
 
 // ChatFile reads one bounded regular file referenced in chat from the active
@@ -892,7 +892,7 @@ func mapFsReadFileError(err error, name string, limit int64) error {
 	if errors.As(err, &api) {
 		switch api.Code {
 		case "not_found":
-			return errors.New("File not found on the remote host.")
+			return errors.New(filepolicy.ReadErrors.NotFound)
 		case "guest_forbidden", "permission_denied":
 			return errors.New("Permission denied reading this file on the remote host.")
 		case "file_too_large":
@@ -1421,7 +1421,7 @@ func mapChatFileReadError(err error, name string, limit int64) error {
 	case errors.Is(err, context.Canceled):
 		return errors.New("File preview was cancelled.")
 	case errors.Is(err, bridge.ErrFileNotFound):
-		return errors.New("File not found on the remote host.")
+		return errors.New(filepolicy.ReadErrors.NotFound)
 	case errors.Is(err, bridge.ErrFileSymlink):
 		return errors.New("Symbolic links cannot be previewed.")
 	case errors.Is(err, bridge.ErrFileNotRegular):

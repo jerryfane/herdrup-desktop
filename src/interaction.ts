@@ -16,6 +16,7 @@ import { ChatStatus } from "./chatStatus";
 import { avatarFace } from "./avatars";
 import { initialTile } from "./faces";
 import "./promptLog.css";
+import { isMyGo } from "mygo-runtime";
 import { Desk, events } from "./mygo";
 import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, PromptSendOutcome, Row, TerminalEvent, TopicsUpdate } from "./mygo";
 import { initialHibernationState, isPaneWakingError, isTranscriptUnsupportedError, reduceHibernation, sleepingBanner, sleepingStatusLabel, type HibernationState } from "./hibernation";
@@ -3045,6 +3046,7 @@ class Detail {
    paneId: this.view?.paneID ?? this.target.paneID,
    agentName: this.view?.name || this.target.paneID,
    siteSupported: () => Desk.siteSupported(this.token).catch(() => false),
+   sitesNeedApp: !isMyGo(),
    listSites: async () => {
     try {
      const res = await Desk.siteList(this.token);

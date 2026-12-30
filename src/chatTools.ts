@@ -53,6 +53,8 @@ interface Actions {
  scrollChanged?(tabId: string, scrollTop: number): void;
  listFiles?(): Promise<ChatFile[] | null>;
  siteSupported?(): Promise<boolean>;
+ /** The web app cannot reach the agent's computer: a page the agent opens still gets its tab, which says so. */
+ sitesNeedApp?: boolean;
  listSites?(): Promise<SiteInfo[]>;
  openSiteViewer?: (paneId: string, hostId: string, siteId?: string, opts?: OpenSiteTabOptions) => ChatFileViewer;
  sendComment?: CommentSender;
@@ -604,13 +606,15 @@ export class ChatTools {
   tab.slot.replaceChildren(status);
   const { otherPath: _other, ...first } = tab.file;
   void locateChatFile(tab.file, path => this.findChatFile(path)).then(found => {
-   // At neither path: the viewer of the likelier one says what is wrong.
+   // At neither path, or no answer: the viewer of the likelier one says what is wrong.
    if (!closed.signal.aborted) this.placeFile(tab, this.bindViewToken(found ?? first));
   });
  }
 
  /** Shows `file` in `tab`, or in the tab of its own path where `tab` is. Never opens a closed panel. */
  private placeFile(tab: Extract<PanelTab, { kind: "file" }>, file: ChatFile) {
+  // Drawing the header again drops its focused button, and with it Escape for the panel.
+  const focused = this.header.contains(document.activeElement);
   const open = this.openTabs.length;
   const place = this.ensureFileTab(file);
   if (this.openTabs.length > open) this.openTabs.splice(this.openTabs.indexOf(tab) + 1, 0, this.openTabs.pop()!);
@@ -626,6 +630,7 @@ export class ChatTools {
    this.renderHeader();
    this.notifyTabsChanged();
   }
+  if (focused) this.header.querySelector<HTMLButtonElement>('.panel-tab-btn[aria-selected="true"]')?.focus();
   this.syncVisiblePane();
   this.renderFloatingControls();
  }
@@ -886,7 +891,7 @@ export class ChatTools {
   if (request.tool === "browser") {
    const openIfAllowed = () => {
     // The answer can come after the chat was left: its running pages wait for the next visit then.
-    if (!this.siteProxySupported || this.disposed) return;
+    if ((!this.siteProxySupported && !this.actions.sitesNeedApp) || this.disposed) return;
     this.restoreLastVisit();
     this.openBrowser({
      siteId: request.siteID,

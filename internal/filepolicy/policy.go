@@ -9,6 +9,20 @@ import (
 //go:embed secret_filenames.json
 var secretFilenamesJSON []byte
 
+//go:embed read_errors.json
+var readErrorsJSON []byte
+
+// ReadErrors are the words the page recognises a failed file read by; src/chatFilePolicy.ts reads the same file.
+var ReadErrors = func() (e struct {
+	NotFound     string `json:"notFound"`
+	OverLimitEnd string `json:"overLimitEnd"`
+}) {
+	if err := json.Unmarshal(readErrorsJSON, &e); err != nil || e.NotFound == "" || e.OverLimitEnd == "" {
+		panic("read_errors.json lacks a text")
+	}
+	return e
+}()
+
 type secretSpec struct {
 	Extensions       []string `json:"extensions"`
 	Basenames        []string `json:"basenames"`

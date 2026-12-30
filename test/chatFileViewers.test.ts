@@ -1467,6 +1467,34 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
+  test("a file that is not there offers another try, and nothing to save", async () => {
+    let there = false;
+    const missing = async () => { if (!there) throw new Error("File not found on the remote host."); };
+    setChatFileSource({
+      async stat() { await missing(); return { size: 5, mime: "text/plain", version: "v1" }; },
+      async readRange() { return { bytes: new TextEncoder().encode("hello"), size: 5, eof: true, version: "v1" }; },
+    });
+    try {
+      for (const path of ["notes.txt", "report.pdf", "sales.csv", "photo.png", "tone.mp3", "bundle.zip"]) {
+        const viewer = openViewer(chatFileFromPath(path, { paneId: "p1", hostId: "h1" }));
+        await new Promise(r => setTimeout(r, 20));
+        const buttons = Array.from(viewer.element.querySelectorAll("button")).map(b => b.textContent);
+        expect([path, viewer.element.querySelector(".cf-state-msg")?.textContent, buttons])
+          .toEqual([path, "This file is not on the agent’s machine. It may have been moved or deleted.", ["Try again"]]);
+        viewer.dispose();
+      }
+      const viewer = openViewer(chatFileFromPath("notes.txt", { paneId: "p1", hostId: "h1" }));
+      await new Promise(r => setTimeout(r, 20));
+      there = true;
+      (Array.from(viewer.element.querySelectorAll("button"))[0] as HTMLButtonElement).onclick?.(new Event("click") as MouseEvent);
+      await new Promise(r => setTimeout(r, 30));
+      expect(viewer.element.querySelector(".cfp-source")?.textContent).toContain("hello");
+      viewer.dispose();
+    } finally {
+      setChatFileSource(null);
+    }
+  });
+
   test("Office, ZIP, UTF-16 and unsupported legacy extensions work cleanly", async () => {
     const { decodeTextBytes } = await import("../src/chatFilePreview");
     // UTF-16LE BOM decoding

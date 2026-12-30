@@ -3,6 +3,7 @@
  *  Both Go and TypeScript read the single data file internal/filepolicy/secret_filenames.json. */
 
 import policy from "../internal/filepolicy/secret_filenames.json";
+import readErrors from "../internal/filepolicy/read_errors.json";
 
 // The bridge returns only text. These refusals also prevent saving and sharing the file.
 const accessMessages = new Map([
@@ -15,6 +16,18 @@ const accessMessages = new Map([
 
 export function fileAccessMessage(message: string): string | undefined {
   return accessMessages.get(message);
+}
+
+/** What the desktop (mapChatFileReadError) and the web app (mapWebFsReadFileError) say of a file that is not there. */
+export const FILE_NOT_FOUND = readErrors.notFound;
+
+/** Says that a file is too large to show; `size` where it is known. */
+export function overPreviewLimit(name: string, limit: string, size?: string): Error {
+  return new Error(`${name}${size ? ` (${size})` : ""} exceeds the ${limit} ${readErrors.overLimitEnd}`);
+}
+
+export function isOverPreviewLimit(message: string): boolean {
+  return message.endsWith(readErrors.overLimitEnd);
 }
 
 /** The single-read web bridge and range viewers must accept the same documents. */

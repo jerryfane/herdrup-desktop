@@ -5,7 +5,7 @@
 // error texts are Go's; events go out through events.ts as Go broadcasts them.
 
 import topicsRetrySeconds from "../../app/topics_retry.json";
-import { DOCUMENT_SIZE_LIMITS } from "../chatFilePolicy";
+import { DOCUMENT_SIZE_LIMITS, FILE_NOT_FOUND, overPreviewLimit } from "../chatFilePolicy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
  Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
@@ -812,7 +812,7 @@ export function createGuestDesk(env: DeskEnv) {
   const bytes = fromBase64(res.data_base64);
   if (!bytes) throw new Error("Could not decode file payload from server.");
   if (bytes.length > spec.maxBytes) {
-   throw new Error(`${pathBase(spec.reqPath)} (${displaySize(bytes.length)}) exceeds the ${displaySize(spec.maxBytes)} preview limit.`);
+   throw overPreviewLimit(pathBase(spec.reqPath), displaySize(spec.maxBytes), displaySize(bytes.length));
   }
   validateWebChatFileBytes(bytes, spec.mime, spec.kind);
   return {
@@ -1192,6 +1192,7 @@ export function createGuestDesk(env: DeskEnv) {
        tool: req.tool,
        ...(req.path ? { path: req.path } : {}),
        ...(req.terminalID ? { terminalID: req.terminalID } : {}),
+       ...(req.url ? { url: req.url } : {}),
        requestedAtMs: req.requestedAtMs,
       });
      } else if (wantFiles && ev === "agent_files_changed") {
@@ -2687,10 +2688,10 @@ function webGramFallbackID(error: unknown, rawPath: string, link: WebLink): stri
 function mapWebFsReadFileError(error: unknown, name: string, limit: number): Error {
  if (error instanceof HerdrAPIError) {
   switch (error.code) {
-   case "not_found": return new Error("File not found on the remote host.");
+   case "not_found": return new Error(FILE_NOT_FOUND);
    case "guest_forbidden":
    case "permission_denied": return new Error("Permission denied reading this file on the remote host.");
-   case "file_too_large": return new Error(`${name} exceeds the ${displaySize(limit)} preview limit.`);
+   case "file_too_large": return overPreviewLimit(name, displaySize(limit));
    case "not_a_file": return new Error("Only regular files can be previewed.");
    case "invalid_params": return new Error("Invalid file path.");
    default: return new Error(error.apiMessage || error.message);
@@ -2716,7 +2717,7 @@ async function webGramDownloadPreview(link: WebLink, messageID: string, signal: 
  const info = classifyWebChatFile(name) ?? (mime.startsWith("text/") ? { mime: mime.split(";")[0]!.trim(), maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text" as const } : null);
  if (!info) throw new Error("This file type is not supported for preview.");
  if (bytes.length > info.maxBytes) {
-  throw new Error(`${name} (${displaySize(bytes.length)}) exceeds the ${displaySize(info.maxBytes)} preview limit.`);
+  throw overPreviewLimit(name, displaySize(info.maxBytes), displaySize(bytes.length));
  }
  validateWebChatFileBytes(bytes, info.mime, info.kind);
  return { name: name.trim() || "attachment", mime: info.mime, size: bytes.length, dataBase64: toBase64(bytes) };
