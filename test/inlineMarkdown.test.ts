@@ -109,7 +109,13 @@ test("copied text drops a drawing's tags and optional closing tags, and keeps th
  expect(words(`Icon:\n\n${svg}\n\n</svg>\n\nDone.`)).toBe("Icon:Done.");
  expect(words(`Icon:\n\n${svg}\n\n    <path d="M1 1"/>\n\n</svg>\n\nSee <path>`)).toBe("Icon:See<path>");
  expect(words("- a <svg><path d=\"M0\"/>\n\n  <path d=\"M1\"/></svg> b <path>")).toBe("•ab<path>");
- // Named, not drawn: never closed, around a code block, or in code itself.
+ // The drawing's own blank lines go with it, and its labels stay apart.
+ expect(copy(`See icon ${svg}\n\n<path/>\n\n  <path/>\n\n</svg> done`)).toBe("See icon  done");
+ expect(copy(`${svg}\n\n<text>\n  Low\n</text>\n\n<text>High</text>\n\n</svg>`).trim()).toBe("Low High");
+ // Named, not drawn: prose between, never closed, around a code block, or in code itself.
+ expect(words("It starts with <svg>.\n\nThe loader returns Promise<object> and takes Foo<Bar>.\n\nClose it with </svg>."))
+  .toBe("Itstartswith.TheloaderreturnsPromise<object>andtakesFoo<Bar>.Closeitwith.");
+ expect(words("Write <svg>:\n\n    load<Foo>(x*y*z)\n\nthen </svg>")).toBe("Write:load<Foo>(x*y*z)then");
  expect(words("Put <svg> in Foo<Bar>\n\nand open <file>")).toBe("PutinFoo<Bar>andopen<file>");
  expect(words("Start with <svg>\n\n```\n<path/>\n```\n\nand end with </svg>")).toBe("Startwith<path/>andendwith");
  expect(words("Write `<svg>`, then <path>\n\nand `</svg>`")).toBe("Write<svg>,then<path>and</svg>");
