@@ -3013,6 +3013,17 @@ export const Desk = {
    * its rows again.
    */
   editPairedMachine: bind<[string, MachinePatch], boolean>("Desk.EditPairedMachine", (profileID: string, patch: MachinePatch) => [profileID, patch]),
+  /** ExportCancel drops an export the page could not finish. */
+  exportCancel: bind<[string], void>("Desk.ExportCancel", (id: string) => [id]),
+  /**
+   * ExportFinish hands the finished file to the system: its share sheet, or the picker of where to
+   * save it. A user who cancels gets no error.
+   */
+  exportFinish: bind<[string, boolean], void>("Desk.ExportFinish", (id: string, share: boolean) => [id, share]),
+  /** ExportStart begins a file the page wants to save or share and returns the id its parts go to. */
+  exportStart: bind<[string], string>("Desk.ExportStart", (name: string) => [name]),
+  /** ExportWrite adds the next part to an export. */
+  exportWrite: bind<[string, string], void>("Desk.ExportWrite", (id: string, dataBase64: string) => [id, dataBase64]),
   /**
    * FolderMenu shows a folder row's context menu (right-click); it reports
    * whether there was one.

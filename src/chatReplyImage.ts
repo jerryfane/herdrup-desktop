@@ -1,6 +1,10 @@
 import type { MarkedExtension, Tokens } from "marked";
 import type { ChatReplyImage } from "./mygo";
+import { base64ToBlob } from "./base64";
+import { errorText } from "./errors";
+import { exportFile } from "./fileExport";
 import { attachImageZoom } from "./imageZoom";
+import { isAndroidApp } from "./platform";
 
 /** Maximum raw path string accepted, matching `herdr` `inline_images::MAX_PATH_LEN`. */
 const MAX_PATH_LEN = 4096;
@@ -142,7 +146,7 @@ function escapeAttr(text: string): string {
   .replace(/>/g, "&gt;");
 }
 
-function decodeHtmlEntities(input: string): string {
+export function decodeHtmlEntities(input: string): string {
  if (!input.includes("&")) return input;
  return input.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos);/g, (whole, body: string) => {
   switch (body) {
@@ -354,10 +358,7 @@ export function clearReplyImageCache() {
 
 function decoded({ dataBase64, ...image }: ChatReplyImage): LoadedImage {
  const safeMime = /^image\/(png|jpeg|gif|webp)$/.test(image.mime) ? image.mime : "image/png";
- const binary = atob(dataBase64);
- const bytes = new Uint8Array(binary.length);
- for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
- return { image, blob: new Blob([bytes], { type: safeMime }) };
+ return { image, blob: base64ToBlob(dataBase64, safeMime) };
 }
 
 function loadCached(
@@ -468,14 +469,14 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
      thumbSrc: cached.url,
      loadPreview: async () => {
       const latest = await loadThumbnail();
-      return { url: latest.url, name: latest.image.name || name };
+      return { url: latest.url, name: latest.image.name || name, blob: latest.blob };
      },
      loadFull: async () => {
       // A GIF or WebP has no thumbnail: the chat already holds the whole file. The viewer's entry
       // goes in fullCache all the same, as its filmstrip's previews can evict thumbCache's.
       const fullKey = `${loader.cacheScope}\0full\0${path}`;
       const full = await loadCached(fullCache, inFlightFull, fullKey, cached.image.full ? loadThumbnail : () => loader.loadFull(path).then(decoded));
-      return { url: full.url, name: full.image.name || name };
+      return { url: full.url, name: full.image.name || name, blob: full.blob };
      },
     };
     lightboxItems.set(trigger, entry);
@@ -521,8 +522,15 @@ export interface LightboxItem {
  name: string;
  alt: string;
  thumbSrc: string;
- loadPreview: () => Promise<{ url: string; name?: string }>;
- loadFull?: () => Promise<{ url: string; name?: string }>;
+ loadPreview: () => Promise<LightboxImage>;
+ loadFull?: () => Promise<LightboxImage>;
+}
+
+export interface LightboxImage {
+ url: string;
+ name?: string;
+ /** The bytes behind an object URL, which the page may not fetch; a data: URL holds its own. */
+ blob?: Blob;
 }
 
 const lightboxItems = new WeakMap<HTMLButtonElement, LightboxItem>();
@@ -594,6 +602,23 @@ export function openImageLightbox(
  download.setAttribute("aria-label", "Save image");
  download.title = "Save";
  download.innerHTML = lightboxIcon("download");
+ let shown: LightboxImage | null = null;
+ let saving = false;
+ // Android's web view drops the link's download.
+ if (isAndroidApp()) download.addEventListener("click", ev => {
+  ev.preventDefault();
+  if (!shown || saving) return;
+  saving = true;
+  statusNote.hidden = true;
+  const comma = shown.url.indexOf(",");
+  const blob = shown.blob ?? base64ToBlob(shown.url.slice(comma + 1), /^data:([^;,]*)/.exec(shown.url)?.[1] ?? "");
+  void exportFile(blob, download.download, false)
+   .catch(err => {
+    statusNote.textContent = `Save failed: ${errorText(err)}`;
+    statusNote.hidden = false;
+   })
+   .finally(() => { saving = false; });
+ });
 
  const closeBtn = document.createElement("button");
  closeBtn.type = "button";
@@ -676,6 +701,7 @@ export function openImageLightbox(
   });
 
   let showsFull = false;
+  shown = null;
   if (item.loadFull) {
    statusNote.textContent = "Loading full resolution…";
    statusNote.hidden = false;
@@ -687,6 +713,7 @@ export function openImageLightbox(
    if (dialog.isConnected && seq === loadSeq && !showsFull) {
     img.src = preview.url;
     download.href = preview.url;
+    shown = preview;
     if (preview.name) download.download = preview.name;
     const activeThumb = thumbButtons[currentIndex]?.querySelector("img");
     if (activeThumb) activeThumb.src = preview.url;
@@ -701,6 +728,7 @@ export function openImageLightbox(
      showsFull = true;
      img.src = full.url;
      download.href = full.url;
+     shown = full;
      download.download = full.name || item.name;
      statusNote.hidden = true;
     })
