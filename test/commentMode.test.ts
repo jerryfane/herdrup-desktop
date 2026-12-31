@@ -606,6 +606,22 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       resized(500, 200);
       expect(box.hidden).toBe(true);
       overlay.dispose();
+
+      // A lower page moves and shrinks an image: the mark stays on the same part of it.
+      const stage = document.createElement("div");
+      const element = document.createElement("canvas");
+      let place = { left: 0, top: 0, width: 100, height: 60 };
+      element.getBoundingClientRect = () => place as DOMRect;
+      const image = new CommentOverlay({ kind: "image", container: stage, getMediaAt: () => ({ element }), onSend: () => {} });
+      resized(360, 700);
+      image.setActive(true);
+      await image.pickAt({ x: 10, y: 15, w: 40, h: 30 }, "Part");
+      place = { left: 20, top: 10, width: 50, height: 30 };
+      resized(360, 200);
+      const mark = stage.querySelector<HTMLElement>(".lb-comment-highlight")!;
+      expect(mark.hidden).toBe(false);
+      expect([mark.style.left, mark.style.top, mark.style.width, mark.style.height]).toEqual(["25px", "18px", "20px", "15px"]);
+      image.dispose();
     } finally {
       Object.assign(globalThis, saved);
     }

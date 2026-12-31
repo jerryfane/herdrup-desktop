@@ -481,6 +481,32 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     viewer.dispose();
   });
 
+  test("an address that cannot open is answered with OK, so the page it hides comes back", async () => {
+    const answers: boolean[] = [];
+    const never = async () => { throw new Error("must not open"); };
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend: {
+        platform: () => "desktop",
+        listSites: async () => ({ type: "sites", sites: [], revision: 1 }),
+        openPort: never,
+        openTab: never,
+        closeTab: async () => {},
+        openPublicSite: never,
+        openExternalBrowser: () => { throw new Error("must not open"); },
+      },
+      initialUrl: "file:///etc/passwd",
+      agentOpened: { agentName: "Shop helper", url: "file:///etc/passwd" },
+      onAgentAnswered: (open) => answers.push(open),
+    });
+    await flushMicrotasks();
+    const root = viewer.element as unknown as FakeElement;
+    expect(root.querySelector(".lb-status-title")?.textContent).toBe("Invalid address");
+    expect(answers).toEqual([]);
+    root.all().find((n) => n.tagName === "button" && n.textContent === "OK")!.onclick?.(undefined as never);
+    expect(answers).toEqual([false]);
+    viewer.dispose();
+  });
+
   test("site already in the agent's own site list opens at once without calling openPort", async () => {
     const openPortCalls: number[] = [];
     const openTabCalls: string[] = [];
