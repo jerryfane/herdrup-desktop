@@ -169,9 +169,9 @@ function createDefaultBackend(): SiteBrowserBackend {
       }
       throw new Error("Local port access requires the Herdrup desktop or mobile app.");
     },
-    async openTab(tokenOrPaneId: string, siteId: string, appOrigin: string, asked: boolean) {
+    async openTab(tokenOrPaneId: string, siteId: string, port: number, appOrigin: string, asked: boolean) {
       if (isNative) {
-        return (await Desk.siteOpenTab(tokenOrPaneId, siteId, appOrigin, asked)) as unknown as SiteTabHandle;
+        return (await Desk.siteOpenTab(tokenOrPaneId, siteId, port, appOrigin, asked)) as unknown as SiteTabHandle;
       }
       throw new Error("Live local sites require the Herdrup desktop or mobile app.");
     },
@@ -828,7 +828,7 @@ export function openSiteTab(
       try {
         const handle = targetSite instanceof URL
           ? await backend.openPublicTab(paneId, targetSite.origin, appOrigin)
-          : await backend.openTab(paneId, targetSite.id, appOrigin, openOpts?.asked ?? false);
+          : await backend.openTab(paneId, targetSite.id, targetSite.port, appOrigin, openOpts?.asked ?? false);
         if (disposed || openSeq !== seq || activeSiteStopped) {
           if (openSeq === seq) openingSite = null;
           try {

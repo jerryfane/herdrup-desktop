@@ -330,7 +330,8 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
       const backend: SiteBrowserBackend = {
         platform: () => "desktop",
         async listSites() { return { type: "sites", sites: [site], revision: 1 }; },
-        async openTab(_paneId, siteId, _origin, asked) {
+        async openTab(_paneId, siteId, port, _origin, asked) {
+          expect(port).toBe(42751);
           asks.push(asked);
           if (!asked) throw new Error("herdrup stopped responding while this was open, so it was stopped.");
           return {

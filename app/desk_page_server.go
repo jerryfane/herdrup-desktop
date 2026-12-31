@@ -607,19 +607,19 @@ func isBlockedPageRootDirForCwd(dir, cwd string) bool {
 }
 
 func (d *Desk) registerPage(rootDir, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
-	return d.registerPageForView("", "", "", rootDir, "", entryRel, reader, false)
+	return d.registerPageForView("", "", "", "", rootDir, "", entryRel, reader, false)
 }
 
 // registerPageForView registers a page under token, or under a fresh one when
 // token is empty. A known token keeps what its page has loaded.
-func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entryRel string, reader pageFileReader, asked bool) (InteractivePageHandle, error) {
+func (d *Desk) registerPageForView(token, viewToken, machine, paneID, rootDir, cwd, entryRel string, reader pageFileReader, asked bool) (InteractivePageHandle, error) {
 	if isBlockedPageRootDirForCwd(rootDir, cwd) {
 		return InteractivePageHandle{}, errors.New("This page is in a protected folder and can't open here.")
 	}
 	if hasDotfileSegment(entryRel) || isSecretFilename(path.Base(entryRel)) {
 		return InteractivePageHandle{}, errors.New("This file can't open as an interactive page.")
 	}
-	content := embeddedContent{pane: paneID, page: path.Join(normalizePagePath(rootDir), entryRel)}
+	content := embeddedContent{machine: machine, pane: paneID, page: path.Join(normalizePagePath(rootDir), entryRel)}
 	if token == "" {
 		if err := d.embedded.mayOpen(content, asked); err != nil {
 			return InteractivePageHandle{}, err
@@ -754,7 +754,7 @@ func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pag
 		canonical := normalizePagePath(res.Path)
 		rootDir := path.Dir(canonical)
 		entryRel := path.Base(canonical)
-		handle, err := d.registerPageForView(pageToken, viewToken, v.PaneID, rootDir, spec.cwd, entryRel, &guestPageReader{
+		handle, err := d.registerPageForView(pageToken, viewToken, l.id, v.PaneID, rootDir, spec.cwd, entryRel, &guestPageReader{
 			desk:      d,
 			viewToken: viewToken,
 			client:    v.client,
@@ -792,7 +792,7 @@ func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pag
 	if strings.TrimSpace(effectiveCwd) == "" {
 		effectiveCwd = spec.cwd
 	}
-	handle, err := d.registerPageForView(pageToken, viewToken, v.PaneID, rootDir, effectiveCwd, entryRel, &sshPageReader{
+	handle, err := d.registerPageForView(pageToken, viewToken, l.id, v.PaneID, rootDir, effectiveCwd, entryRel, &sshPageReader{
 		desk:      d,
 		viewToken: viewToken,
 		client:    l.client,
