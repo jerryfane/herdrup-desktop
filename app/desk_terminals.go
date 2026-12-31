@@ -349,7 +349,7 @@ func (d *Desk) OpenTerminalView(ctx context.Context, target AgentTarget, token s
 	}
 	viewCtx, cancel := context.WithCancel(at.link.lifetime())
 	// TopicSessions is a list, never null: the page reads its length (#531).
-	v := &interaction{AgentView: AgentView{Token: token, PaneID: found.PaneID, Name: found.Label, Heading: found.Label, Group: "terminal", Status: "Terminal", PlainTerminal: true, TopicSessions: []TopicSession{}}, at: at, ctx: viewCtx, cancel: cancel, client: client}
+	v := &interaction{AgentView: AgentView{Token: token, PaneID: found.PaneID, Name: found.Label, Heading: found.Label, Group: "terminal", Status: "Terminal", PlainTerminal: true, TopicSessions: []TopicSession{}}, at: at, session: at.link.session, ctx: viewCtx, cancel: cancel, client: client}
 	if strings.HasPrefix(token, toolTerminalTokenPrefix) {
 		return d.mountToolTerminalLocked(v), nil
 	}

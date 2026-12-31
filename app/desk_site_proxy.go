@@ -166,6 +166,11 @@ func (d *Desk) resolveSiteBackend(ctx context.Context, token string) (siteproxy.
 	if err != nil {
 		return nil, "", nil, func() {}, err
 	}
+	return d.siteBackendFor(ctx, token, v, l)
+}
+
+// siteBackendFor is resolveSiteBackend for a view and link siteView returned for token.
+func (d *Desk) siteBackendFor(ctx context.Context, token string, v *interaction, l *link) (siteproxy.Backend, string, context.Context, context.CancelFunc, error) {
 	st := d.siteState()
 	st.mu.Lock()
 	b := st.backend
@@ -246,16 +251,17 @@ func (d *Desk) SiteOpenPort(ctx context.Context, token string, port uint16) (sit
 // agent site, which listens on port. asked: the user asked for it, which alone
 // opens a site again that was stopped for holding the app.
 func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID string, port uint16, appOrigin string, asked bool) (siteproxy.TabHandle, error) {
-	_, l, err := d.siteView(token)
+	v, l, err := d.siteView(token)
 	if err != nil {
 		return siteproxy.TabHandle{}, err
 	}
-	b, paneID, _, cancel, err := d.resolveSiteBackend(ctx, token)
+	b, paneID, _, cancel, err := d.siteBackendFor(ctx, token, v, l)
 	if err != nil {
 		return siteproxy.TabHandle{}, err
 	}
 	defer cancel()
-	content := embeddedContent{machine: l.id, pane: paneID, port: port}
+	content := v.place()
+	content.port = port
 	if err := d.embedded.mayOpen(content, asked); err != nil {
 		return siteproxy.TabHandle{}, err
 	}

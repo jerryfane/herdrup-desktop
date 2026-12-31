@@ -136,6 +136,7 @@ type terminalOpening struct {
 type interaction struct {
 	AgentView
 	at                  boardSession
+	session             string // herdr session of the agent
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	client              *engine.Client
@@ -382,7 +383,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 				return agentScopeDirs(agent, l.agents, doc)
 			}(),
 		},
-		at: at, ctx: ctx, cancel: cancel, client: client,
+		at: at, session: l.session, ctx: ctx, cancel: cancel, client: client,
 		guestShare:     share,
 		pageBudget:     l.guest == nil && herdrapi.CapabilityTranscriptMaxBytes.Supported(l.caps),
 		folderMember:   l.guest != nil && access != nil && access.IsFolder(),
