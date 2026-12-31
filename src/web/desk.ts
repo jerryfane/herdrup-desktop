@@ -5,7 +5,7 @@
 // error texts are Go's; events go out through events.ts as Go broadcasts them.
 
 import topicsRetrySeconds from "../../app/topics_retry.json";
-import { DOCUMENT_SIZE_LIMITS, FILE_NOT_FOUND, overPreviewLimit, READ_ERRORS } from "../chatFilePolicy";
+import { DOCUMENT_SIZE_LIMITS, overPreviewLimit, READ_ERRORS } from "../chatFilePolicy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
  Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
@@ -2420,7 +2420,7 @@ export function createGuestDesk(env: DeskEnv) {
   async openExternalURL(raw: string): Promise<void> {
    let scheme = "";
    try { scheme = new URL(raw).protocol; } catch { /* not a URL */ }
-   if (scheme !== "https:" && scheme !== "http:" && scheme !== "mailto:") throw new Error("unsupported link scheme");
+   if (scheme !== "https:" && scheme !== "http:" && scheme !== "mailto:") throw new Error("HerdrUp opens only web and e-mail links.");
    (env.openWindow ?? ((url) => { window.open(url, "_blank", "noopener,noreferrer"); }))(raw);
   },
  } satisfies Partial<DeskFns>;
@@ -2679,7 +2679,7 @@ function webGramFallbackID(error: unknown, rawPath: string, link: WebLink): stri
 function mapWebFsReadFileError(error: unknown, name: string, limit: number): Error {
  if (error instanceof HerdrAPIError) {
   switch (error.code) {
-   case "not_found": return new Error(FILE_NOT_FOUND);
+   case "not_found": return new Error(READ_ERRORS.notFound);
    case "guest_forbidden":
    case "permission_denied": return new Error("Permission denied reading this file on the remote host.");
    case "file_too_large": return overPreviewLimit(name, displaySize(limit));

@@ -1,9 +1,10 @@
 import { Marked, type Token, type Tokens } from "marked";
 import DOMPurify from "dompurify";
-import { Desk } from "./mygo";
+import { FILE_LINKS } from "./chatFiles";
 import { selfCopyingCodeBlock } from "./codeBlock";
 import { prepareMarkdownTables } from "./markdownTable";
-import { FILE_LINKS, MESSAGE_SANITIZE_CONFIG, TASK_BOXES, taskBox } from "./messageSanitize";
+import { MESSAGE_SANITIZE_CONFIG, TASK_BOXES, taskBox } from "./messageSanitize";
+import { openLink } from "./notices";
 import { accessibilityLabel, diagramKind, sanitizeSVG, svgVariables } from "./svgDiagram";
 import { chatMathExtension } from "./chatMath";
 import type * as MathRender from "./chatMathRender";
@@ -128,6 +129,15 @@ export function linkTarget(link: Element): string {
  return link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? link.getAttribute("xlink:href") ?? "";
 }
 
+/** Opens the link clicked, or says why not. linkChatFiles (chatFiles.ts) takes links to files before this. */
+function openClickedLink(event: Event): void {
+ const link = (event.target as HTMLElement).closest("a");
+ if (!link) return;
+ event.preventDefault();
+ const target = linkTarget(link);
+ if (target) openLink(target);
+}
+
 function mermaid(): Promise<Mermaid> {
  if (!loading) {
   const { promise, resolve, reject } = Promise.withResolvers<Mermaid>();
@@ -151,15 +161,7 @@ export function markdown(text: string, options?: { replyImageLoader?: ReplyImage
  const body = document.createElement("div"); body.className = "chat-markdown";
  const { result: rawHtml, key: chartKey, charts } = withChartCollector(() => marked.parse(text, { async: false }) as string);
  body.innerHTML = DOMPurify.sanitize(rawHtml, MESSAGE_SANITIZE_CONFIG);
- body.addEventListener("click", (e) => {
-  const link = (e.target as HTMLElement).closest("a");
-  if (!link) return;
-  e.preventDefault();
-  const target = linkTarget(link);
-  if (!target) return;
-  // Links to files of the agent's machine are taken before this, by linkChatFiles.
-  void Desk.openExternalURL(target).catch(() => {});
- });
+ body.addEventListener("click", openClickedLink);
  // A fenced block is GramCodeBlock (ChatMarkdownView.swift 51); a diagram replaces
  // its block once drawn, else its source stays as one (ChatMermaidView.swift 190).
  // An SVG is cleaned (svgDiagram.ts) and shown as an image, which runs and loads nothing.
@@ -246,11 +248,7 @@ function inline(text: string, parser: Marked = inlineMarked): HTMLSpanElement {
 /** `text` as inline Markdown whose links open through openExternalURL's allow-list. */
 export function inlineMarkdown(text: string): HTMLSpanElement {
  const span = inline(text);
- span.addEventListener("click", event => {
-  const link = (event.target as HTMLElement).closest("a");
-  if (!link) return;
-  event.preventDefault(); void Desk.openExternalURL(linkTarget(link)).catch(() => {});
- });
+ span.addEventListener("click", openClickedLink);
  return span;
 }
 
@@ -360,10 +358,6 @@ export function readableMarkdown(text: string): HTMLElement {
  };
  const body = document.createElement("div"); body.className = "chat-readable-text";
  body.append(blocks(marked.lexer(text)));
- body.addEventListener("click", event => {
-  const link = (event.target as HTMLElement).closest("a");
-  if (!link) return;
-  event.preventDefault(); void Desk.openExternalURL(linkTarget(link)).catch(() => {});
- });
+ body.addEventListener("click", openClickedLink);
  return body;
 }
