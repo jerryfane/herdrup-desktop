@@ -16,7 +16,7 @@ function touchPage(handles: boolean) {
  const listeners = new Map<string, ((e: Fake) => void)[]>();
  const root = { addEventListener: (type: string, f: (e: Fake) => void) => listeners.set(type, [...listeners.get(type) ?? [], f]) };
  const send = (e: Fake) => {
-  Object.assign(e, { preventDefault() { e.defaultPrevented = true; }, stopPropagation() {} });
+  Object.assign(e, { preventDefault() { e.defaultPrevented = true; }, stopPropagation() { e.stopped = true; } });
   for (const f of listeners.get(e.type) ?? []) f(e);
   return e;
  };
@@ -56,6 +56,27 @@ test("on a busy page the finger's own time decides: a short tap clicks, a hold o
   await new Promise(done => setTimeout(done, 100));
   expect(menus).toBe(held < 500 ? 0 : 1);
   expect(!!send({ type: "click", isTrusted: true }).defaultPrevented).toBe(held >= 500);
+ }
+});
+
+test("the system's own long press never opens the menu twice, before or after our timer", async () => {
+ for (const handles of [true, false]) for (const busy of [600, 0]) {
+  const { send, pointer, target } = touchPage(handles);
+  let menus = 0;
+  target.addEventListener("contextmenu", () => { menus++; });
+  pointer("pointerdown", 0);
+  const end = performance.now() + busy;
+  while (performance.now() < end);
+  await new Promise(done => setTimeout(done, busy ? 10 : 520));
+  const native = send({ type: "contextmenu", isTrusted: true });
+  await new Promise(done => setTimeout(done, 100));
+  // Ours went to the target once; the system's own goes on only where nothing took ours.
+  expect([menus, !!native.stopped, !!native.defaultPrevented]).toEqual([1, handles, handles]);
+  pointer("pointerup", 700);
+  expect(menus).toBe(1);
+  // A key that asks for the menu afterwards is let through.
+  send({ type: "keydown", isTrusted: true });
+  expect(!!send({ type: "contextmenu", isTrusted: true }).stopped).toBe(false);
  }
 });
 

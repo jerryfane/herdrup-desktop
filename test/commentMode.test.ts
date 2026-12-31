@@ -641,6 +641,18 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       shown = canvas(0, 0, 200, 120);
       pdf.followMedia();
       expect(place4()).toEqual(["20px", "30px", "80px", "60px"]);
+      // Zoomed out of view on any side, the box with its typed text stays in the panel.
+      Object.assign(pages, { clientWidth: 360, clientHeight: 640 });
+      const typing = pages.querySelector<HTMLElement>(".lb-comment-popover")!;
+      const boxAt = (left: number, top: number) => {
+        shown = canvas(left, top, 200, 120);
+        pdf.followMedia();
+        return [typing.style.left, typing.style.top];
+      };
+      expect(boxAt(0, 900)).toEqual(["20px", "500px"]);
+      expect(boxAt(0, -900)).toEqual(["20px", "12px"]);
+      expect(boxAt(-900, 0)).toEqual(["12px", "30px"]);
+      expect(typing.hidden).toBe(false);
       shown = canvas(20, 10, 50, 30);
       resized(360, 200);
       expect(part.hidden).toBe(false);

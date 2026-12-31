@@ -44,7 +44,14 @@ export function enableLongPress(root: Document = document) {
     else cancel();
   }, true);
   root.addEventListener("pointercancel", cancel, true);
-  // A native long-press menu would open a second one over ours.
-  root.addEventListener("contextmenu", event => { if (event.isTrusted && fired) event.preventDefault(); }, true);
+  // The system's own long press must not open the menu a second time. It can also come before our
+  // late timer: then the finger did hold, and there is nothing left to wait for.
+  root.addEventListener("contextmenu", event => {
+    if (!event.isTrusted) return;
+    if (timer) { clearTimeout(timer); open(); }
+    if (fired) { event.preventDefault(); event.stopPropagation(); }
+  }, true);
+  // A menu asked for with a key is not that long press.
+  root.addEventListener("keydown", () => { fired = false; }, true);
   root.addEventListener("click", event => { if (fired) { fired = false; event.stopPropagation(); event.preventDefault(); } }, true);
 }

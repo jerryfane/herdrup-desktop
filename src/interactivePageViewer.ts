@@ -385,7 +385,9 @@ export function openInteractivePageViewer(
   }
 
   bannerSave.onclick = () => {
-    void saveChatFile(file).catch(() => {});
+    void saveChatFile(file).catch(err => {
+      if (!disposed) showBanner(`Save failed: ${errorText(err)}`, { showSave: true });
+    });
   };
 
   bannerReload.onclick = () => {

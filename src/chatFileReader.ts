@@ -18,7 +18,15 @@ export const FILE_SIZE_LIMITS: Record<ChatFileKind, number> = {
   other: 100 * 1024 * 1024,
 };
 
-export class FileSizeLimitError extends Error {}
+/** Save and Share read up to this much, also of a file that is too large to show. */
+export const SAVE_SIZE_LIMIT = 100 * 1024 * 1024;
+
+/** A file larger than `limit`; `size` where it is known. */
+export class FileSizeLimitError extends Error {
+  constructor(readonly limit: number, readonly size?: number) {
+    super(`This file${size === undefined ? "" : ` (${formatFileSize(size)})`} is larger than the ${formatFileSize(limit)} viewer limit.`);
+  }
+}
 
 export interface FileStatResult {
   size: number;
@@ -55,7 +63,7 @@ export async function readExactRange(
 ): Promise<FixedRangeResult> {
   const res = await source.readRange(file, offset, length, version, signal);
   if (maxBytes !== undefined && res.size > maxBytes) {
-    throw new FileSizeLimitError(`This file (${formatFileSize(res.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+    throw new FileSizeLimitError(maxBytes, res.size);
   }
   if (res.bytes.length < length) {
     throw new Error(`Short range read at offset ${offset}: got ${res.bytes.length} of ${length} bytes.`);
@@ -172,7 +180,7 @@ const deskByteSource: ChatFileByteSource = {
     const res = await Desk.chatFile(token, file.path);
     const bytes = decodeBase64(res.dataBase64);
     if (bytes.length > maxBytes || res.size > maxBytes) {
-      throw new FileSizeLimitError(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      throw new FileSizeLimitError(maxBytes);
     }
     return { bytes, mime: res.mime || file.mime, size: res.size, mediaUrl: res.mediaUrl };
   },
@@ -230,7 +238,7 @@ export async function readFullViaRanges(
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const st = await source.stat(file, signal);
     if (st.size > maxBytes) {
-      throw new FileSizeLimitError(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      throw new FileSizeLimitError(maxBytes, st.size);
     }
     const version = st.version;
     const total = st.size;
@@ -297,7 +305,7 @@ export async function readFullViaRanges(
       }
       if (chunk.version) curVersion = chunk.version;
       if (chunk.size > maxBytes) {
-        throw new FileSizeLimitError(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(maxBytes, chunk.size);
       }
       curTotal = chunk.size || curTotal;
       if (chunk.bytes.length > 0) {
@@ -306,7 +314,7 @@ export async function readFullViaRanges(
         onProgress?.(offset, curTotal);
       }
       if (offset > maxBytes) {
-        throw new FileSizeLimitError(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(maxBytes);
       }
       if (chunk.eof || chunk.bytes.length === 0) break;
     }
@@ -332,7 +340,7 @@ export async function readBlobViaRanges(
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const st = await source.stat(file, signal);
     if (st.size > maxBytes) {
-      throw new FileSizeLimitError(`This file (${formatFileSize(st.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+      throw new FileSizeLimitError(maxBytes, st.size);
     }
     const parts: BlobPart[] = [];
     let offset = 0;
@@ -350,14 +358,14 @@ export async function readBlobViaRanges(
       }
       if (chunk.version) version = chunk.version;
       if (chunk.size > maxBytes) {
-        throw new FileSizeLimitError(`This file (${formatFileSize(chunk.size)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(maxBytes, chunk.size);
       }
       if (chunk.bytes.length > 0) {
         parts.push(toBlobPart(chunk.bytes));
         offset += chunk.bytes.length;
       }
       if (offset > maxBytes) {
-        throw new FileSizeLimitError(`This file is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+        throw new FileSizeLimitError(maxBytes);
       }
       if (chunk.eof || chunk.bytes.length === 0) break;
     }
@@ -402,7 +410,7 @@ export async function loadMediaResource(file: ChatFile, signal?: AbortSignal): P
     }
     const bytes = decodeBase64(res.dataBase64);
     if (bytes.length > limit) {
-      throw new Error(`This file is larger than the ${formatFileSize(limit)} viewer limit.`);
+      throw new FileSizeLimitError(limit, bytes.length);
     }
     return { kind: "blob", blob: new Blob([toBlobPart(bytes)], { type: mime }), mime, size: res.size };
   }
@@ -422,7 +430,7 @@ export async function loadMediaResource(file: ChatFile, signal?: AbortSignal): P
   }
   const bytes = decodeBase64(res.dataBase64);
   if (bytes.length > limit) {
-    throw new Error(`This file is larger than the ${formatFileSize(limit)} viewer limit.`);
+    throw new FileSizeLimitError(limit, bytes.length);
   }
   return { kind: "blob", blob: new Blob([toBlobPart(bytes)], { type: mime }), mime, size: res.size };
 }
@@ -564,17 +572,31 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function overSaveLimit(size?: number): Error {
+  return new Error(`This file${size === undefined ? "" : ` (${formatFileSize(size)})`} is too large to save or share here. The limit is ${formatFileSize(SAVE_SIZE_LIMIT)}.`);
+}
+
 function exportBlob(file: ChatFile, data: Uint8Array | Blob, mime?: string): Blob {
   const size = data instanceof Blob ? data.size : data.byteLength;
-  const limit = FILE_SIZE_LIMITS[file.kind];
-  if (size > limit) throw new Error(`This file (${formatFileSize(size)}) is larger than the ${formatFileSize(limit)} viewer limit.`);
+  if (size > SAVE_SIZE_LIMIT) throw overSaveLimit(size);
   const type = resolveShareMime(file, data instanceof Blob ? data.type : mime);
   if (data instanceof Blob) return data.type === type ? data : data.slice(0, size, type);
   return new Blob([toBlobPart(data)], { type });
 }
 
-async function readExportBlob(file: ChatFile): Promise<Blob> {
-  const loaded = await loadFileBytes(file);
+export type FileReadProgress = (loaded: number, total: number) => void;
+
+async function readExportBlob(file: ChatFile, onProgress?: FileReadProgress): Promise<Blob> {
+  const loaded = await loadFileBytes(file, undefined, onProgress).catch(async err => {
+    // Too large to show is not too large to save: read it in ranges, and keep it out of the cache.
+    if (!(err instanceof FileSizeLimitError)) throw err;
+    try {
+      return await readFullViaRanges(getChatFileSource(), file, SAVE_SIZE_LIMIT, undefined, onProgress);
+    } catch (rangeErr) {
+      if (rangeErr instanceof FileSizeLimitError) throw overSaveLimit(rangeErr.size);
+      throw isRangeUnsupportedError(rangeErr) ? err : rangeErr;
+    }
+  });
   if (!loaded.bytes.length && loaded.mediaUrl) {
     if (!customSource) void Desk.releaseChatMedia([loaded.mediaUrl]).catch(() => {});
     throw new Error("This server only supports streaming the file.");
@@ -582,17 +604,17 @@ async function readExportBlob(file: ChatFile): Promise<Blob> {
   return exportBlob(file, loaded.bytes, loaded.mime);
 }
 
-export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
+export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob, onProgress?: FileReadProgress): Promise<void> {
   if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be saved.");
-  const blob = data ? exportBlob(file, data) : await readExportBlob(file);
+  const blob = data ? exportBlob(file, data) : await readExportBlob(file, onProgress);
   triggerBlobDownload(blob, file.path || file.title);
 }
 
 /** Keep a loaded preview in the click's user activation; never share a server path as text. */
-export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob): Promise<void> {
+export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob, onProgress?: FileReadProgress): Promise<void> {
   if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be shared.");
   const filename = safeDownloadName(file.path || file.title);
-  const blob = data ? exportBlob(file, data) : await readExportBlob(file);
+  const blob = data ? exportBlob(file, data) : await readExportBlob(file, onProgress);
   if (typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
     const files = [new File([blob], filename, { type: blob.type })];
     try {

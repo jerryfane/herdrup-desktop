@@ -1578,6 +1578,82 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
+  describe("a file too large to show", () => {
+    const MB = 1024 * 1024;
+    const chunk = new Uint8Array(512 * 1024);
+    const sourceOf = (size: number, ranges = true): ChatFileByteSource => ({
+      async stat() {
+        if (!ranges) throw new Error("fs_read_range_unsupported");
+        return { size, mime: "", version: "v1" };
+      },
+      async readRange(_file, offset, length) {
+        if (!ranges) throw new Error("fs_read_range_unsupported");
+        const bytes = chunk.subarray(0, Math.min(length, size - offset));
+        return { bytes, size, eof: offset + bytes.length >= size, version: "v1" };
+      },
+      ...(ranges ? {} : { async readAll(file: ChatFile): Promise<never> { throw new Error(`${file.path} exceeds the 25.0 MB preview limit.`); } }),
+    });
+    const open = async (path: string, source: ChatFileByteSource) => {
+      setChatFileSource(source);
+      const viewer = openViewer(chatFileFromPath(path, { paneId: "p1", hostId: "h1" }));
+      const root = viewer.element as unknown as FakeElement;
+      for (let i = 0; i < 100 && !root.all().some(n => n.className === "cf-state-msg" && !n.textContent.startsWith("Loading") && !n.textContent.startsWith("Opening")); i++) await Bun.sleep(5);
+      const buttons = () => root.all().filter(n => n.tagName === "button").map(n => n.textContent);
+      return { viewer, root, buttons, message: () => root.all().find(n => n.className === "cf-state-msg")?.textContent ?? "" };
+    };
+
+    for (const [path, size, limit] of [
+      ["big.pdf", 51 * MB, "50.0 MB"],
+      ["big.docx", 26 * MB, "25.0 MB"],
+      ["big.pptx", 26 * MB, "25.0 MB"],
+      ["big.png", 11 * MB, "10.0 MB"],
+      ["big.md", 3 * MB, "2.0 MB"],
+    ] as const) {
+      test(`${path} is still saved whole`, async () => {
+        const { viewer, root, buttons, message } = await open(path, sourceOf(size));
+        const { createObjectURL, revokeObjectURL } = URL;
+        const saved: Blob[] = [];
+        URL.createObjectURL = ((blob: Blob) => { saved.push(blob); return "blob:saved"; }) as typeof URL.createObjectURL;
+        URL.revokeObjectURL = () => {};
+        try {
+          expect(message()).toBe(`This file (${size / MB}.0 MB) is too large to show here. The limit is ${limit}. You can still save it.`);
+          expect(buttons()).toEqual(["Save", "Share"]);
+          (root.all().find(n => n.textContent === "Save" && n.tagName === "button") as unknown as { onclick(): void }).onclick();
+          for (let i = 0; i < 200 && !saved.length; i++) await Bun.sleep(5);
+          expect(saved.map(b => b.size)).toEqual([size]);
+        } finally {
+          URL.createObjectURL = createObjectURL;
+          URL.revokeObjectURL = revokeObjectURL;
+          viewer.dispose();
+          setChatFileSource(null);
+        }
+      });
+    }
+
+    test("nothing promises or offers saving where it cannot work", async () => {
+      const g = globalThis as { herdrupInlineVideoUnsafe?: boolean };
+      const prev = g.herdrupInlineVideoUnsafe;
+      try {
+        for (const [path, source, unsafeVideo] of [
+          ["huge.pdf", sourceOf(101 * MB), false],
+          ["huge.mp4", sourceOf(101 * MB), false],
+          ["huge.mp4", sourceOf(101 * MB), true],
+          ["big.docx", sourceOf(26 * MB, false), false],
+        ] as const) {
+          g.herdrupInlineVideoUnsafe = unsafeVideo;
+          const { viewer, buttons, message } = await open(path, source);
+          expect(message()).toMatch(/too large to show or save here|can’t be saved from here either/);
+          expect(message()).not.toContain("You can still save");
+          expect(buttons()).toEqual([]);
+          viewer.dispose();
+        }
+      } finally {
+        g.herdrupInlineVideoUnsafe = prev;
+        setChatFileSource(null);
+      }
+    });
+  });
+
   test("video viewer shows plain save fallback instead of mounting <video> when inline video is unsafe", async () => {
     const g = globalThis as { herdrupInlineVideoUnsafe?: boolean };
     const prev = g.herdrupInlineVideoUnsafe;
