@@ -126,13 +126,17 @@ type freezeWatch struct {
 	end func()
 }
 
+// pageProbe is one probe on its way: answered closes with its answer.
+type pageProbe struct {
+	answered chan struct{}
+	cancel   context.CancelFunc
+}
+
 // run watches until ctx ends. At most one probe is out at a time.
 func (w freezeWatch) run(ctx context.Context) {
 	tick := time.NewTicker(w.every)
 	defer tick.Stop()
-	probeCtx, cancel := context.WithCancel(ctx)
-	defer func() { cancel() }()
-	var pending chan struct{}
+	var pending *pageProbe
 	silent := 0
 	for {
 		select {
@@ -142,7 +146,7 @@ func (w freezeWatch) run(ctx context.Context) {
 		}
 		if pending != nil {
 			select {
-			case <-pending:
+			case <-pending.answered:
 				pending, silent = nil, 0
 			default:
 				silent++
@@ -153,11 +157,13 @@ func (w freezeWatch) run(ctx context.Context) {
 			continue
 		}
 		if pending == nil {
-			answered, c := make(chan struct{}), probeCtx
-			pending = answered
+			probeCtx, cancel := context.WithCancel(ctx)
+			p := &pageProbe{make(chan struct{}), cancel}
+			pending = p
 			go func() {
-				w.probe(c)
-				close(answered)
+				defer cancel()
+				w.probe(probeCtx)
+				close(p.answered)
 			}()
 			continue
 		}
@@ -166,11 +172,10 @@ func (w freezeWatch) run(ctx context.Context) {
 		}
 		w.ui()
 		select {
-		case <-pending:
+		case <-pending.answered:
 		case <-time.After(w.confirmWithin):
 			w.end()
-			cancel()
-			probeCtx, cancel = context.WithCancel(ctx)
+			pending.cancel()
 		}
 		pending, silent = nil, 0
 	}
