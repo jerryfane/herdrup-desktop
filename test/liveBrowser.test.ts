@@ -186,6 +186,14 @@ describe("the browser tab in the web app", () => {
     viewer.dispose();
   });
 
+  test("an address the server kept back is not called a site on the agent's computer", async () => {
+    const { viewer, title } = await open("");
+    const root = viewer.element as unknown as FakeElement;
+    expect(title()).toBe("Shop helper wants to show a page");
+    expect(root.querySelector(".lb-status-detail")?.textContent).not.toContain("computer");
+    viewer.dispose();
+  });
+
   test("a public page opens outside with one press", async () => {
     const { viewer, title, button } = await open("https://example.com/news");
     expect(title()).toBe("Shop helper wants to open example.com");

@@ -1314,7 +1314,11 @@ export function openSiteTab(
     // A site announcement must not replace an address the user just approved.
     if (publicOrigin || pendingPort === openSeq) return;
     if (needsApp) {
-      showSiteNeedsApp("This site can’t open in the web app");
+      if (opts.agentOpened && !opts.initialUrl) {
+        showStatus(`${opts.agentOpened.agentName} wants to show a page`, "Its address isn’t shared with you. Ask for the link in the chat.");
+      } else {
+        showSiteNeedsApp("This site can’t open in the web app");
+      }
       return;
     }
     if (activeSite) {
@@ -1532,7 +1536,7 @@ export function openSiteTab(
   }
   root.append(topBar, agentBanner, nativeHint, stage);
 
-  if (opts.agentOpened && !opts.initialUrl) {
+  if (opts.agentOpened && !opts.initialUrl && !needsApp) {
     showAgentBanner(opts.agentOpened);
   }
 

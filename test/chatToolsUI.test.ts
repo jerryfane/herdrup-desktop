@@ -567,6 +567,9 @@ test("ChatTools gates Browser button and browser tool_requested on site_proxy ca
  (toolsOff as unknown as { actions: { sitesNeedApp?: boolean } }).actions.sitesNeedApp = true;
  toolsOff.showRequest({ paneID: "w1:p1", tool: "browser", url: "http://localhost:5173", requestedAtMs: 1 });
  expect(siteOpened).toBe(1);
+ // Without an address it is a new request too: the card of the last one must not stay.
+ toolsOff.showRequest({ paneID: "w1:p1", tool: "browser", requestedAtMs: 2 });
+ expect(siteOpened).toBe(2);
  siteOpened = 0;
  toolsOff.dispose();
 
