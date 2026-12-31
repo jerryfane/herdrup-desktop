@@ -3368,8 +3368,10 @@ export const Desk = {
   /**
    * OpenInteractivePage registers an agent HTML page under a fresh 128-bit token
    * origin on herdrup-page://, pinned to the entry HTML file's parent directory.
+   * asked: the user asked for it, which alone opens a page again that was stopped
+   * for holding the app.
    */
-  openInteractivePage: bind<[string, string], InteractivePageHandle>("Desk.OpenInteractivePage", (viewToken: string, filePath: string) => [viewToken, filePath]),
+  openInteractivePage: bind<[string, string, boolean], InteractivePageHandle>("Desk.OpenInteractivePage", (viewToken: string, filePath: string, asked: boolean) => [viewToken, filePath, asked]),
   openSettings: bind<[string, string, string], void>("Desk.OpenSettings", (machineID: string, session: string, token: string) => [machineID, session, token]),
   /**
    * OpenSyncedShare opens one of the account's shares on this device (id,
@@ -3819,9 +3821,10 @@ export const Desk = {
   /**
    * SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
    * one-time start address, and in-memory per-tab cookie jar) bound to one
-   * agent site.
+   * agent site. asked: the user asked for it, which alone opens a site again
+   * that was stopped for holding the app.
    */
-  siteOpenTab: bind<[string, string, string], TabHandle>("Desk.SiteOpenTab", (token: string, siteID: string, appOrigin: string) => [token, siteID, appOrigin]),
+  siteOpenTab: bind<[string, string, string, boolean], TabHandle>("Desk.SiteOpenTab", (token: string, siteID: string, appOrigin: string, asked: boolean) => [token, siteID, appOrigin, asked]),
   /**
    * SiteSupported reports whether the connected herdr server for this agent view
    * advertises capabilities.site_proxy.
