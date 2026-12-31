@@ -316,6 +316,24 @@ test("every link to a file of the agent's machine opens, also one the app cannot
  }
 });
 
+test("a link address is left as it is or becomes a path of this machine, never another address", () => {
+ let seed = 106;
+ const next = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 4294967296 * n); };
+ const starts = ["file:///", "FILE://localhost/", "file://", "file:", "main.c", "a.ts", "javascript:", ""];
+ const parts = ["file:", "FILE:", "//", "/", "\\", "localhost", "evil.example", "javascript:", "data:", "C:", "a.ts", "main.c", ":12", ":3:7", ":1-2", ".", "..", "#L4", "?q", "%2F", "alert(1)", " "];
+ let rewritten = 0;
+ for (let i = 0; i < 500; i++) {
+  const href = starts[next(starts.length)]! + Array.from({ length: 1 + next(4) }, () => parts[next(parts.length)]!).join("");
+  const token = { href };
+  FILE_LINKS.renderer!.link!.call({} as never, token as never);
+  if (token.href === href) continue;
+  rewritten++;
+  // One slash and then a name, or ./: a browser takes "//host" and "/\host" for another computer.
+  expect([href, token.href]).toEqual([href, expect.stringMatching(/^(?:\/(?![\\/])|\.\/)/)]);
+ }
+ expect(rewritten).toBeGreaterThan(20);
+});
+
 test("linkChatFiles decorates filenames, inline code, and local anchors while preserving text, code copy, and external links", () => {
  const doc = new StdDocument();
  const root = doc.createElement("div");
