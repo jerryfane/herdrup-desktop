@@ -367,16 +367,43 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     }
   });
 
-  test("unsupported, missing, and deduplicated cards work cleanly", () => {
-    const other = chatFileFromPath("model.bin", { size: 4200 });
-    const v1 = openViewer(other);
-    expect(textOf(v1.element)).toContain("can't be viewed here");
-    expect(textOf(v1.element)).toContain("Save");
-    expect(textOf(v1.element)).toContain("Share");
-    // Save and Share live in the page for unsupported files, not duplicated in the floating bar.
-    expect(v1.controls()).toEqual([]);
-    v1.dispose();
+  test("a file that can only be saved offers Save only where saving works", async () => {
+    const open = async (name: string, stat: () => { size: number }) => {
+      setChatFileSource({
+        async stat() { return { ...stat(), mime: "", version: "v1" }; },
+        async readRange() { throw new Error("not read"); },
+      });
+      const viewer = openViewer(chatFileFromPath(name));
+      await Bun.sleep(10);
+      const text = textOf(viewer.element);
+      const buttons = (viewer.element as unknown as FakeElement).all().filter(n => n.tagName === "button").map(n => n.textContent);
+      // Its buttons live in the page, not in the floating bar as well.
+      expect(viewer.controls()).toEqual([]);
+      viewer.dispose();
+      return { text, buttons };
+    };
+    const refuse = (message: string) => () => { throw new Error(message); };
+    try {
+      for (const [name, says] of [["model.bin", "This file (4.1 KB) can't be viewed here"], ["backup.tar.gz", "Save it to open it on your device"]] as const) {
+        const there = await open(name, () => ({ size: 4200 }));
+        expect(there.text).toContain(says);
+        expect(there.buttons).toEqual(["Save", "Share"]);
+        const huge = await open(name, () => ({ size: 101 * 1024 * 1024 }));
+        expect(huge.text).toContain("The limit for saving is 100.0 MB");
+        expect(huge.buttons).toEqual([]);
+        const offline = await open(name, refuse("The computer is not connected."));
+        expect(offline.buttons).toEqual(["Try again", "Save", "Share"]);
+      }
+      const refused = await open("model.bin", refuse("This file type is not supported for preview."));
+      expect(refused.text).toContain("can’t open, save or share this type of file");
+      expect(refused.buttons).toEqual([]);
+    } finally {
+      setChatFileSource(null);
+    }
+  });
 
+  test("missing and deduplicated cards work cleanly", () => {
+    const other = chatFileFromPath("model.bin", { size: 4200 });
     const thumb = thumbnail(chatFileFromPath("report.pdf", { exists: false }));
     expect(thumb.className).toContain("cf-thumb");
     const strip = renderChatFileCards([other, other], () => {});
@@ -385,7 +412,10 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
   });
 
   test("a file the server once missed opens as soon as it is there", async () => {
-    for (const name of ["notes.md", "clip.mp4", "model.bin"]) {
+    // One of every kind.
+    const names = ["shot.png", "plan.pdf", "table.xlsx", "letter.docx", "talk.pptx", "song.mp3", "clip.mp4", "page.html",
+      "notes.md", "files.zip", "backup.tar.gz", "dump.7z", "model.bin"];
+    for (const name of names) {
       let there = false;
       setChatFileSource({
         async stat() {
@@ -399,16 +429,17 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       const missing = "not on the agent’s machine";
       try {
         await Bun.sleep(10);
-        expect(textOf(viewer.element)).toContain(missing);
+        expect(`${name}: ${textOf(viewer.element)}`).toContain(missing);
+        expect(root.all().filter(n => n.tagName === "button" && !n.hidden).map(n => n.textContent)).toEqual([name === "page.html" ? "Reload" : "Try again"]);
         there = true;
-        const again = root.all().find(n => n.tagName === "button" && n.textContent === "Try again") as unknown as { onclick(): void };
+        const again = root.all().find(n => n.tagName === "button" && !n.hidden) as unknown as { onclick(): void };
         again.onclick();
         await Bun.sleep(20);
         expect(textOf(viewer.element)).not.toContain(missing);
         viewer.dispose();
         const later = openViewer(chatFileFromPath(name, { exists: false }));
         await Bun.sleep(20);
-        if (name !== "model.bin") expect(textOf(later.element)).not.toContain(missing);
+        expect(`${name}: ${textOf(later.element)}`).not.toContain(missing);
         later.dispose();
       } finally {
         setChatFileSource(null);

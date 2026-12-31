@@ -468,18 +468,21 @@ export async function loadFileBytes(
   return result;
 }
 
-/** Whether the agent's machine has `file`; throws when it did not say. A server that cannot tell without
+/** The size of `file` on the agent's machine; throws why it cannot be read. A server that cannot tell without
  *  reading it is asked to read it. */
-export async function chatFileIsThere(file: ChatFile): Promise<boolean> {
+export async function findChatFile(file: ChatFile): Promise<{ size: number }> {
   try {
-    await getChatFileSource().stat(file);
-    return true;
+    return await getChatFileSource().stat(file);
   } catch (err) {
-    if (errorText(err) === FILE_NOT_FOUND) return false;
     if (!isRangeUnsupportedError(err)) throw err;
   }
+  return loadFileBytes(file);
+}
+
+/** Whether the agent's machine has `file`; throws when it did not say. */
+export async function chatFileIsThere(file: ChatFile): Promise<boolean> {
   try {
-    await loadFileBytes(file);
+    await findChatFile(file);
     return true;
   } catch (err) {
     // Too large to show is there all the same.
