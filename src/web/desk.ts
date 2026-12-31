@@ -43,6 +43,7 @@ import { displaySize, fromBase64, toBase64 } from "./gramCompose";
 import { type FileChunk, IMAGE_PREVIEW_MAX_BYTES, MEDIA_PREVIEW_MAX_BYTES, readChunks, TEXT_PREVIEW_MAX_BYTES } from "./gramFiles";
 import { messageTooLong, ompHarness, orderedTopics, topicSendDelivery, topicsNotOffered, topicsProblem } from "../topicsModel";
 import { MAX_TERMINAL_INPUT_BYTES } from "../interactionModel";
+import { CHAT_POLL_FAST_MS, isDocumentHidden } from "../chatPoll";
 import { agentView, NO_MEMBER_TERMINAL, PEER_NOT_SHARED, setSharedAgents, setView, viewTarget, type GuestView } from "./view";
 
 import type { PlainService } from "./webBind";
@@ -50,6 +51,8 @@ type DeskFns = PlainService<typeof GoDesk>;
 
 /** desk_guest.go guestStatusPoll. */
 export const GUEST_STATUS_POLL_MS = 15_000;
+/** desk_guest.go guestStatusFastPoll: while the agent on screen works, where a list is no relay connect of its own. */
+export const GUEST_STATUS_FAST_POLL_MS = CHAT_POLL_FAST_MS;
 /** What the owner sees the browser as, where Go sends os.Hostname (AcceptGuestInvitation). */
 export const BROWSER_DEVICE = "Web browser";
 const ERR_SENDING = "a send is running"; // gramstore.ErrSending
@@ -1152,6 +1155,9 @@ export function createGuestDesk(env: DeskEnv) {
     void followToolRequests(l);
    }
    if (kicked) { kicked = false; continue; }
+   const open = mounted?.active === l ? mounted.paneID : null;
+   if (failure === null && l.transport.features.multiRequest && !isDocumentHidden()
+    && l.agents.some((a) => a.pane_id === open && a.agent_status === "working")) wait = GUEST_STATUS_FAST_POLL_MS;
    await new Promise<void>((resolve) => {
     const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); wake = null; resolve(); };
     const timer = setTimeout(done, wait);

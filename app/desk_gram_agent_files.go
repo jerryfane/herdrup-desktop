@@ -875,19 +875,14 @@ func (d *Desk) GramAgentFileSave(ctx context.Context, token, messageID, fallback
 		}
 		name = strings.TrimSpace(chunk.Name)
 	}
-	dest, err := d.saveDialog(reqCtx, gramstore.SafeFileName(name))
-	if err != nil || dest == "" {
-		return err
-	}
-	src, _, _, err := d.gramAgentFetchFile(reqCtx, l, messageID, nil)
-	if err != nil {
+	return d.saveFetched(reqCtx, name, func() (string, error) {
+		src, _, _, err := d.gramAgentFetchFile(reqCtx, l, messageID, nil)
 		var api *bridge.APIError
 		if errors.As(err, &api) {
-			return errors.New(api.Message)
+			err = errors.New(api.Message)
 		}
-		return err
-	}
-	return copyFileAtomic(src, dest)
+		return src, err
+	})
 }
 
 func (d *Desk) gramAgentCacheKey(l *link, messageID string) string {

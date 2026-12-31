@@ -134,8 +134,8 @@ function openClickedLink(event: Event): void {
  const link = (event.target as HTMLElement).closest("a");
  if (!link) return;
  event.preventDefault();
- const target = linkTarget(link);
- if (target) openLink(target);
+ // The cleaner takes away an address with a scheme it does not know (localhost:3000): that gets the notice too.
+ openLink(linkTarget(link));
 }
 
 function mermaid(): Promise<Mermaid> {

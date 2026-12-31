@@ -4,6 +4,8 @@ import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { DOCUMENT_SIZE_LIMITS, isOverPreviewLimit, isSecretFilePath, READ_ERRORS } from "./chatFilePolicy";
 import { inferMimeFromPath } from "./chatToolsModel";
 import { errorText } from "./errors";
+import { exportFile } from "./fileExport";
+import { isAndroidApp } from "./platform";
 
 export const RANGE_CHUNK_BYTES = 512 * 1024; // 512 KiB per range call (<= 1 MiB server cap)
 
@@ -574,7 +576,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = safeDownloadName(filename);
+  a.download = filename;
   a.rel = "noopener";
   a.style.display = "none";
   document.body.append(a);
@@ -611,7 +613,9 @@ async function readExportBlob(file: ChatFile, onProgress?: FileReadProgress): Pr
 export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob, onProgress?: FileReadProgress): Promise<void> {
   if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be saved.");
   const blob = data ? exportBlob(file, data) : await readExportBlob(file, onProgress);
-  triggerBlobDownload(blob, file.path || file.title);
+  const filename = safeDownloadName(file.path || file.title);
+  if (isAndroidApp()) await exportFile(blob, filename, false);
+  else triggerBlobDownload(blob, filename);
 }
 
 /** Keep a loaded preview in the click's user activation; never share a server path as text. */
@@ -619,6 +623,7 @@ export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob, on
   if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be shared.");
   const filename = safeDownloadName(file.path || file.title);
   const blob = data ? exportBlob(file, data) : await readExportBlob(file, onProgress);
+  if (isAndroidApp()) return exportFile(blob, filename, true);
   if (typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
     const files = [new File([blob], filename, { type: blob.type })];
     try {

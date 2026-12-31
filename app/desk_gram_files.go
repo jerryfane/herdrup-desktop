@@ -725,16 +725,12 @@ func (d *Desk) GramSaveFile(ctx context.Context, key string) error {
 			return err
 		}
 	}
-	dest, err := d.saveDialog(ctx, gramstore.SafeFileName(name))
-	if err != nil || dest == "" {
-		return err
-	}
-	if src == "" {
-		src, _, _, err = d.gramFetch(ctx, l, id, size)
-	}
-	if err == nil {
-		err = copyFileAtomic(src, dest)
-	}
+	err = d.saveFetched(ctx, name, func() (string, error) {
+		if src == "" {
+			src, _, _, err = d.gramFetch(ctx, l, id, size)
+		}
+		return src, err
+	})
 	if err != nil {
 		log.Printf("gram save %s: %v", key, err)
 		d.gramNote(l, gramFileError("save", err))

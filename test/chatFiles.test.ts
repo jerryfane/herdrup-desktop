@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Marked } from "marked";
 import { overPreviewLimit } from "../src/chatFilePolicy";
+import { decodeHtmlEntities } from "../src/chatReplyImage";
 import { attachReplyFileCards, chatFileFromPath, collectReplyChatFiles, FILE_LINKS, linkChatFiles, locateChatFile, setChatFileSource } from "../src/chatFiles";
 import { Desk } from "../src/mygo";
 import { hydrateVisualDirectives } from "../src/chatVisualBlocks";
@@ -281,7 +282,7 @@ test("every link to a file of the agent's machine opens, also one the app cannot
  const markdown = new Marked(FILE_LINKS);
  const click = (target: string) => {
   // As the chat writes it. The cleaner drops an address that begins like a scheme it does not know.
-  const href = /href="([^"]*)"/.exec(markdown.parseInline(`[it](<${target}>)`, { async: false }))![1]!;
+  const href = decodeHtmlEntities(/href="([^"]*)"/.exec(markdown.parseInline(`[it](<${target}>)`, { async: false }))![1]!);
   const root = doc.createElement("div"), a = doc.createElement("a"), opened: string[] = [];
   let external = 0;
   root.addEventListener("click", () => { external++; });
@@ -309,6 +310,9 @@ test("every link to a file of the agent's machine opens, also one the app cannot
  expect(click("file:///work/app.ts:42")).toEqual(opens("/work/app.ts", true));
  expect(click("server.log:3:7")).toEqual(opens("server.log"));
  expect(click("Makefile:12")).toEqual(opens("Makefile", true));
+ expect(click("file:///work/it&#39;s&#x20;new.md")).toEqual(opens("/work/it's new.md", true));
+ // Not rewritten to a wrong name: the click says why nothing opens.
+ expect(markdown.parseInline("[it](<file:///work/caf&eacute;.md>)")).toContain('href="file:///work/caf&eacute;.md"');
  expect(click("file:///work/50%25%20a%26b.ts")).toEqual(opens("/work/50% a&b.ts", true));
  expect(click("/work/report.pdf")).toEqual(opens("/work/report.pdf", true));
  for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "a@example.com", "javascript:x", "#top",

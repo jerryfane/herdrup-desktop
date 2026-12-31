@@ -436,6 +436,11 @@ type Desk struct {
 	// tests.
 	openDialog     func(ctx context.Context) ([]string, error)
 	saveDialog     func(ctx context.Context, name string) (string, error)
+	// On a phone a file made first is handed to the system (desk_export.go).
+	phone     bool
+	saveCopy  func(path, name string) error
+	shareFile func(path string) error
+	exports   exportRegistry
 	openPath       func(path string) error
 	writeClipboard func(text string)
 	// usage is the anonymous daily usage count (usage_ping.go). It sends
@@ -776,6 +781,7 @@ func newDesk(dir string) *Desk {
 		alert:       alertGroups,
 		failure:     alertAgentFailure,
 		openDialog:  mygoOpenDialog, saveDialog: mygoSaveDialog, openPath: mygoOpenPath, writeClipboard: mygoWriteText,
+		phone: onPhone(), saveCopy: mygoSaveCopy, shareFile: mygoShareFile,
 		presence:       newPresence(),
 		appUpdates:     newAppUpdates(),
 		appUpdateNudge: make(chan struct{}, 1),

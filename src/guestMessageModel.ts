@@ -196,8 +196,8 @@ export interface PromptSender {
 }
 
 /** Decides whether a user prompt sits on the right as the reader's own (returns null) or on the
- *  left with a face and header (returns PromptSender). Keeps the existing guest "me" rule
- *  (`author_name === viewer.me`). */
+ *  left with a face and header (returns PromptSender). A guest's own are those under their name,
+ *  but never an AI app's: a connection may carry the same name. */
 export function promptSender(
   viewer: Viewer,
   entry: Pick<Entry, "author" | "author_name" | "author_via">,
@@ -219,7 +219,7 @@ export function promptSender(
     const name = viewer.owner.trim() || "Owner";
     return { name, via: null, initial: initial(name) };
   }
-  if (rawName === viewer.me) return null;
+  if (!isMcp && rawName === viewer.me) return null;
   const name = rawName.trim() || "Guest";
   const via = isMcp ? "via AI app" : "via HerdrUp";
   return { name, via, initial: initial(name) };

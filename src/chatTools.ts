@@ -42,6 +42,7 @@ import { reconcileChildren } from "./motion";
 import type { Entry } from "./interactionModel";
 import { errorText } from "./errors";
 import { showToast } from "./notices";
+import { setBusy } from "./spinner";
 import { isAndroidApp } from "./platform";
 import "./chatTools.css";
 
@@ -1373,7 +1374,9 @@ export class ChatTools {
    (active.kind === "file" && !!active.viewer && active.viewer.controls().length > 0)
   );
   if (showTopShare) {
-   right.append(headerIconBtn("share", "Share", "share", () => this.shareActive(active)));
+   const share = headerIconBtn("share", "Share", "share", () => {});
+   this.showsWork(`${active.id}:share`, share, () => this.shareActive(active));
+   right.append(share);
   }
   const expandBtn = headerIconBtn(
    "size",
@@ -1436,17 +1439,37 @@ export class ChatTools {
   this.activateTab(next.id, { focus: false });
  }
 
- private shareActive(tab: Extract<PanelTab, { kind: "file" | "preview" }>) {
-  if (tab.kind === "file") {
-   setActiveChatFileToken(this.viewToken);
-   void shareChatFile(tab.file, tab.viewer?.getData?.()).catch(err => {
-    this.surfaceShareError(tab.file.title || tab.title, err);
-   });
-   return;
+ /** Save and Share of each tab that still run, with the button that shows it. */
+ private readonly working = new Map<string, HTMLButtonElement>();
+
+ /** `b` runs `press` and shows a spinner until it is done: a large file takes a while to arrive
+  *  before the system's own window opens. The bars are drawn anew meanwhile, so it goes by `key`. */
+ private showsWork(key: string, b: HTMLButtonElement, press: () => void | Promise<void>) {
+  if (this.working.has(key)) {
+   this.working.set(key, b);
+   setBusy(b, true);
   }
-  void this.sharePreviewTab(tab).catch(err => {
-   this.surfaceShareError(tab.title, err);
-  });
+  b.onclick = () => {
+   const work = press();
+   if (!(work instanceof Promise)) return;
+   this.working.set(key, b);
+   setBusy(b, true);
+   void work.finally(() => {
+    const shown = this.working.get(key);
+    this.working.delete(key);
+    if (shown) setBusy(shown, false);
+   });
+  };
+ }
+
+ private async shareActive(tab: Extract<PanelTab, { kind: "file" | "preview" }>): Promise<void> {
+  try {
+   if (tab.kind === "preview") return await this.sharePreviewTab(tab);
+   setActiveChatFileToken(this.viewToken);
+   await shareChatFile(tab.file, tab.viewer?.getData?.());
+  } catch (err) {
+   this.surfaceShareError((tab.kind === "file" && tab.file.title) || tab.title, err);
+  }
  }
 
  private async sharePreviewTab(tab: PreviewTab): Promise<void> {
@@ -1682,7 +1705,7 @@ export class ChatTools {
   return b;
  }
 
- private renderViewerControl(ctrl: ViewerControl): HTMLElement {
+ private renderViewerControl(ctrl: ViewerControl, tabId: string): HTMLElement {
   const icon = viewerControlIcon(ctrl);
   if (!icon && ctrl.value) {
    const readout = part("span", "panel-float-value", ctrl.value);
@@ -1717,7 +1740,7 @@ export class ChatTools {
   } else if (ctrl.label) {
    b.append(part("span", "panel-float-label", ctrl.label));
   }
-  b.onclick = () => ctrl.run();
+  this.showsWork(`${tabId}:${ctrl.id}`, b, () => ctrl.run());
   return b;
  }
 
@@ -1734,7 +1757,7 @@ export class ChatTools {
   if (active.kind === "file" || active.kind === "site") {
    const controls = active.viewer ? active.viewer.controls() : [];
    for (const ctrl of controls) {
-    items.push(this.renderViewerControl(ctrl));
+    items.push(this.renderViewerControl(ctrl, active.id));
    }
   } else if (active.kind === "preview") {
    const h = active.history;

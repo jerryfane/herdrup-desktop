@@ -451,6 +451,26 @@ func guestAvailability(err error) string {
 // menu key asks again at once (pollGuestStatus).
 const guestStatusPoll = 15 * time.Second
 
+// guestStatusFastPoll is the wait while the agent on screen works, as often
+// as its chat reads (src/chatPoll.ts CHAT_POLL_FAST_MS), so its page stops
+// saying "Working" soon after the answer. Only on a host with multi_request:
+// there a list is no relay connect of its own.
+const guestStatusFastPoll = 3 * time.Second
+
+// guestStatusWait is the wait after a list that l published.
+func (d *Desk) guestStatusWait(l *link) time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if v := d.interaction; v != nil && v.at.link == l && l.guest.Features().MultiRequest {
+		for _, a := range l.agents {
+			if a.PaneID == v.PaneID && a.AgentStatus == herdrapi.AgentStatusWorking {
+				return guestStatusFastPoll
+			}
+		}
+	}
+	return guestStatusPoll
+}
+
 // pollGuestStatus has a guest's status poll list the agent now; nothing for
 // the owner.
 func (l *link) pollGuestStatus() {
@@ -680,6 +700,9 @@ func (d *Desk) runGuest(ctx context.Context, l *link, fingerprint string) {
 				d.resolvePendingPushTap()
 				startToolWatch()
 			}
+		}
+		if err == nil {
+			wait = d.guestStatusWait(l)
 		}
 		select {
 		case <-ctx.Done():

@@ -10,6 +10,7 @@ import {
   shareChatFile,
   type ChatFileByteSource,
 } from "./chatFileReader";
+import { decodeHtmlEntities } from "./chatReplyImage";
 import type { MarkedExtension } from "marked";
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
@@ -81,7 +82,8 @@ export interface ViewerControl {
   id: string;
   label: string;
   icon: string;
-  run(): void;
+  /** Returns a promise when it takes a while (Save): its button shows a spinner until then. */
+  run(): void | Promise<void>;
   value?: string;
   disabled?: boolean;
 }
@@ -289,7 +291,6 @@ function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: bo
   rest = s.slice(3).replace(/\\/g, "/");
  } else {
   if (s.includes("\\")) return null;
-  if (s.startsWith("//")) return null;
   if (s.startsWith("/")) {
    prefix = "/";
    rest = s.slice(1);
@@ -342,7 +343,9 @@ export const FILE_LINKS: MarkedExtension = {
  renderer: {
   link(token) {
    if (!SCHEME_RE.test(token.href)) return false;
-   const href = token.href.replace(/&amp;/g, "&");
+   const href = decodeHtmlEntities(token.href);
+   // Any other name for a character (&eacute;) only the page itself can read.
+   if (/&[a-z][a-z0-9]*;/i.test(href)) return false;
    const path = normalizeFilePath(href, { allowBare: true, fromLink: true }) ?? otherLinkedPath(href);
    if (!path || WINDOWS_DRIVE_RE.test(path)) return false;
    // Encoded, so that neither a character reference (&#47;) nor a backslash can turn the path into another address.

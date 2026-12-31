@@ -536,6 +536,8 @@
  width: 32px;
  padding: 0;
 }
+/* At work, the spinner takes the icon's place. */
+.chat-tools :is(.panel-icon-btn, .panel-float-icon)[aria-busy="true"] > .tool-icon { display: none; }
 .chat-tools .panel-float-value {
  display: inline-flex;
  align-items: center;
