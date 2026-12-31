@@ -470,13 +470,13 @@ export async function loadFileBytes(
 
 /** The size of `file` on the agent's machine; throws why it cannot be read. A server that cannot tell without
  *  reading it is asked to read it. */
-export async function findChatFile(file: ChatFile): Promise<{ size: number }> {
+export async function findChatFile(file: ChatFile, signal?: AbortSignal): Promise<{ size: number }> {
   try {
-    return await getChatFileSource().stat(file);
+    return await getChatFileSource().stat(file, signal);
   } catch (err) {
     if (!isRangeUnsupportedError(err)) throw err;
   }
-  return loadFileBytes(file);
+  return loadFileBytes(file, signal);
 }
 
 /** Whether the agent's machine has `file`; throws when it did not say. */

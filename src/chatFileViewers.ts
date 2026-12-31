@@ -1212,20 +1212,21 @@ function createTextViewer(file: ChatFile): ChatFileViewer {
 /** For a file that can only be saved: whether it is there, and can be saved, is asked before anything is offered. */
 function createSaveOnlyViewer(file: ChatFile, cls: string, title: string, message: (size: number) => string): ChatFileViewer {
   const root = el("div", `cf-viewer ${cls}`);
-  let disposed = false;
+  const abort = new AbortController();
   let loadSeq = 0;
-  const { onSave, onShare } = makeFileActions(root, file, () => getCachedFileBytes(file)?.bytes);
+  // Nothing of the file is shown, so each Save reads what is there now: the agent may have written it anew.
+  const { onSave, onShare } = makeFileActions(root, file, () => undefined);
 
   const load = async () => {
     const seq = ++loadSeq;
     renderMessageState(root, "", "Opening file…");
     try {
-      const found = await findChatFile(file);
-      if (disposed || seq !== loadSeq) return;
+      const found = await findChatFile(file, abort.signal);
+      if (abort.signal.aborted || seq !== loadSeq) return;
       if (found.size > SAVE_SIZE_LIMIT) throw new FileSizeLimitError(SAVE_SIZE_LIMIT, found.size);
       renderMessageState(root, title, message(found.size), onSave, onShare);
     } catch (err) {
-      if (disposed || seq !== loadSeq) return;
+      if (abort.signal.aborted || seq !== loadSeq) return;
       renderViewerError(root, "This file could not be opened. You can still save it.", err, { onRetry: () => { void load(); }, onSave, onShare });
     }
   };
@@ -1235,7 +1236,7 @@ function createSaveOnlyViewer(file: ChatFile, cls: string, title: string, messag
     element: root,
     controls: () => [],
     onControlsChanged() {},
-    dispose() { disposed = true; root.replaceChildren(); },
+    dispose() { abort.abort(); root.replaceChildren(); },
   };
 }
 

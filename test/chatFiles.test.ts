@@ -275,6 +275,33 @@ test("a tree file's card shows the file where it is, once", async () => {
  }
 });
 
+test("every link to a file of the agent's machine opens, also one the app cannot show", () => {
+ const doc = new StdDocument();
+ const click = (href: string) => {
+  const root = doc.createElement("div"), a = doc.createElement("a"), opened: string[] = [];
+  let external = 0;
+  root.addEventListener("click", () => { external++; });
+  a.setAttribute("href", href);
+  a.appendChild(doc.createTextNode("it"));
+  root.appendChild(a);
+  linkChatFiles(root as unknown as HTMLElement, path => opened.push(path));
+  a.click();
+  // Only a file the app can show gets a card under the reply.
+  return { opened, external, card: a.getAttribute("data-file-path") !== null };
+ };
+ const opens = (path: string, card = false) => ({ opened: [path], external: 0, card });
+ expect(click("/work/model.bin")).toEqual(opens("/work/model.bin"));
+ expect(click("file:///work/my%20model.bin#top")).toEqual(opens("/work/my model.bin"));
+ expect(click("old.doc")).toEqual(opens("old.doc"));
+ expect(click("build/")).toEqual(opens("build/"));
+ expect(click("../other/model.bin")).toEqual(opens("../other/model.bin"));
+ expect(click(".env")).toEqual(opens(".env"));
+ expect(click("/work/report.pdf")).toEqual(opens("/work/report.pdf", true));
+ for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "javascript:x", "#top"]) {
+  expect([href, click(href)]).toEqual([href, { opened: [], external: 1, card: false }]);
+ }
+});
+
 test("linkChatFiles decorates filenames, inline code, and local anchors while preserving text, code copy, and external links", () => {
  const doc = new StdDocument();
  const root = doc.createElement("div");

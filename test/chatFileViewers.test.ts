@@ -394,10 +394,57 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
         const offline = await open(name, refuse("The computer is not connected."));
         expect(offline.buttons).toEqual(["Try again", "Save", "Share"]);
       }
-      const refused = await open("model.bin", refuse("This file type is not supported for preview."));
-      expect(refused.text).toContain("can’t open, save or share this type of file");
-      expect(refused.buttons).toEqual([]);
+      for (const [why, says] of [
+        ["This file type is not supported for preview.", "can’t open, save or share this type of file"],
+        ["Only regular files can be previewed.", "This is a folder or a special file"],
+        ["Path traversal is not allowed.", "a path with “..” in it"],
+        ["Home-relative paths are not supported; use a workspace or absolute path.", "a path that starts with “~”"],
+        ["Invalid file path.", "can’t open this path"],
+      ] as const) {
+        const refused = await open("model.bin", refuse(why));
+        expect(refused.text).toContain(says);
+        expect(refused.buttons).toEqual([]);
+      }
     } finally {
+      setChatFileSource(null);
+    }
+  });
+
+  test("Save writes the file as it is now, also after the agent wrote it anew", async () => {
+    const { createObjectURL, revokeObjectURL } = URL;
+    const saved: Blob[] = [];
+    URL.createObjectURL = ((blob: Blob) => { saved.push(blob); return "blob:saved"; }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = () => {};
+    try {
+      for (const name of ["dist.tar.gz", "dump.7z", "model.bin"]) {
+        let bytes = new TextEncoder().encode("old build"), version = "v1";
+        setChatFileSource({
+          async stat() { return { size: bytes.length, mime: "", version }; },
+          async readRange(_file, offset, length) {
+            return { bytes: bytes.slice(offset, offset + length), size: bytes.length, eof: offset + length >= bytes.length, version };
+          },
+        });
+        saved.length = 0;
+        const file = chatFileFromPath(name, { paneId: "p1", hostId: "h1" });
+        const save = async (viewer: ReturnType<typeof openViewer>) => {
+          await Bun.sleep(10);
+          pressIn(viewer.element as unknown as FakeElement, "Save");
+          await Bun.sleep(20);
+        };
+        const viewer = openViewer(file);
+        await save(viewer);
+        bytes = new TextEncoder().encode("a new, longer build");
+        version = "v2";
+        await save(viewer);
+        viewer.dispose();
+        const again = openViewer(file);
+        await save(again);
+        again.dispose();
+        expect([name, ...await Promise.all(saved.map(b => b.text()))]).toEqual([name, "old build", "a new, longer build", "a new, longer build"]);
+      }
+    } finally {
+      URL.createObjectURL = createObjectURL;
+      URL.revokeObjectURL = revokeObjectURL;
       setChatFileSource(null);
     }
   });
