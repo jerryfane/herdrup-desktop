@@ -83,10 +83,11 @@ func TestStoppedPageOpensOnlyWhenAskedAgain(t *testing.T) {
 	root := t.TempDir()
 	d := newDesk(t.TempDir())
 	reader := &localDirPageReader{root: root}
-	open := func(entry string, asked bool) (string, error) {
-		h, err := d.registerPageForView("", "view", "pane", root, "", entry, reader, asked)
+	openOn := func(machine, entry string, asked bool) (string, error) {
+		h, err := d.registerPageForView("", "view", machine, "pane", root, "", entry, reader, asked)
 		return h.Token, err
 	}
+	open := func(entry string, asked bool) (string, error) { return openOn("one", entry, asked) }
 	closed, err := open("closed.html", false)
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +107,10 @@ func TestStoppedPageOpensOnlyWhenAskedAgain(t *testing.T) {
 	}
 	if _, err := open("closed.html", false); err != nil {
 		t.Errorf("a page closed before the freeze: %v", err)
+	}
+	// The same pane id and path on another machine is another page.
+	if _, err := openOn("two", "frozen.html", true); err != nil {
+		t.Errorf("a page that never ran there: %v", err)
 	}
 	for range 2 {
 		if _, err := open("frozen.html", false); !errors.Is(err, errPageStopped) {
@@ -127,7 +132,7 @@ func TestStoppedSiteOpensOnlyWhenAskedAgain(t *testing.T) {
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
 	d.setSiteBackend(herdr, nil)
 	open := func(asked bool) error {
-		_, err := d.SiteOpenTab(t.Context(), "w1:p1", site.ID, "mygo://app", asked)
+		_, err := d.SiteOpenTab(t.Context(), "w1:p1", site.ID, site.Port, "mygo://app", asked)
 		return err
 	}
 	if err := open(false); err != nil {
@@ -139,6 +144,14 @@ func TestStoppedSiteOpensOnlyWhenAskedAgain(t *testing.T) {
 		if err := open(false); !errors.Is(err, errPageStopped) {
 			t.Errorf("reopened by itself: err = %v, want errPageStopped", err)
 		}
+	}
+	stopped := site.ID
+	site = herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
+	if site.ID == stopped {
+		t.Fatal("the restarted server kept its id")
+	}
+	if err := open(false); !errors.Is(err, errPageStopped) {
+		t.Errorf("reopened by itself after its server restarted: err = %v, want errPageStopped", err)
 	}
 	if err := open(true); err != nil {
 		t.Errorf("reopened by the user: %v", err)

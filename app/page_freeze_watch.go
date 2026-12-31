@@ -39,9 +39,13 @@ const (
 
 var errPageStopped = errors.New("herdrup stopped responding while this was open, so it was stopped.")
 
-// embeddedContent names a page or a local site across a reload of the app. The
-// zero value is content the app never opens by itself.
-type embeddedContent struct{ pane, page, site string }
+// embeddedContent names a page or a local site across a reload of the app. Pane
+// ids repeat across machines. A site goes by its port: herdr gives it a new id
+// when its server restarts. The zero value is content the app never opens by itself.
+type embeddedContent struct {
+	machine, pane, page string
+	port                uint16
+}
 
 // embeddedGuard knows what runs inside the app's page: under its page token or
 // site tab, from its opening until the UI closes it. A page may run on after its

@@ -43,7 +43,7 @@ func TestDeskSiteProxyLifecycleAndValidation(t *testing.T) {
 		t.Fatalf("unexpected SiteList: %+v", listed)
 	}
 
-	handle, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app", false)
+	handle, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, 5173, "mygo://app", false)
 	if err != nil {
 		t.Fatalf("SiteOpenTab: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestDeskSiteOpenTabRejectsBadAppOrigin(t *testing.T) {
 	d.setSiteBackend(herdr, nil)
 
 	for _, bad := range []string{"*", "mygo://app; frame-ancestors *", "http://evil.com/path"} {
-		if h, err := d.SiteOpenTab(context.Background(), "w1:p1", site.ID, bad, false); err == nil {
+		if h, err := d.SiteOpenTab(context.Background(), "w1:p1", site.ID, 5173, bad, false); err == nil {
 			_ = d.SiteCloseTab(context.Background(), h.TabID)
 			t.Fatalf("SiteOpenTab accepted invalid appOrigin %q", bad)
 		}
@@ -118,7 +118,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Disconnect tears down active site proxy tabs and registered pages.
-	h1, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app", false)
+	h1, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, 5173, "mygo://app", false)
 	if err != nil {
 		t.Fatalf("SiteOpenTab: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 
 	// 2. Switching machine (replaceLinkLocked + retireDetached) tears down tabs and pages.
 	attachOwnerSiteView(d, "w1:p1", "w1:p1")
-	h2, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app", false)
+	h2, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, 5173, "mygo://app", false)
 	if err != nil {
 		t.Fatalf("SiteOpenTab 2: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 
 	// 3. Leaving a guest session tears down tabs and pages.
 	attachOwnerSiteView(d, "w1:p1", "w1:p1")
-	h3, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app", false)
+	h3, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, 5173, "mygo://app", false)
 	if err != nil {
 		t.Fatalf("SiteOpenTab 3: %v", err)
 	}
@@ -181,11 +181,11 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	d.mu.Lock()
 	d.interaction.cancel = func() {}
 	d.mu.Unlock()
-	h4, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, "mygo://app", false)
+	h4, err := d.SiteOpenTab(ctx, "w1:p1", site.ID, 5173, "mygo://app", false)
 	if err != nil {
 		t.Fatalf("SiteOpenTab 4: %v", err)
 	}
-	p4, err := d.registerPageForView("", "w1:p1", "w1:p1", "/work/shop", "/work/shop", "index.html", &blockingPageReader{data: []byte("ok")}, false)
+	p4, err := d.registerPageForView("", "w1:p1", "machine-1", "w1:p1", "/work/shop", "/work/shop", "index.html", &blockingPageReader{data: []byte("ok")}, false)
 	if err != nil {
 		t.Fatalf("registerPageForView: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestP2DeskSiteProxyBlocksGuestsAndFederatedAgents(t *testing.T) {
 	if _, err := dGuest.SiteOpenPort(ctx, "tok-guest", 5173); err == nil {
 		t.Fatal("guest SiteOpenPort succeeded, want error")
 	}
-	if _, err := dGuest.SiteOpenTab(ctx, "tok-guest", "site_1", "mygo://localhost", false); err == nil {
+	if _, err := dGuest.SiteOpenTab(ctx, "tok-guest", "site_1", 5173, "mygo://localhost", false); err == nil {
 		t.Fatal("guest SiteOpenTab succeeded, want error")
 	}
 	if _, err := dGuest.SiteOpenPublicTab("tok-guest", "https://example.org", "mygo://localhost"); err == nil {

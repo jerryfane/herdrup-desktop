@@ -67,7 +67,7 @@ func TestInteractivePageResumesUnderItsToken(t *testing.T) {
 	}
 	d := newDesk(t.TempDir())
 	reader := &localDirPageReader{root: root}
-	first, err := d.registerPageForView("", "view1", "pane", root, "", "index.html", reader, false)
+	first, err := d.registerPageForView("", "view1", "machine", "pane", root, "", "index.html", reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestInteractivePageResumesUnderItsToken(t *testing.T) {
 	if got := status(); got == http.StatusOK {
 		t.Fatal("a closed chat's page still reads files")
 	}
-	resumed, err := d.registerPageForView(first.Token, "view2", "pane", root, "", "index.html", reader, false)
+	resumed, err := d.registerPageForView(first.Token, "view2", "machine", "pane", root, "", "index.html", reader, false)
 	if err != nil || resumed.Token != first.Token {
 		t.Fatalf("resumed = %+v, %v; want token %s", resumed, err, first.Token)
 	}
@@ -152,7 +152,7 @@ func TestInteractivePageKnowsWhichLoadedFilesChanged(t *testing.T) {
 	write("live.json", "1")
 	d := newDesk(t.TempDir())
 	reader := &localDirPageReader{root: root}
-	page, err := d.registerPageForView("", "view1", "pane", root, "", "index.html", reader, false)
+	page, err := d.registerPageForView("", "view1", "machine", "pane", root, "", "index.html", reader, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestInteractivePageKnowsWhichLoadedFilesChanged(t *testing.T) {
 	changed := func() bool {
 		t.Helper()
 		d.closeSitesAndPagesForPane("view1", "pane")
-		if _, err := d.registerPageForView(page.Token, "view1", "pane", root, "", "index.html", reader, false); err != nil {
+		if _, err := d.registerPageForView(page.Token, "view1", "machine", "pane", root, "", "index.html", reader, false); err != nil {
 			t.Fatal(err)
 		}
 		reg, ok := d.lookupPage(page.Token)
