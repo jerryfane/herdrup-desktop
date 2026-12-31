@@ -615,19 +615,15 @@ async function readExportBlob(file: ChatFile, onProgress?: FileReadProgress): Pr
 async function exportFromMachine(file: ChatFile, name: string, share: boolean, onProgress?: FileReadProgress): Promise<boolean> {
   if (customSource) return false;
   const token = resolveChatFileToken(file);
-  try {
-    const { size } = await deskByteSource.stat(file);
-    if (size > SAVE_SIZE_LIMIT) throw overSaveLimit(size);
-  } catch (err) {
-    if (isRangeUnsupportedError(err)) return false;
-    throw err;
-  }
-  const key = `export:${file.path}`;
+  const key = onProgress ? `export:${file.path}` : "";
   const off = onProgress && events.chatFileProgress.on(ev => {
     if (ev.token === token && ev.key === key) onProgress(ev.done, ev.total);
   });
   try {
-    await Desk.exportChatFile(token, file.path, name, share);
+    await Desk.exportChatFile(token, file.path, name, share, key);
+  } catch (err) {
+    if (isRangeUnsupportedError(err)) return false;
+    throw err;
   } finally {
     off?.();
   }

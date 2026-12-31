@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 )
 
@@ -25,11 +25,15 @@ const (
 	maxExportBytes = 100 << 20
 	// A shared file is read by the other app after the sheet closed, at a time nobody reports.
 	exportKeep = time.Hour
-	// Ranges of one file read at a time, as many as the page reads.
-	exportReaders = 4
+	// Ranges of one file read at a time and their size, both as the page reads them: they share one
+	// connection, and each has chatFileTimeout to arrive on a slow one.
+	exportReaders    = 4
+	exportRangeBytes = 512 << 10
 )
 
-var errExportTooLarge = errors.New("This file is too large to save or share here.")
+func errExportTooLarge(size int64) error {
+	return fmt.Errorf("This file (%.1f MB) is too large to save or share here. The limit is %.1f MB.", float64(size)/(1<<20), float64(maxExportBytes)/(1<<20))
+}
 
 type exportRegistry struct {
 	mu   sync.Mutex
@@ -116,7 +120,7 @@ func (d *Desk) ExportWrite(id, dataBase64 string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.size+int64(len(data)) > maxExportBytes {
-		return errExportTooLarge
+		return errExportTooLarge(e.size + int64(len(data)))
 	}
 	n, err := e.file.Write(data)
 	e.size += int64(n)
@@ -150,17 +154,17 @@ func (d *Desk) ExportFinish(id string, share bool) error {
 
 // ExportChatFile saves or shares a file from the agent's machine without sending its bytes through
 // the page, which takes over a second for each MB on a phone. A file that changes meanwhile is read
-// once more from the start. Progress goes out under exportProgressKey.
-func (d *Desk) ExportChatFile(ctx context.Context, token, filePath, name string, share bool) error {
+// once more from the start. With a progressKey, progress goes out as chat-file:progress under that key.
+func (d *Desk) ExportChatFile(ctx context.Context, token, filePath, name string, share bool, progressKey string) error {
 	id, err := d.ExportStart(name)
 	if err != nil {
 		return err
 	}
 	file := d.exports.get(id).file
-	err = d.fetchChatFile(ctx, token, filePath, file)
+	err = d.fetchChatFile(ctx, token, filePath, file, progressKey)
 	if err != nil && err.Error() == "file_changed" {
 		if err = file.Truncate(0); err == nil {
-			err = d.fetchChatFile(ctx, token, filePath, file)
+			err = d.fetchChatFile(ctx, token, filePath, file, progressKey)
 		}
 	}
 	if err != nil {
@@ -170,16 +174,14 @@ func (d *Desk) ExportChatFile(ctx context.Context, token, filePath, name string,
 	return d.ExportFinish(id, share)
 }
 
-func exportProgressKey(filePath string) string { return "export:" + filePath }
-
 // fetchChatFile writes one version of the agent's file into file, several ranges at a time.
-func (d *Desk) fetchChatFile(ctx context.Context, token, filePath string, file *os.File) error {
+func (d *Desk) fetchChatFile(ctx context.Context, token, filePath string, file *os.File, progressKey string) error {
 	st, err := d.ChatFileStat(ctx, token, filePath)
 	if err != nil {
 		return err
 	}
 	if st.Size > maxExportBytes {
-		return errExportTooLarge
+		return errExportTooLarge(st.Size)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -190,16 +192,18 @@ func (d *Desk) fetchChatFile(ctx context.Context, token, filePath string, file *
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				from := next.Add(bridge.MaxReadRangeBytes) - bridge.MaxReadRangeBytes
+				from := next.Add(exportRangeBytes) - exportRangeBytes
 				if from >= st.Size {
 					return
 				}
-				to := min(from+bridge.MaxReadRangeBytes, st.Size)
+				to := min(from+exportRangeBytes, st.Size)
 				if err := d.fetchChatFileRange(ctx, token, filePath, st.Version, file, from, to); err != nil {
 					cancel(err)
 					return
 				}
-				emitChatFileProgressState(token, exportProgressKey(filePath), done.Add(to-from), st.Size, "downloading")
+				if progressKey != "" {
+					emitChatFileProgressState(token, progressKey, done.Add(to-from), st.Size, "downloading")
+				}
 			}
 		}()
 	}

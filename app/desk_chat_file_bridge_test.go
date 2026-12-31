@@ -231,25 +231,31 @@ func TestExportChatFileWritesOneVersionOfTheFile(t *testing.T) {
 		return err
 	}
 	ctx := context.Background()
-	if err := d.ExportChatFile(ctx, token, file, "../my report.pdf", false); err != nil || got != first || name != "my report.pdf" {
+	reads := 0
+	h.onRead = func() { reads++ }
+	if err := d.ExportChatFile(ctx, token, file, "../my report.pdf", false, ""); err != nil || got != first || name != "my report.pdf" {
 		t.Fatalf("saved %d bytes as %q, want %d: %v", len(got), name, len(first), err)
 	}
+	// The page's reads are 512 KiB. Larger ones would run out of time on a connection where the page still manages.
+	if want := len(first)/(512<<10) + 1; reads < want {
+		t.Fatalf("%d reads for %d bytes, want at least %d", reads, len(first), want)
+	}
 
-	reads := 0
+	reads = 0
 	h.onRead = func() {
 		if reads++; reads == 3 {
 			writeFile(t, file, second)
 		}
 	}
-	if err := d.ExportChatFile(ctx, token, file, "report.pdf", false); err != nil || got != second {
+	if err := d.ExportChatFile(ctx, token, file, "report.pdf", false, ""); err != nil || got != second {
 		t.Fatalf("changed on the way: %d bytes, want the new %d: %v", len(got), len(second), err)
 	}
 
 	got, h.onRead = "", nil
-	if err := os.Truncate(file, maxExportBytes+1); err != nil {
+	if err := os.Truncate(file, maxExportBytes+1<<20); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.ExportChatFile(ctx, token, file, "report.pdf", false); !errors.Is(err, errExportTooLarge) || got != "" {
+	if err := d.ExportChatFile(ctx, token, file, "report.pdf", false, ""); err == nil || !strings.Contains(err.Error(), "(101.0 MB) is too large to save or share here. The limit is 100.0 MB") || got != "" {
 		t.Fatalf("over the limit: %v, saved %d bytes", err, len(got))
 	}
 	if left, _ := os.ReadDir(exportRoot()); len(left) != 0 {
