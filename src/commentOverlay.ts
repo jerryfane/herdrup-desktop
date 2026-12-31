@@ -630,27 +630,26 @@ export class CommentOverlay {
 
   private positionPopover(localRect: RectTuple): void {
     // Anchor cleanly beside the highlighted region if room on the right;
-    // otherwise place below (or above if near bottom) so it never covers the selection.
+    // otherwise place below (or above if near bottom) so it doesn't cover the selection.
+    // A zoom can carry the selection out of view: the box and its text always stay inside.
     const containerW = this.desc.container.clientWidth || 640;
     const containerH = this.desc.container.clientHeight || 480;
     const popW = 296;
     const popH = 128;
+    const within = (value: number, size: number, room: number) => Math.max(12, Math.min(room - size - 12, value));
     const rightSpace = containerW - (localRect.x + localRect.w + 12);
     let left: number;
     let top: number;
     if (rightSpace >= popW + 12) {
       left = localRect.x + localRect.w + 12;
-      top = Math.max(12, Math.min(containerH - popH - 12, localRect.y));
+      top = localRect.y;
     } else {
-      left = Math.max(12, Math.min(containerW - popW - 12, localRect.x));
+      left = localRect.x;
       const belowTop = localRect.y + localRect.h + 10;
-      top =
-        belowTop + popH + 12 <= containerH
-          ? belowTop
-          : Math.max(12, localRect.y - popH - 10);
+      top = belowTop + popH + 12 <= containerH ? belowTop : localRect.y - popH - 10;
     }
-    this.popoverEl.style.left = `${Math.round(left)}px`;
-    this.popoverEl.style.top = `${Math.round(top)}px`;
+    this.popoverEl.style.left = `${Math.round(within(left, popW, containerW))}px`;
+    this.popoverEl.style.top = `${Math.round(within(top, popH, containerH))}px`;
   }
 
   private async sendCurrentDrafts(): Promise<void> {
