@@ -224,7 +224,7 @@ func interactivePageContentRulesJSON() string {
 var pageHardeningScript = `<script>(function(){` +
 	pageguard.GuardJS +
 	pageguard.PickerJS +
-	`__herdrupInstallPicker();` +
+	`__herdrupInstallPicker("*");` +
 	`function send(m){try{if(window.parent&&window.parent!==window){window.parent.postMessage(m,"*");}}catch(_){}}` +
 	`var lastH=0;` +
 	`function reportH(){try{var d=document.documentElement;var b=document.body;var h=Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);if(h>0&&h!==lastH){lastH=h;send({__herdrupPage:1,type:"height",height:h});}}catch(_){}}` +

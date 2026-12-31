@@ -1760,8 +1760,6 @@ window.addEventListener("message",function(ev){
   history.back();
   return;
  }
- if(d.type!=="herdrup-pick-query"||typeof d.nonce!=="string")return;
- window.parent.postMessage(__herdrupPickReply(d),ev.origin);
 });
 function reportNav(kind){
  try{
@@ -1785,7 +1783,7 @@ if(typeof origReplace==="function"){
 window.addEventListener("popstate",function(){reportNav("pop");});
 window.addEventListener("hashchange",function(){reportNav("hash");});
 reportNav("load");
-__herdrupReportScroll(APP_ORIGIN);
+__herdrupInstallPicker(APP_ORIGIN);
 })();</script>`, scriptNonce, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON), loadID, pageguard.PickerJS)
 	return []byte(script)
 }

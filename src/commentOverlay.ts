@@ -78,7 +78,7 @@ export class CommentOverlay {
   private drafts: CommentDraftItem[] = [];
   private nextId = 1;
   private activeTarget: CommentTarget | null = null;
-  /** The opened file, unless the page followed a link to another one. */
+  /** The opened file. For a page only once it answered that it still shows that file: a linked text or picture never answers. */
   private activeFilePath: string | undefined;
   private activeLocalRect: RectTuple | null = null;
   /** The media itself, not its element: a PDF's zoom replaces the canvas under an open comment. */
@@ -517,7 +517,7 @@ export class CommentOverlay {
         this.activeTarget = buildImageCommentTarget({ normalizedRect });
       }
     }
-    this.activeFilePath = this.desc.filePath;
+    this.activeFilePath = this.desc.kind === "page" ? undefined : this.desc.filePath;
 
     this.activeLocalRect = localRect;
     this.activePart = part;
