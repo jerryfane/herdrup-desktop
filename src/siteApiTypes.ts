@@ -87,7 +87,8 @@ export interface SiteBrowserBackend {
   platform(): RuntimePlatformKind;
   listSites(paneId: string): Promise<SiteListResult>;
   openPort(paneId: string, port: number): Promise<SiteOpenPortResult>;
-  openTab(paneId: string, siteId: string, appOrigin: string): Promise<SiteTabHandle>;
+  /** `asked`: the user asked for it, which alone opens a site again that was stopped for holding the app. */
+  openTab(paneId: string, siteId: string, appOrigin: string, asked: boolean): Promise<SiteTabHandle>;
   /** Renews a single-use start URL on the same TabProxy (never closes the tab). */
   navigateTab(tabId: string, path: string): Promise<string>;
   closeTab(tabId: string): Promise<void>;

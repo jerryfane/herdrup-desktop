@@ -169,9 +169,9 @@ function createDefaultBackend(): SiteBrowserBackend {
       }
       throw new Error("Local port access requires the Herdrup desktop or mobile app.");
     },
-    async openTab(tokenOrPaneId: string, siteId: string, appOrigin: string) {
+    async openTab(tokenOrPaneId: string, siteId: string, appOrigin: string, asked: boolean) {
       if (isNative) {
-        return (await Desk.siteOpenTab(tokenOrPaneId, siteId, appOrigin)) as unknown as SiteTabHandle;
+        return (await Desk.siteOpenTab(tokenOrPaneId, siteId, appOrigin, asked)) as unknown as SiteTabHandle;
       }
       throw new Error("Live local sites require the Herdrup desktop or mobile app.");
     },
@@ -799,7 +799,8 @@ export function openSiteTab(
   const openSite = async (
     targetSite: SiteInfo | URL,
     initialPath = "/",
-    openOpts?: { preserveHistory?: boolean },
+    // asked: a press or an address of the user, not a site list or the agent.
+    openOpts?: { preserveHistory?: boolean; asked?: boolean },
   ) => {
     if (disposed) return;
     const seq = ++openSeq;
@@ -827,7 +828,7 @@ export function openSiteTab(
       try {
         const handle = targetSite instanceof URL
           ? await backend.openPublicTab(paneId, targetSite.origin, appOrigin)
-          : await backend.openTab(paneId, targetSite.id, appOrigin);
+          : await backend.openTab(paneId, targetSite.id, appOrigin, openOpts?.asked ?? false);
         if (disposed || openSeq !== seq || activeSiteStopped) {
           if (openSeq === seq) openingSite = null;
           try {
@@ -856,7 +857,7 @@ export function openSiteTab(
         const msg = err instanceof Error ? err.message : "Could not open site.";
         showStatus("Couldn't open site", msg, {
           label: "Try again",
-          run: () => void openSite(targetSite, cleanPath, openOpts),
+          run: () => void openSite(targetSite, cleanPath, { ...openOpts, asked: true }),
         }, targetSite instanceof URL ? outsideAction() : undefined);
       }
     };
@@ -992,7 +993,7 @@ export function openSiteTab(
       void openSite(new URL(publicOrigin), currentVisitedPath());
       return;
     }
-    void refreshSites();
+    void refreshSites(true);
   };
 
   const historyChanged = () => {
@@ -1103,7 +1104,7 @@ export function openSiteTab(
     );
   };
 
-  const submitAddress = async (raw: string) => {
+  const submitAddress = async (raw: string, asked = false) => {
     const parsed = parseAddressInput(raw);
     if (parsed.kind === "invalid") {
       showStatus("Invalid address", parsed.reason);
@@ -1145,7 +1146,7 @@ export function openSiteTab(
         sites = [...sites, opened.site];
         renderSiteSelect();
       }
-      await openSite(opened.site, parsed.path);
+      await openSite(opened.site, parsed.path, { asked });
     } catch (err) {
       if (disposed || seq !== openSeq) return;
       const msg = err instanceof Error ? err.message : "Port could not be opened.";
@@ -1198,6 +1199,7 @@ export function openSiteTab(
     exact: SiteInfo,
     preserveHistory: boolean,
     targetPath: string,
+    asked: boolean,
   ) => {
     activeSite = exact;
     const wasStopped = activeSiteStopped;
@@ -1221,7 +1223,7 @@ export function openSiteTab(
     await openSite(
       exact,
       preserveHistory ? targetPath : "/",
-      preserveHistory ? { preserveHistory: true } : undefined,
+      { preserveHistory, asked },
     );
   };
 
@@ -1240,12 +1242,12 @@ export function openSiteTab(
       }
       const exact = sites.find((s) => s.id === target.id);
       if (exact) {
-        await resumeOrOpenSite(exact, true, targetPath);
+        await resumeOrOpenSite(exact, true, targetPath, true);
         return;
       }
       const samePort = sites.find((s) => s.port === target.port);
       if (samePort) {
-        await openSite(samePort, targetPath, { preserveHistory: true });
+        await openSite(samePort, targetPath, { preserveHistory: true, asked: true });
         return;
       }
       renderSiteSelect();
@@ -1297,7 +1299,7 @@ export function openSiteTab(
     showStatus(title, "It runs on the agent’s computer, which a web browser can’t reach. The Herdrup desktop or mobile app can show it.");
   };
 
-  const showIdleOrOpenSite = async () => {
+  const showIdleOrOpenSite = async (asked = false) => {
     // A site announcement must not replace an address the user just approved.
     if (publicOrigin || pendingPort === openSeq) return;
     if (needsApp) {
@@ -1307,7 +1309,7 @@ export function openSiteTab(
     if (activeSite) {
       const exact = sites.find((s) => s.id === activeSite!.id);
       if (exact) {
-        await resumeOrOpenSite(exact, activeSiteStopped, currentVisitedPath());
+        await resumeOrOpenSite(exact, activeSiteStopped, currentVisitedPath(), asked);
         return;
       }
       // The currently open site stopped (even if other sites still run):
@@ -1323,10 +1325,10 @@ export function openSiteTab(
       return;
     }
     const chosen = sites.find((s) => s.id === selectedSiteId) ?? sites[0]!;
-    await openSite(chosen);
+    await openSite(chosen, "/", { asked });
   };
 
-  const refreshSites = async () => {
+  const refreshSites = async (asked = false) => {
     if (disposed) return;
     const seq = ++listSeq;
     try {
@@ -1382,7 +1384,7 @@ export function openSiteTab(
               label: "Open",
               run: () => {
                 awaitingAgentConsent = false;
-                void submitAddress(reqUrl);
+                void submitAddress(reqUrl, true);
               },
             },
             {
@@ -1401,13 +1403,13 @@ export function openSiteTab(
       if (awaitingAgentConsent) {
         return;
       }
-      await showIdleOrOpenSite();
+      await showIdleOrOpenSite(asked);
     } catch (err) {
       if (disposed || listSeq !== seq || publicOrigin || pendingPort === openSeq) return;
       const msg = err instanceof Error ? err.message : "Could not list sites.";
       showStatus("Sites unavailable", msg, {
         label: "Retry",
-        run: () => void refreshSites(),
+        run: () => void refreshSites(true),
       });
     }
   };
@@ -1497,7 +1499,7 @@ export function openSiteTab(
 
   siteSelect.addEventListener("change", () => {
     const target = sites.find((s) => s.id === siteSelect.value);
-    if (target) void openSite(target);
+    if (target) void openSite(target, "/", { asked: true });
   });
 
   addrForm.addEventListener("submit", (ev) => {
@@ -1505,7 +1507,7 @@ export function openSiteTab(
     addrInput.blur();
     pendingInitialUrl = "";
     awaitingAgentConsent = false;
-    void submitAddress(addrInput.value);
+    void submitAddress(addrInput.value, true);
   });
 
   viewportFrame.append(statusCard);

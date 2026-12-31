@@ -1600,7 +1600,7 @@ export function createGuestDesk(env: DeskEnv) {
    throw new Error("Local port access requires the Herdrup desktop or mobile app.");
   },
 
-  async siteOpenTab(_token: string, _siteID: string, _appOrigin: string): Promise<TabHandle> {
+  async siteOpenTab(_token: string, _siteID: string, _appOrigin: string, _asked: boolean): Promise<TabHandle> {
    throw new Error("Live local sites require the Herdrup desktop or mobile app.");
   },
 

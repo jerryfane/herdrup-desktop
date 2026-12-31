@@ -426,6 +426,8 @@ type Desk struct {
 	media mediaRegistry
 	// pages serves sandboxed interactive agent HTML pages over herdrup-page://<tok>/.
 	pages pageRegistry
+	// embedded guards the app against what runs in its page (page_freeze_watch.go).
+	embedded embeddedGuard
 	// previewCancels tracks in-flight preview downloads so the UI can cancel them.
 	previewCancels previewCancelRegistry
 	// The system's file dialogs, opener and clipboard (mygo), replaced in

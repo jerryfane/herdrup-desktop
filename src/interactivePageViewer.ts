@@ -29,14 +29,15 @@ export interface InteractivePageHandle {
 }
 
 export interface DesktopPageBridge {
-  openInteractivePage(viewToken: string, filePath: string): Promise<InteractivePageHandle>;
+  /** `asked`: the user asked for it, which alone opens a page again that was stopped for holding the app. */
+  openInteractivePage(viewToken: string, filePath: string, asked: boolean): Promise<InteractivePageHandle>;
   resumeInteractivePage(viewToken: string, filePath: string, pageToken: string): Promise<InteractivePageHandle>;
   closeInteractivePage(token: string): Promise<void>;
 }
 
 function defaultDesktopBridge(): DesktopPageBridge {
   return {
-    openInteractivePage: (viewToken, filePath) => Desk.openInteractivePage(viewToken, filePath),
+    openInteractivePage: (viewToken, filePath, asked) => Desk.openInteractivePage(viewToken, filePath, asked),
     resumeInteractivePage: (viewToken, filePath, pageToken) => Desk.resumeInteractivePage(viewToken, filePath, pageToken),
     closeInteractivePage: (token) => Desk.closeInteractivePage(token),
   };
@@ -250,7 +251,7 @@ export function openInteractivePageViewer(
     options.onPageMessage?.(msg);
   }
 
-  async function loadPage() {
+  async function loadPage(asked = false) {
     if (disposed || accessDenied) return;
     const seq = ++loadSeq;
     teardownFrame();
@@ -285,7 +286,7 @@ export function openInteractivePageViewer(
         viewport.append(activeFrame);
         armRunawayTimer();
       } else {
-        const handle = await bridge.openInteractivePage(viewToken, file.path);
+        const handle = await bridge.openInteractivePage(viewToken, file.path, asked);
         if (disposed || stopped || seq !== loadSeq) {
           void bridge.closeInteractivePage(handle.token).catch(() => {});
           return;
@@ -388,7 +389,7 @@ export function openInteractivePageViewer(
   };
 
   bannerReload.onclick = () => {
-    void loadPage();
+    void loadPage(true);
   };
 
   const syncNarrowPanel = () => {
@@ -436,7 +437,7 @@ export function openInteractivePageViewer(
           icon: "arrow.clockwise",
           disabled: loading,
           run: () => {
-            void loadPage();
+            void loadPage(true);
           },
         },
         {
