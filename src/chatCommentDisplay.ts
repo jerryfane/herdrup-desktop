@@ -48,6 +48,28 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The iPhone and iPad app writes every comment as one line, also a single one (HerdrKit CommentFormat.swift). */
+function parsePhoneCommentTexts(
+ body: string,
+ items: readonly Omit<ParsedCommentItem, "comment">[],
+): string[] | null {
+ const header = items.length === 1 ? "Please update the item below:\n\n" : MULTI_HEADER;
+ if (!body.startsWith(header)) return null;
+ const lines = body.slice(header.length).split("\n");
+ if (lines.length !== items.length) return null;
+ const comments: string[] = [];
+ for (let i = 0; i < items.length; i++) {
+  const prefix = `${i + 1}. `;
+  const suffix = ` (attached: ${items[i]!.attachment})`;
+  const line = lines[i]!;
+  if (!line.startsWith(prefix) || !line.endsWith(suffix)) return null;
+  const comment = line.slice(prefix.length, -suffix.length).trim();
+  if (!comment) return null;
+  comments.push(comment);
+ }
+ return comments;
+}
+
 function isRectTuple(value: unknown): value is [number, number, number, number] {
  return Array.isArray(value)
   && value.length === 4
@@ -183,7 +205,9 @@ export function parseCommentPrompt(raw: string): ParsedCommentPrompt | null {
   if (entry.id !== i + 1) return null;
   const kind = entry.kind;
   if (kind !== "image" && kind !== "pdf" && kind !== "page") return null;
-  if (!isRectTuple(entry.rect)) return null;
+  // The iPhone and iPad app names the place in a file `normalized_rect`.
+  const rect = kind === "page" ? entry.rect : entry.rect ?? entry.normalized_rect;
+  if (!isRectTuple(rect)) return null;
 
   const attachment = optionalString(entry.attachment);
   if (attachment === null) return null;
@@ -195,7 +219,7 @@ export function parseCommentPrompt(raw: string): ParsedCommentPrompt | null {
     id: i + 1,
     kind,
     ...(filePath ? { filePath } : {}),
-    rect: entry.rect,
+    rect,
     ...(attachment ? { attachment } : {}),
    });
    continue;
@@ -212,7 +236,7 @@ export function parseCommentPrompt(raw: string): ParsedCommentPrompt | null {
     ...(filePath ? { filePath } : {}),
     page: entry.page,
     ...(selectedText ? { selectedText } : {}),
-    rect: entry.rect,
+    rect,
     ...(attachment ? { attachment } : {}),
    });
    continue;
@@ -242,7 +266,7 @@ export function parseCommentPrompt(raw: string): ParsedCommentPrompt | null {
    ...(role ? { role } : {}),
    ...(label ? { label } : {}),
    ...(textExcerpt ? { textExcerpt } : {}),
-   rect: entry.rect,
+   rect,
    ...(attachment ? { attachment } : {}),
   });
  }
@@ -258,11 +282,11 @@ export function parseCommentPrompt(raw: string): ParsedCommentPrompt | null {
   }
  }
 
- let comments: string[] | null;
- if (rawItems.length === 1) {
+ let comments = parsePhoneCommentTexts(humanBody, rawItems);
+ if (!comments && rawItems.length === 1) {
   const single = parseSingleCommentText(humanBody, rawItems[0]!.attachment);
   comments = single ? [single] : null;
- } else {
+ } else if (!comments) {
   comments = parseMultiCommentTexts(humanBody, rawItems);
  }
  if (!comments) return null;
