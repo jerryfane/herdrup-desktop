@@ -203,6 +203,16 @@ func (w freezeWatch) run(ctx context.Context) {
 	}
 }
 
+// waitForWindow returns once the thread that shows win ran. On Android that is the system's thread and
+// not the one of RunOnMain: only a call with an answer waits for it, and this one needs no page.
+func waitForWindow(win *mygo.Window) {
+	if runtime.GOOS == "android" {
+		win.Page().UserAgent()
+		return
+	}
+	mygo.RunOnMain(func() {})
+}
+
 // watchPageFreezes keeps win usable whatever an agent's page does. stopVoice
 // ends a recording whose page has gone.
 func (d *Desk) watchPageFreezes(win *mygo.Window, stopVoice func()) {
@@ -226,7 +236,7 @@ func (d *Desk) watchPageFreezes(win *mygo.Window, stopVoice func()) {
 		every: freezeWatchEvery, confirmWithin: freezeConfirmWithin, limit: freezeWatchLimit,
 		atRisk: d.embedded.anyRunning,
 		probe:  func(ctx context.Context) { _, _ = win.Page().EvalContext(ctx, "1") },
-		ui:     func() { mygo.RunOnMain(func() {}) },
+		ui:     func() { waitForWindow(win) },
 		end: func() {
 			log.Printf("page: no answer for %s with an agent's page or site open; ending its web process", freezeWatchLimit*freezeWatchEvery)
 			if err := endWebProcess(win); err != nil {
