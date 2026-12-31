@@ -1,0 +1,162 @@
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/WebWindow.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/WebWindow.kt
+@@ -41,8 +41,8 @@
+ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicLong
+ 
+-class WebWindow(context: Context, c: CreateWindowCall) : HostWindow(context, c.id) {
+-    private val scrollToContainer = c.scrollToContainer && c.parent != 0L
++class WebWindow(context: Context, private val made: CreateWindowCall) : HostWindow(context, made.id) {
++    private val scrollToContainer = made.scrollToContainer && made.parent != 0L
+     private val frame: FrameLayout = object : FrameLayout(context) {
+         private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+         private val longPressMs = ViewConfiguration.getLongPressTimeout().toLong()
+@@ -132,19 +132,35 @@
+         }
+     }
+     override val view: View get() = frame
+-    val web = WebView(context)
++    var web = WebView(context)
++        private set
+     /** Whether the page slows down while it can't be seen: not with ThrottlingOff. */
+-    val throttles = !c.noBackgroundThrottling
+-    private val schemes = c.schemes.toSet()
++    val throttles = !made.noBackgroundThrottling
++    private val schemes = made.schemes.toSet()
+     private var scripts = ArrayList<ScriptHandler>()
+     private var defaultUA = ""
+-    private var suffix = c.userAgentSuffix
++    private var suffix = made.userAgentSuffix
++    // What a web view made after its process ended gets again.
++    private var scriptSources: Pair<List<String>, List<String>> = made.scripts to made.scriptFlags
++    private var background: Int? = null
++    private var loadAgain: (() -> Unit)? = null
+     private val ui = Handler(Looper.getMainLooper())
+     /** Whether the web view showed a page, which it keeps in a new Activity. */
+     var pageShown = false
+         private set
+ 
+     init {
++        // The web view's own background, which the bars around it take,
++        // until the app gives one.
++        val dark = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
++            android.content.res.Configuration.UI_MODE_NIGHT_YES
++        fill = if (dark) 0xFF121212.toInt() else android.graphics.Color.WHITE
++        setUp(FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
++    }
++
++    /** Gives web the window's settings and shows it. */
++    private fun setUp(place: ViewGroup.LayoutParams) {
++        val c = made
+         val s = web.settings
+         s.javaScriptEnabled = true
+         s.domStorageEnabled = true
+@@ -161,19 +177,15 @@
+         addBridge()
+         web.webViewClient = Client()
+         web.webChromeClient = Chrome()
+-        setScripts(c.scripts, c.scriptFlags)
++        setScripts(scriptSources.first, scriptSources.second)
+         // Only the app's own pages post bodies to its schemes: other sites keep the browser's own fetch and
+         // XMLHttpRequest, which some, as Google's sign-in, refuse to run without.
+         val origins = Schemes.origins(schemes)
+         if (origins.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+             WebViewCompat.addDocumentStartJavaScript(web, Schemes.bodyScript, origins)
+         }
+-        // The web view's own background, which the bars around it take,
+-        // until the app gives one.
+-        val dark = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+-            android.content.res.Configuration.UI_MODE_NIGHT_YES
+-        fill = if (dark) 0xFF121212.toInt() else android.graphics.Color.WHITE
+-        frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
++        background?.let { web.setBackgroundColor(it) }
++        frame.addView(web, place)
+         if (scrollToContainer) {
+             web.isVerticalScrollBarEnabled = false
+             web.overScrollMode = View.OVER_SCROLL_NEVER
+@@ -187,6 +199,29 @@
+         }
+     }
+ 
++    /** Puts a new web view in place of one whose process ended, which Android never uses again. reload loads its page. */
++    private fun replaceWeb() {
++        val old = web
++        val place = old.layoutParams
++        val agent = old.settings.userAgentString
++        val zoom = old.settings.textZoom
++        frame.removeView(old)
++        old.destroy()
++        scripts = ArrayList()
++        web = WebView(context)
++        setUp(place)
++        web.settings.userAgentString = agent
++        web.settings.textZoom = zoom
++    }
++
++    /** Ends the process that runs the page, also while the page answers nothing; false where Android can't. */
++    fun endProcess(): Boolean {
++        if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER) ||
++            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_TERMINATE)
++        ) return false
++        return WebViewCompat.getWebViewRenderProcess(web)?.terminate() == true
++    }
++
+     /** Lays the page out inside the system's bars and above the keyboard. */
+     override fun insetsChanged() {
+         val c = covered()
+@@ -199,6 +234,7 @@
+     }
+ 
+     override fun setBackground(argb: Int) {
++        background = argb
+         frame.setBackgroundColor(argb)
+         web.setBackgroundColor(argb)
+     }
+@@ -210,6 +246,7 @@
+     }
+ 
+     fun setScripts(sources: List<String>, flags: List<String>) {
++        scriptSources = sources to flags
+         for (h in scripts) h.remove()
+         scripts = ArrayList()
+         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+@@ -223,10 +260,18 @@
+     }
+ 
+     fun load(url: String) {
++        loadAgain = { web.loadUrl(url) }
+         web.loadUrl(url)
+     }
+ 
++    fun reload(ignoreCache: Boolean) {
++        if (ignoreCache) web.clearCache(false)
++        // A new web view (replaceWeb) has no page to reload yet.
++        if (web.url == null) loadAgain?.invoke() else web.reload()
++    }
++
+     fun loadHTML(html: String, base: String) {
++        loadAgain = { web.loadDataWithBaseURL(base.ifEmpty { null }, html, "text/html", "utf-8", null) }
+         web.loadDataWithBaseURL(base.ifEmpty { null }, html, "text/html", "utf-8", null)
+     }
+ 
+@@ -345,6 +390,7 @@
+         }
+ 
+         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
++            if (view === web) replaceWeb()
+             Go.send(Event.processGone(id, if (detail.didCrash()) "crashed" else "killed"))
+             return true
+         }
+@@ -386,6 +432,12 @@
+                     v.destroy()
+                     return true
+                 }
++
++                // Unanswered, Android ends the whole app.
++                override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
++                    v.destroy()
++                    return true
++                }
+             }
+             (msg.obj as WebView.WebViewTransport).webView = probe
+             msg.sendToTarget()

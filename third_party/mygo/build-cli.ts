@@ -17,6 +17,8 @@ import upstream from "./upstream.json";
 //     is present.
 //   - android-popup-menu-at-touch.patch: open a menu without a point where the screen was
 //     last touched; Android put it in the window's top left corner.
+//   - android-web-process-window.patch, android-web-process-host.patch: a window whose page's process
+//     ended gets a new web view, as Android never uses the old one again, and that process can be ended.
 const outArg = process.argv[2];
 if (!outArg) {
   throw new Error("Usage: bun run third_party/mygo/build-cli.ts <output-binary-path>");

@@ -1,0 +1,9 @@
+{
+  "mobile": {
+    "id": "webprocess",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "WebProcessPlugin"
+    }
+  }
+}

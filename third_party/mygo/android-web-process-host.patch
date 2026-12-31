@@ -1,0 +1,13 @@
+--- a/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
++++ b/internal/mobile/android/mygo/src/main/java/dev/mygo/HostImpl.kt
+@@ -561,9 +561,7 @@
+     override fun loadURL(c: LoadURLCall) { web(c.id)?.load(c.url) }
+     override fun loadHTML(c: LoadHTMLCall) { web(c.id)?.loadHTML(c.html, c.baseURL) }
+     override fun reload(c: ReloadCall) {
+-        val w = web(c.id) ?: return
+-        if (c.ignoreCache) w.web.clearCache(false)
+-        w.web.reload()
++        web(c.id)?.reload(c.ignoreCache)
+     }
+     override fun stopLoading(c: StopLoadingCall) { web(c.id)?.web?.stopLoading() }
+     override fun goBack(c: GoBackCall) { web(c.id)?.web?.goBack() }

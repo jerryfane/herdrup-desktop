@@ -56,7 +56,15 @@
       "sha256": "8a590fee633bbfc43126e5d73307f5b53ab676fc846bafabc48faf85f8d1ae73",
       "patches": [
         "android-notification-icon-host.patch",
-        "android-popup-menu-at-touch.patch"
+        "android-popup-menu-at-touch.patch",
+        "android-web-process-host.patch"
+      ]
+    },
+    {
+      "path": "internal/mobile/android/mygo/src/main/java/dev/mygo/WebWindow.kt",
+      "sha256": "22f739a16854cb26c6bab064b4d7e4ad1b04307f3ae686d36da7c470c4603a84",
+      "patches": [
+        "android-web-process-window.patch"
       ]
     },
     {
