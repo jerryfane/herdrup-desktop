@@ -83,16 +83,16 @@ func TestStoppedPageOpensOnlyWhenAskedAgain(t *testing.T) {
 	root := t.TempDir()
 	d := newDesk(t.TempDir())
 	reader := &localDirPageReader{root: root}
-	open := func(entry string) (string, error) {
-		h, err := d.registerPageForView("", "view", "pane", root, "", entry, reader)
+	open := func(entry string, asked bool) (string, error) {
+		h, err := d.registerPageForView("", "view", "pane", root, "", entry, reader, asked)
 		return h.Token, err
 	}
-	closed, err := open("closed.html")
+	closed, err := open("closed.html", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d.CloseInteractivePage(closed)
-	if _, err := open("frozen.html"); err != nil {
+	if _, err := open("frozen.html", false); err != nil {
 		t.Fatal(err)
 	}
 	// The page runs on after its connection ended.
@@ -100,20 +100,23 @@ func TestStoppedPageOpensOnlyWhenAskedAgain(t *testing.T) {
 	if !d.embedded.anyRunning() {
 		t.Fatal("a page that runs on is no longer watched")
 	}
-	if !d.embedded.recover(time.Now()) {
-		t.Fatal("the app didn't load again")
-	}
+	d.embedded.recover(time.Now())
 	if d.embedded.anyRunning() {
 		t.Fatal("pages still count as running in the new app page")
 	}
-	if _, err := open("closed.html"); err != nil {
+	if _, err := open("closed.html", false); err != nil {
 		t.Errorf("a page closed before the freeze: %v", err)
 	}
-	if _, err := open("frozen.html"); !errors.Is(err, errPageStopped) {
-		t.Errorf("reopened by itself: err = %v, want errPageStopped", err)
+	for range 2 {
+		if _, err := open("frozen.html", false); !errors.Is(err, errPageStopped) {
+			t.Errorf("reopened by itself: err = %v, want errPageStopped", err)
+		}
 	}
-	if _, err := open("frozen.html"); err != nil {
+	if _, err := open("frozen.html", true); err != nil {
 		t.Errorf("reopened by the user: %v", err)
+	}
+	if _, err := open("frozen.html", false); err != nil {
+		t.Errorf("opened by itself after the user did: %v", err)
 	}
 }
 
@@ -123,36 +126,45 @@ func TestStoppedSiteOpensOnlyWhenAskedAgain(t *testing.T) {
 	herdr := siteproxytest.NewFakeHerdr()
 	site := herdr.RegisterSite("w1:p1", 5173, "vite", "process_tree")
 	d.setSiteBackend(herdr, nil)
-	open := func() error {
-		_, err := d.SiteOpenTab(t.Context(), "w1:p1", site.ID, "mygo://app")
+	open := func(asked bool) error {
+		_, err := d.SiteOpenTab(t.Context(), "w1:p1", site.ID, "mygo://app", asked)
 		return err
 	}
-	if err := open(); err != nil {
+	if err := open(false); err != nil {
 		t.Fatal(err)
 	}
 	d.embedded.recover(time.Now())
 	d.closeSitesAndPages()
-	if err := open(); !errors.Is(err, errPageStopped) {
-		t.Errorf("reopened by itself: err = %v, want errPageStopped", err)
+	for range 2 {
+		if err := open(false); !errors.Is(err, errPageStopped) {
+			t.Errorf("reopened by itself: err = %v, want errPageStopped", err)
+		}
 	}
-	if err := open(); err != nil {
+	if err := open(true); err != nil {
 		t.Errorf("reopened by the user: %v", err)
 	}
 	d.closeSitesAndPages()
 }
 
-func TestRecoveryStopsRepeating(t *testing.T) {
+func TestRecoveryPausesOnlyWhenTheAppKeepsEnding(t *testing.T) {
 	var g embeddedGuard
 	now := time.Now()
-	for i := range maxPageRecoveries {
-		if !g.recover(now.Add(time.Duration(i) * time.Second)) {
-			t.Fatalf("recovery %d refused", i+1)
+	// The user opens a freezing page again and again: the app comes back each time.
+	for i := range 2 * maxPageRecoveries {
+		g.started("tab", embeddedContent{pane: "pane", page: "/a.html"})
+		if wait := g.recover(now.Add(time.Duration(i) * time.Second)); wait != 0 {
+			t.Fatalf("recovery %d with a page open waits %s", i+1, wait)
 		}
 	}
-	if g.recover(now.Add(10 * time.Second)) {
-		t.Error("the app loads again and again")
+	for i := range maxPageRecoveries {
+		if wait := g.recover(now.Add(time.Duration(i) * time.Second)); wait != 0 {
+			t.Fatalf("recovery %d waits %s", i+1, wait)
+		}
 	}
-	if !g.recover(now.Add(pageRecoveryWindow + time.Minute)) {
-		t.Error("an end long after the others isn't recovered")
+	if wait := g.recover(now.Add(10 * time.Second)); wait != pageRecoveryPause {
+		t.Errorf("the app loads again and again: wait = %s", wait)
+	}
+	if wait := g.recover(now.Add(pageRecoveryWindow + time.Minute)); wait != 0 {
+		t.Errorf("an end long after the others waits %s", wait)
 	}
 }

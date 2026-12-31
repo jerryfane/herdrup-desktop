@@ -30,9 +30,11 @@ const (
 	// window's own thread is known to run.
 	freezeConfirmWithin = 2 * time.Second
 
-	// More recoveries than this within the window would only repeat.
+	// An app page that ends this often within the window with nothing open in it
+	// is loaded again after a pause, not at once.
 	maxPageRecoveries  = 3
 	pageRecoveryWindow = 5 * time.Minute
+	pageRecoveryPause  = time.Minute
 )
 
 var errPageStopped = errors.New("herdrup stopped responding while this was open, so it was stopped.")
@@ -72,23 +74,46 @@ func (g *embeddedGuard) anyRunning() bool {
 	return len(g.running) > 0
 }
 
-// refuse returns errPageStopped the first time c opens after it was stopped,
-// which is the reopened panel; the next open is the user's.
-func (g *embeddedGuard) refuse(c embeddedContent) error {
+// mayOpen returns errPageStopped for stopped content until the user asks for
+// it: the panel, a site list and the agent open content by themselves.
+func (g *embeddedGuard) mayOpen(c embeddedContent, asked bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.stopped[c] {
 		return nil
 	}
+	if !asked {
+		return errPageStopped
+	}
 	delete(g.stopped, c)
-	return errPageStopped
+	return nil
 }
 
-// recover marks everything that ran as stopped and reports whether the app may
-// load again.
-func (g *embeddedGuard) recover(now time.Time) bool {
+// recover marks everything that ran as stopped and returns how long to wait
+// before the app loads again. An end with something open can't repeat by
+// itself, so only the others count.
+func (g *embeddedGuard) recover(now time.Time) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if len(g.running) > 0 {
+		g.stopRunning()
+		return 0
+	}
+	recent := g.recoveries[:0]
+	for _, t := range g.recoveries {
+		if now.Sub(t) < pageRecoveryWindow {
+			recent = append(recent, t)
+		}
+	}
+	g.recoveries = append(recent, now)
+	if len(g.recoveries) > maxPageRecoveries {
+		return pageRecoveryPause
+	}
+	return 0
+}
+
+// stopRunning needs mu.
+func (g *embeddedGuard) stopRunning() {
 	if g.stopped == nil {
 		g.stopped = make(map[embeddedContent]bool)
 	}
@@ -98,18 +123,6 @@ func (g *embeddedGuard) recover(now time.Time) bool {
 		}
 	}
 	clear(g.running)
-	recent := g.recoveries[:0]
-	for _, t := range g.recoveries {
-		if now.Sub(t) < pageRecoveryWindow {
-			recent = append(recent, t)
-		}
-	}
-	g.recoveries = recent
-	if len(recent) >= maxPageRecoveries {
-		return false
-	}
-	g.recoveries = append(g.recoveries, now)
-	return true
 }
 
 // freezeWatch is the page as the watch sees it.
@@ -188,19 +201,18 @@ func (d *Desk) watchPageFreezes(win *mygo.Window, stopVoice func()) {
 		return
 	}
 	win.Page().OnRenderProcessGone(func(reason string) {
-		if !d.embedded.recover(time.Now()) {
-			log.Printf("page: its web process ended again (%s); not loading it again", reason)
-			return
-		}
-		log.Printf("page: its web process ended (%s); loading the app again", reason)
+		wait := d.embedded.recover(time.Now())
+		log.Printf("page: its web process ended (%s); loading the app again in %s", reason, wait)
 		go func() {
 			stopVoice()
 			d.closeSitesAndPages()
+			time.Sleep(wait)
 			win.Page().Reload()
 		}()
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	win.OnClose(func(*mygo.CloseEvent) { cancel() })
+	// Not OnClose: the tray turns a close into a hide.
+	win.OnClosed(cancel)
 	go freezeWatch{
 		every: freezeWatchEvery, confirmWithin: freezeConfirmWithin, limit: freezeWatchLimit,
 		atRisk: d.embedded.anyRunning,

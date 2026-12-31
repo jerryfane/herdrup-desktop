@@ -607,12 +607,12 @@ func isBlockedPageRootDirForCwd(dir, cwd string) bool {
 }
 
 func (d *Desk) registerPage(rootDir, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
-	return d.registerPageForView("", "", "", rootDir, "", entryRel, reader)
+	return d.registerPageForView("", "", "", rootDir, "", entryRel, reader, false)
 }
 
 // registerPageForView registers a page under token, or under a fresh one when
 // token is empty. A known token keeps what its page has loaded.
-func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entryRel string, reader pageFileReader) (InteractivePageHandle, error) {
+func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entryRel string, reader pageFileReader, asked bool) (InteractivePageHandle, error) {
 	if isBlockedPageRootDirForCwd(rootDir, cwd) {
 		return InteractivePageHandle{}, errors.New("This page is in a protected folder and can't open here.")
 	}
@@ -621,7 +621,7 @@ func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entry
 	}
 	content := embeddedContent{pane: paneID, page: path.Join(normalizePagePath(rootDir), entryRel)}
 	if token == "" {
-		if err := d.embedded.refuse(content); err != nil {
+		if err := d.embedded.mayOpen(content, asked); err != nil {
 			return InteractivePageHandle{}, err
 		}
 		var raw [pageTokenByteCount]byte
@@ -670,8 +670,10 @@ func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entry
 
 // OpenInteractivePage registers an agent HTML page under a fresh 128-bit token
 // origin on herdrup-page://, pinned to the entry HTML file's parent directory.
-func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath string) (InteractivePageHandle, error) {
-	return d.openInteractivePage(ctx, viewToken, filePath, "")
+// asked: the user asked for it, which alone opens a page again that was stopped
+// for holding the app.
+func (d *Desk) OpenInteractivePage(ctx context.Context, viewToken, filePath string, asked bool) (InteractivePageHandle, error) {
+	return d.openInteractivePage(ctx, viewToken, filePath, "", asked)
 }
 
 // ResumeInteractivePage gives a page that kept running while its chat was closed
@@ -681,7 +683,7 @@ func (d *Desk) ResumeInteractivePage(ctx context.Context, viewToken, filePath, p
 	if !isPageToken(pageToken) {
 		return InteractivePageHandle{}, errors.New("This page can't be resumed.")
 	}
-	handle, err := d.openInteractivePage(ctx, viewToken, filePath, pageToken)
+	handle, err := d.openInteractivePage(ctx, viewToken, filePath, pageToken, false)
 	if err != nil {
 		return handle, err
 	}
@@ -702,7 +704,7 @@ func (d *Desk) pageServed(token string) *pageServed {
 	return d.pages.entries[token].served
 }
 
-func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pageToken string) (InteractivePageHandle, error) {
+func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pageToken string, asked bool) (InteractivePageHandle, error) {
 	v, l, cwd, err := d.chatFileView(viewToken)
 	if err != nil {
 		return InteractivePageHandle{}, err
@@ -758,7 +760,7 @@ func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pag
 			client:    v.client,
 			target:    target,
 			rootDir:   rootDir,
-		})
+		}, asked)
 		handle.Version = pageVersion(res.DataBase64)
 		return handle, err
 	}
@@ -795,7 +797,7 @@ func (d *Desk) openInteractivePage(ctx context.Context, viewToken, filePath, pag
 		viewToken: viewToken,
 		client:    l.client,
 		rootDir:   rootDir,
-	})
+	}, asked)
 	handle.Version = pageVersion(res.Data)
 	return handle, err
 }

@@ -243,15 +243,16 @@ func (d *Desk) SiteOpenPort(ctx context.Context, token string, port uint16) (sit
 
 // SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
 // one-time start address, and in-memory per-tab cookie jar) bound to one
-// agent site.
-func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string) (siteproxy.TabHandle, error) {
+// agent site. asked: the user asked for it, which alone opens a site again
+// that was stopped for holding the app.
+func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string, asked bool) (siteproxy.TabHandle, error) {
 	b, paneID, _, cancel, err := d.resolveSiteBackend(ctx, token)
 	if err != nil {
 		return siteproxy.TabHandle{}, err
 	}
 	defer cancel()
 	content := embeddedContent{pane: paneID, site: siteID}
-	if err := d.embedded.refuse(content); err != nil {
+	if err := d.embedded.mayOpen(content, asked); err != nil {
 		return siteproxy.TabHandle{}, err
 	}
 	handle, err := d.siteState().mgr.OpenTab(b, siteproxy.TabOptions{

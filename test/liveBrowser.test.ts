@@ -319,6 +319,57 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     viewer.dispose();
   });
 
+  test("a site stopped for holding the app stays stopped through a site refresh, until the user asks", async () => {
+    for (const how of ["Try again", "reload", "address"]) {
+      let refresh = () => {};
+      const asks: boolean[] = [];
+      const site: SiteInfo = {
+        id: "local", pane_id: "p1", port: 42751, scheme: "http", host_label: "localhost:42751",
+        started_unix_ms: 1000, source: "process_tree",
+      };
+      const backend: SiteBrowserBackend = {
+        platform: () => "desktop",
+        async listSites() { return { type: "sites", sites: [site], revision: 1 }; },
+        async openTab(_paneId, siteId, _origin, asked) {
+          asks.push(asked);
+          if (!asked) throw new Error("herdrup stopped responding while this was open, so it was stopped.");
+          return {
+            tabId: "tab", paneId: "p1", siteId, port: 45123, host: "127.0.0.1:45123",
+            origin: "http://127.0.0.1:45123", startUrl: "http://127.0.0.1:45123/_herdrup_start?t=one&next=/",
+          };
+        },
+        async openPublicSite() {},
+        openExternalBrowser() {},
+        async closeTab() {},
+        async openPort() { return { type: "site_opened", site, revision: 1 }; },
+        async navigateTab() { throw new Error("unexpected reload"); },
+        onSiteListChanged(_, cb) { refresh = cb; return () => {}; },
+      };
+      const viewer = openSiteTab("p1", "h1", site.id, { backend });
+      const root = viewer.element as unknown as FakeElement;
+      try {
+        await flushMicrotasks();
+        refresh();
+        await flushMicrotasks();
+        expect(asks).toEqual([false, false]);
+        expect(root.querySelector(".lb-iframe")).toBeNull();
+        if (how === "Try again") {
+          root.all().find((n) => n.tagName.toLowerCase() === "button" && n.textContent === how)!.click();
+        } else if (how === "reload") {
+          viewer.controls().find((c) => c.id === "reload")!.run();
+        } else {
+          root.querySelector(".lb-addr-input")!.value = "localhost:42751";
+          root.querySelector(".lb-addr-form")!.dispatchEvent(new Event("submit"));
+        }
+        await flushMicrotasks();
+        expect([how, asks]).toEqual([how, [false, false, true]]);
+        expect(root.querySelector(".lb-iframe")).not.toBeNull();
+      } finally {
+        viewer.dispose();
+      }
+    }
+  });
+
   test("desktop address replaces the local preview in the panel and stays there through a site refresh", async () => {
     const windows: string[] = [];
     const closed: string[] = [];

@@ -14,23 +14,17 @@ func endWebProcess(win *mygo.Window) error {
 	if err != nil {
 		return err
 	}
-	var viewType func() uintptr
 	var terminate func(view uintptr)
 	if err := bindSymbols(lib, map[string]any{
-		"webkit_web_view_get_type":              &viewType,
 		"webkit_web_view_terminate_web_process": &terminate,
 	}); err != nil {
 		return err
 	}
-	gtk, err := loadGTKTree()
-	if err != nil {
-		return err
-	}
 	var result error
 	mygo.RunOnMain(func() {
-		view := gtk.find(win.NativeHandle(), viewType())
+		view := win.Page().NativeHandle()
 		if view == 0 {
-			result = errors.New("no WebKitWebView in the window")
+			result = errors.New("the window has closed")
 			return
 		}
 		terminate(view)

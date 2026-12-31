@@ -730,6 +730,30 @@ test("a page in the panel runs on across A -> B -> A, and ends with the panel or
  expect(closed.length).toBe(opened.length);
 });
 
+test("a page stopped for holding the app stays stopped across A -> B -> A, until Reload", async () => {
+ setupHandlers();
+ const asks: unknown[] = [];
+ answers["Desk.OpenInteractivePage"] = (_view: unknown, _path: unknown, asked: unknown) => {
+  asks.push(asked);
+  if (!asked) throw new Error("herdrup stopped responding while this was open, so it was stopped.");
+  return { token: "page-0", url: "herdrup-page://page-0/m.html", origin: "", entryPath: "m.html", version: "v" };
+ };
+ const show = async (paneID: string) => { await pageMod.selectInteraction({ machineID: "m1", session: "", paneID }); await settle(); };
+ const frames = () => agentDetailEl().all().filter(n => n.tagName.toLowerCase() === "iframe");
+
+ await show("pane-a");
+ emitEvent("pane:tool-requested", { machineID: "m1", session: "", paneID: "pane-a", tool: "preview", path: "/work/m.html", requestedAtMs: 50 });
+ await settle();
+ await show("pane-b");
+ await show("pane-a");
+ expect(asks).toEqual([false, false]);
+ expect(frames().length).toBe(0);
+ agentDetailEl().all().find(n => n.tagName.toLowerCase() === "button" && n.textContent === "Reload")!.click();
+ await settle();
+ expect(asks).toEqual([false, false, true]);
+ expect(frames().length).toBe(1);
+});
+
 test("a page that crashed starts over when its chat is opened again", async () => {
  setupHandlers();
  const opened: string[] = [], closed: string[] = [];
