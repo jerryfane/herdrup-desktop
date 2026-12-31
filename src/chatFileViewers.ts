@@ -22,6 +22,7 @@ import {
   SAVE_SIZE_LIMIT,
   saveChatFile,
   shareChatFile,
+  thisFile,
   toBlobPart,
 } from "./chatFileReader";
 import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage, isOverPreviewLimit } from "./chatFilePolicy";
@@ -122,12 +123,15 @@ function makeFileActions(
   const run = async (action: typeof saveChatFile, failed: string) => {
     if (running) return;
     running = true;
-    // A large file takes a while to arrive; only an error view has a place to say so.
+    // A large file takes a while to arrive; only an error view has a place to say so. Its own line, as
+    // Try again can open the file meanwhile: nothing about the way there belongs under it.
     const note = container.querySelector<HTMLElement>(".cf-state-note");
     if (note) note.hidden = true;
     try {
       await action(file, getData(), (loaded, total) => {
-        if (note && total > 0) showStateNote(container, `Getting the file: ${Math.floor(loaded / total * 100)}%`);
+        if (!note || total <= 0) return;
+        note.textContent = `Getting the file: ${Math.floor(loaded / total * 100)}%`;
+        note.hidden = false;
       });
       if (note) note.hidden = true;
     } catch (err) {
@@ -160,12 +164,13 @@ export function renderViewerError(
   }
   // Trying again cannot help here, and Save and Share are offered only where they work.
   if (err instanceof FileSizeLimitError) {
-    const file = `This file${err.size === undefined ? "" : ` (${formatFileSize(err.size)})`}`;
-    if (err.size !== undefined && err.size <= SAVE_SIZE_LIMIT) {
-      renderMessageState(container, "", `${file} is too large to show here. The limit is ${formatFileSize(err.limit)}. You can still save it.`, actions.onSave, actions.onShare);
-    } else {
-      renderMessageState(container, "", `${file} is too large to show or save here. The limit is ${formatFileSize(err.limit)}.`);
+    if (err.size !== undefined && err.size > SAVE_SIZE_LIMIT) {
+      renderMessageState(container, "", `${thisFile(err.size)} is too large to show or save here. The limit for saving is ${formatFileSize(SAVE_SIZE_LIMIT)}.`);
+      return;
     }
+    const shown = `${thisFile(err.size)} is too large to show here. The limit is ${formatFileSize(err.limit)}.`;
+    if (err.size === undefined) renderMessageState(container, "", shown);
+    else renderMessageState(container, "", `${shown} You can still save it.`, actions.onSave, actions.onShare);
     return;
   }
   if (isOverPreviewLimit(reason)) {
@@ -768,7 +773,8 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
         if (!isRangeUnsupportedError(err)) reason = err;
       }
       if (disposed || seq !== loadSeq) return;
-      renderViewerError(root, "This video cannot be played in this window. You can still save it.", reason, { onSave, onShare });
+      const onRetry = reason ? () => { void loadMedia(); } : undefined;
+      renderViewerError(root, "This video cannot be played in this window. You can still save it.", reason, { onRetry, onSave, onShare });
       notify();
       return;
     }

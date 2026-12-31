@@ -21,10 +21,15 @@ export const FILE_SIZE_LIMITS: Record<ChatFileKind, number> = {
 /** Save and Share read up to this much, also of a file that is too large to show. */
 export const SAVE_SIZE_LIMIT = 100 * 1024 * 1024;
 
+/** How a message about a file's size begins. */
+export function thisFile(size?: number): string {
+  return size === undefined ? "This file" : `This file (${formatFileSize(size)})`;
+}
+
 /** A file larger than `limit`; `size` where it is known. */
 export class FileSizeLimitError extends Error {
   constructor(readonly limit: number, readonly size?: number) {
-    super(`This file${size === undefined ? "" : ` (${formatFileSize(size)})`} is larger than the ${formatFileSize(limit)} viewer limit.`);
+    super(`${thisFile(size)} is larger than the ${formatFileSize(limit)} viewer limit.`);
   }
 }
 
@@ -435,11 +440,13 @@ export async function loadMediaResource(file: ChatFile, signal?: AbortSignal): P
   return { kind: "blob", blob: new Blob([toBlobPart(bytes)], { type: mime }), mime, size: res.size };
 }
 
-/** Read the full bytes of a file up to its kind's limit, verifying stat().version before reusing the cache. */
+/** Read the full bytes of a file up to `maxBytes`, verifying stat().version before reusing the cache.
+ *  Only what may be shown is kept there: a larger file read to be saved must not open from it. */
 export async function loadFileBytes(
   file: ChatFile,
   signal?: AbortSignal,
-  onProgress?: (loaded: number, total: number) => void,
+  onProgress?: FileReadProgress,
+  maxBytes?: number,
 ): Promise<FileFullResult> {
   const source = getChatFileSource();
   const cached = getCachedFileBytes(file);
@@ -452,11 +459,12 @@ export async function loadFileBytes(
     }
     invalidateCachedFile(file);
   }
-  const limit = FILE_SIZE_LIMITS[file.kind] ?? FILE_SIZE_LIMITS.other;
+  const viewLimit = FILE_SIZE_LIMITS[file.kind] ?? FILE_SIZE_LIMITS.other;
+  const limit = maxBytes ?? viewLimit;
   const result = source.readAll
     ? await source.readAll(file, limit, signal, onProgress)
     : await readFullViaRanges(source, file, limit, signal, onProgress);
-  putCache(file, result);
+  if (result.bytes.length <= viewLimit) putCache(file, result);
   return result;
 }
 
@@ -573,7 +581,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 function overSaveLimit(size?: number): Error {
-  return new Error(`This file${size === undefined ? "" : ` (${formatFileSize(size)})`} is too large to save or share here. The limit is ${formatFileSize(SAVE_SIZE_LIMIT)}.`);
+  return new Error(`${thisFile(size)} is too large to save or share here. The limit is ${formatFileSize(SAVE_SIZE_LIMIT)}.`);
 }
 
 function exportBlob(file: ChatFile, data: Uint8Array | Blob, mime?: string): Blob {
@@ -587,15 +595,8 @@ function exportBlob(file: ChatFile, data: Uint8Array | Blob, mime?: string): Blo
 export type FileReadProgress = (loaded: number, total: number) => void;
 
 async function readExportBlob(file: ChatFile, onProgress?: FileReadProgress): Promise<Blob> {
-  const loaded = await loadFileBytes(file, undefined, onProgress).catch(async err => {
-    // Too large to show is not too large to save: read it in ranges, and keep it out of the cache.
-    if (!(err instanceof FileSizeLimitError)) throw err;
-    try {
-      return await readFullViaRanges(getChatFileSource(), file, SAVE_SIZE_LIMIT, undefined, onProgress);
-    } catch (rangeErr) {
-      if (rangeErr instanceof FileSizeLimitError) throw overSaveLimit(rangeErr.size);
-      throw isRangeUnsupportedError(rangeErr) ? err : rangeErr;
-    }
+  const loaded = await loadFileBytes(file, undefined, onProgress, SAVE_SIZE_LIMIT).catch(err => {
+    throw err instanceof FileSizeLimitError ? overSaveLimit(err.size) : err;
   });
   if (!loaded.bytes.length && loaded.mediaUrl) {
     if (!customSource) void Desk.releaseChatMedia([loaded.mediaUrl]).catch(() => {});
