@@ -3821,10 +3821,10 @@ export const Desk = {
   /**
    * SiteOpenTab starts an isolated per-tab loopback listener (distinct port,
    * one-time start address, and in-memory per-tab cookie jar) bound to one
-   * agent site. asked: the user asked for it, which alone opens a site again
-   * that was stopped for holding the app.
+   * agent site, which listens on port. asked: the user asked for it, which alone
+   * opens a site again that was stopped for holding the app.
    */
-  siteOpenTab: bind<[string, string, string, boolean], TabHandle>("Desk.SiteOpenTab", (token: string, siteID: string, appOrigin: string, asked: boolean) => [token, siteID, appOrigin, asked]),
+  siteOpenTab: bind<[string, string, number, string, boolean], TabHandle>("Desk.SiteOpenTab", (token: string, siteID: string, port: number, appOrigin: string, asked: boolean) => [token, siteID, port, appOrigin, asked]),
   /**
    * SiteSupported reports whether the connected herdr server for this agent view
    * advertises capabilities.site_proxy.
