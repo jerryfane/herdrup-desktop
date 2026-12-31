@@ -3,6 +3,7 @@ package filepolicy
 import (
 	_ "embed"
 	"encoding/json"
+	"reflect"
 	"strings"
 )
 
@@ -14,11 +15,18 @@ var readErrorsJSON []byte
 
 // ReadErrors are the words the page recognises a failed file read by; src/chatFilePolicy.ts reads the same file.
 var ReadErrors = func() (e struct {
-	NotFound     string `json:"notFound"`
-	OverLimitEnd string `json:"overLimitEnd"`
+	NotFound, OverLimitEnd string
+	// Refusals: the file cannot be read by this path, whatever is tried.
+	UnsupportedType, NotRegular, Traversal, HomeRelative, InvalidPath string
+	SystemFile, HiddenFile, SecretFile, LinkEscapes, LinkRefused      string
 }) {
-	if err := json.Unmarshal(readErrorsJSON, &e); err != nil || e.NotFound == "" || e.OverLimitEnd == "" {
-		panic("read_errors.json lacks a text")
+	if err := json.Unmarshal(readErrorsJSON, &e); err != nil {
+		panic(err)
+	}
+	for v, i := reflect.ValueOf(e), 0; i < v.NumField(); i++ {
+		if v.Field(i).String() == "" {
+			panic("read_errors.json lacks " + v.Type().Field(i).Name)
+		}
 	}
 	return e
 }()

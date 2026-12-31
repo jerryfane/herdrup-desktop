@@ -898,9 +898,9 @@ func mapFsReadFileError(err error, name string, limit int64) error {
 		case "file_too_large":
 			return chatFileTooLargeError(name, 0, limit)
 		case "not_a_file":
-			return errors.New("Only regular files can be previewed.")
+			return errors.New(filepolicy.ReadErrors.NotRegular)
 		case "invalid_params":
-			return errors.New("Invalid file path.")
+			return errors.New(filepolicy.ReadErrors.InvalidPath)
 		default:
 			if api.Message != "" {
 				return errors.New(api.Message)
@@ -937,7 +937,7 @@ func (d *Desk) guestGramDownloadPreview(ctx context.Context, l *link, token, mes
 	}
 	normMime, maxBytes, kind, supported := classifyGramAttachment(name, mime)
 	if !supported {
-		return ChatFile{}, errors.New("This file type is not supported for preview.")
+		return ChatFile{}, errors.New(filepolicy.ReadErrors.UnsupportedType)
 	}
 	data := buf.Bytes()
 	if uint64(len(data)) > maxBytes {
@@ -990,11 +990,11 @@ type chatFileSpec struct {
 
 func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
 	if rawPath == "" || strings.TrimSpace(rawPath) == "" || len(rawPath) > maxChatFilePathBytes {
-		return chatFileSpec{}, errors.New("Invalid file path.")
+		return chatFileSpec{}, errors.New(filepolicy.ReadErrors.InvalidPath)
 	}
 	for i := 0; i < len(rawPath); i++ {
 		if rawPath[i] < 0x20 || rawPath[i] == 0x7f {
-			return chatFileSpec{}, errors.New("Invalid file path.")
+			return chatFileSpec{}, errors.New(filepolicy.ReadErrors.InvalidPath)
 		}
 	}
 	lower := strings.ToLower(rawPath)
@@ -1005,19 +1005,19 @@ func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
 		return chatFileSpec{}, errors.New("URLs cannot be opened as files.")
 	}
 	if rawPath == "~" || strings.HasPrefix(rawPath, "~/") {
-		return chatFileSpec{}, errors.New("Home-relative paths are not supported; use a workspace or absolute path.")
+		return chatFileSpec{}, errors.New(filepolicy.ReadErrors.HomeRelative)
 	}
 	if strings.HasSuffix(rawPath, "/") {
-		return chatFileSpec{}, errors.New("Only regular files can be previewed.")
+		return chatFileSpec{}, errors.New(filepolicy.ReadErrors.NotRegular)
 	}
 	if hasDotDotSegment(rawPath) {
-		return chatFileSpec{}, errors.New("Path traversal is not allowed.")
+		return chatFileSpec{}, errors.New(filepolicy.ReadErrors.Traversal)
 	}
 
 	isRelative := !strings.HasPrefix(rawPath, "/")
 	cleanReq := path.Clean(rawPath)
 	if cleanReq == "." || cleanReq == "/" || cleanReq == ".." || strings.HasPrefix(cleanReq, "../") {
-		return chatFileSpec{}, errors.New("Invalid file path.")
+		return chatFileSpec{}, errors.New(filepolicy.ReadErrors.InvalidPath)
 	}
 
 	cleanCwd := ""
@@ -1030,7 +1030,7 @@ func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
 
 	mime, maxBytes, kind, ok := classifyChatFileType(cleanReq)
 	if !ok {
-		return chatFileSpec{}, errors.New("This file type is not supported for preview.")
+		return chatFileSpec{}, errors.New(filepolicy.ReadErrors.UnsupportedType)
 	}
 	if err := checkChatFileSafety(cleanReq, cleanCwd, isRelative); err != nil {
 		return chatFileSpec{}, err
@@ -1060,12 +1060,12 @@ func validateResolvedChatFile(realPath, realCwd string, wasRelative bool) (chatF
 	}
 	if wasRelative {
 		if cleanCwd == "" || !isWithinDir(cleanReal, cleanCwd) {
-			return chatFileSpec{}, errors.New("Symbolic link escapes the agent working directory.")
+			return chatFileSpec{}, errors.New(filepolicy.ReadErrors.LinkEscapes)
 		}
 	}
 	mime, maxBytes, kind, ok := classifyChatFileType(cleanReal)
 	if !ok {
-		return chatFileSpec{}, errors.New("This file type is not supported for preview.")
+		return chatFileSpec{}, errors.New(filepolicy.ReadErrors.UnsupportedType)
 	}
 	if err := checkChatFileSafety(cleanReal, cleanCwd, false); err != nil {
 		return chatFileSpec{}, err
@@ -1082,28 +1082,28 @@ func validateResolvedChatFile(realPath, realCwd string, wasRelative bool) (chatF
 func checkChatFileSafety(cleanPath, cleanCwd string, isRelative bool) error {
 	base := path.Base(cleanPath)
 	if isSecretFilename(base) {
-		return errors.New("Sensitive or secret files cannot be previewed.")
+		return errors.New(filepolicy.ReadErrors.SecretFile)
 	}
 	if isRelative {
 		if hasDotfileSegment(cleanPath) {
-			return errors.New("Hidden files and dotfiles cannot be previewed.")
+			return errors.New(filepolicy.ReadErrors.HiddenFile)
 		}
 		return nil
 	}
 	if cleanCwd != "" && isWithinDir(cleanPath, cleanCwd) {
 		rel := strings.TrimPrefix(cleanPath, cleanCwd+"/")
 		if hasDotfileSegment(rel) {
-			return errors.New("Hidden files and dotfiles cannot be previewed.")
+			return errors.New(filepolicy.ReadErrors.HiddenFile)
 		}
 		return nil
 	}
 	// Absolute path outside the agent's working directory: enforce strict dotfile
 	// and system-directory restrictions while permitting safe owner artifact paths.
 	if hasDotfileSegment(cleanPath) {
-		return errors.New("Hidden files and dotfiles cannot be previewed.")
+		return errors.New(filepolicy.ReadErrors.HiddenFile)
 	}
 	if isBlockedSystemPath(cleanPath) {
-		return errors.New("System files outside the workspace cannot be previewed.")
+		return errors.New(filepolicy.ReadErrors.SystemFile)
 	}
 	return nil
 }
@@ -1423,9 +1423,9 @@ func mapChatFileReadError(err error, name string, limit int64) error {
 	case errors.Is(err, bridge.ErrFileNotFound):
 		return errors.New(filepolicy.ReadErrors.NotFound)
 	case errors.Is(err, bridge.ErrFileSymlink):
-		return errors.New("Symbolic links cannot be previewed.")
+		return errors.New(filepolicy.ReadErrors.LinkRefused)
 	case errors.Is(err, bridge.ErrFileNotRegular):
-		return errors.New("Only regular files can be previewed.")
+		return errors.New(filepolicy.ReadErrors.NotRegular)
 	case errors.As(err, &tooLarge):
 		return chatFileTooLargeError(name, tooLarge.Size, limit)
 	case errors.Is(err, bridge.ErrFileTooLarge):
@@ -1435,7 +1435,7 @@ func mapChatFileReadError(err error, name string, limit int64) error {
 	case errors.Is(err, bridge.ErrFileInvalidCwd):
 		return errors.New("Agent working directory is unavailable on the remote host.")
 	case errors.Is(err, bridge.ErrFileInvalidPath):
-		return errors.New("Invalid file path.")
+		return errors.New(filepolicy.ReadErrors.InvalidPath)
 	default:
 		log.Printf("chat-file: ssh read error (%s): %v", name, err)
 		return errors.New("Could not read this file right now. Try again.")

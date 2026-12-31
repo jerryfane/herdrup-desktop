@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { READ_ERRORS } from "../src/chatFilePolicy";
 import type * as PdfJs from "pdfjs-dist";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import {
@@ -395,11 +396,11 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
         expect(offline.buttons).toEqual(["Try again", "Save", "Share"]);
       }
       for (const [why, says] of [
-        ["This file type is not supported for preview.", "can’t open, save or share this type of file"],
-        ["Only regular files can be previewed.", "This is a folder or a special file"],
-        ["Path traversal is not allowed.", "a path with “..” in it"],
-        ["Home-relative paths are not supported; use a workspace or absolute path.", "a path that starts with “~”"],
-        ["Invalid file path.", "can’t open this path"],
+        [READ_ERRORS.unsupportedType, "can’t open, save or share this type of file"],
+        [READ_ERRORS.notRegular, "This is a folder or a special file"],
+        [READ_ERRORS.traversal, "a path with “..” in it"],
+        [READ_ERRORS.homeRelative, "a path that starts with “~”"],
+        [READ_ERRORS.invalidPath, "can’t open this path"],
       ] as const) {
         const refused = await open("model.bin", refuse(why));
         expect(refused.text).toContain(says);

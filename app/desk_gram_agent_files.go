@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
+	"github.com/jerryfane/herdrup-desktop/internal/filepolicy"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
@@ -637,7 +638,7 @@ func (d *Desk) GramAgentFilePreview(ctx context.Context, token, messageID string
 	}
 	normMime, maxBytes, kind, supported := classifyGramAttachment(chunk.Name, chunk.Mime)
 	if !supported {
-		return ChatFile{}, errors.New("This file type is not supported for preview.")
+		return ChatFile{}, errors.New(filepolicy.ReadErrors.UnsupportedType)
 	}
 	if chunk.Size > maxBytes {
 		return ChatFile{}, chatFileTooLargeError(chunk.Name, int64(chunk.Size), int64(maxBytes))
@@ -755,7 +756,7 @@ func (d *Desk) gramPreviewFromFile(filePath, name, mime string) (ChatFile, error
 	}
 	normMime, maxBytes, kind, supported := classifyGramAttachment(name, mime)
 	if !supported {
-		return ChatFile{}, errors.New("This file type is not supported for preview.")
+		return ChatFile{}, errors.New(filepolicy.ReadErrors.UnsupportedType)
 	}
 	cleanName := strings.TrimSpace(name)
 	if cleanName == "" {

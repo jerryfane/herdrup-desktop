@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { Marked } from "marked";
 import { overPreviewLimit } from "../src/chatFilePolicy";
 import { attachReplyFileCards, chatFileFromPath, collectReplyChatFiles, linkChatFiles, locateChatFile, setChatFileSource } from "../src/chatFiles";
 import { Desk } from "../src/mygo";
+import { FILE_LINKS } from "../src/messageSanitize";
 import { hydrateVisualDirectives } from "../src/chatVisualBlocks";
 
 /** Minimal standard-DOM node tree (nodeType 1 / 3) for testing browser-DOM traversal in Bun. */
@@ -277,7 +279,10 @@ test("a tree file's card shows the file where it is, once", async () => {
 
 test("every link to a file of the agent's machine opens, also one the app cannot show", () => {
  const doc = new StdDocument();
- const click = (href: string) => {
+ const markdown = new Marked(FILE_LINKS);
+ const click = (target: string) => {
+  // As the chat writes it. The cleaner drops an address that begins like a scheme it does not know.
+  const href = /href="([^"]*)"/.exec(markdown.parseInline(`[it](<${target}>)`, { async: false }))![1]!;
   const root = doc.createElement("div"), a = doc.createElement("a"), opened: string[] = [];
   let external = 0;
   root.addEventListener("click", () => { external++; });
@@ -286,6 +291,7 @@ test("every link to a file of the agent's machine opens, also one the app cannot
   root.appendChild(a);
   linkChatFiles(root as unknown as HTMLElement, path => opened.push(path));
   a.click();
+  if (opened.length) expect(href).not.toMatch(/^[a-z][a-z0-9+.-]*:/i);
   // Only a file the app can show gets a card under the reply.
   return { opened, external, card: a.getAttribute("data-file-path") !== null };
  };
@@ -296,10 +302,36 @@ test("every link to a file of the agent's machine opens, also one the app cannot
  expect(click("build/")).toEqual(opens("build/"));
  expect(click("../other/model.bin")).toEqual(opens("../other/model.bin"));
  expect(click(".env")).toEqual(opens(".env"));
+ // The line an agent names is not part of the file's name, whatever else keeps the file from a card.
+ expect(click("/home/x/.cache/worktrees/app/src/foo.ts:12")).toEqual(opens("/home/x/.cache/worktrees/app/src/foo.ts"));
+ expect(click("/home/x/.cache/worktrees/app/src/foo.ts#L12-L20")).toEqual(opens("/home/x/.cache/worktrees/app/src/foo.ts"));
+ expect(click("main.c:10")).toEqual(opens("main.c"));
+ expect(click("app.ts:42")).toEqual(opens("app.ts", true));
+ expect(click("file:///work/app.ts:42")).toEqual(opens("/work/app.ts", true));
+ expect(click("server.log:3:7")).toEqual(opens("server.log"));
  expect(click("/work/report.pdf")).toEqual(opens("/work/report.pdf", true));
- for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "javascript:x", "#top"]) {
+ for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "a@example.com", "javascript:x", "#top",
+  "www.example.com", "example.com/docs", "example.com:8080", "localhost:3000", "127.0.0.1:8080", "tel:12345"]) {
   expect([href, click(href)]).toEqual([href, { opened: [], external: 1, card: false }]);
  }
+});
+
+test("a link address is left as it is or becomes a path of this machine, never another address", () => {
+ let seed = 106;
+ const next = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 4294967296 * n); };
+ const starts = ["file:///", "FILE://localhost/", "file://", "file:", "main.c", "a.ts", "javascript:", ""];
+ const parts = ["file:", "FILE:", "//", "/", "\\", "localhost", "evil.example", "javascript:", "data:", "C:", "a.ts", "main.c", ":12", ":3:7", ":1-2", ".", "..", "#L4", "?q", "%2F", "alert(1)", " "];
+ let rewritten = 0;
+ for (let i = 0; i < 500; i++) {
+  const href = starts[next(starts.length)]! + Array.from({ length: 1 + next(4) }, () => parts[next(parts.length)]!).join("");
+  const token = { href };
+  FILE_LINKS.renderer!.link!.call({} as never, token as never);
+  if (token.href === href) continue;
+  rewritten++;
+  // One slash and then a name, or ./: a browser takes "//host" and "/\host" for another computer.
+  expect([href, token.href]).toEqual([href, expect.stringMatching(/^(?:\/(?![\\/])|\.\/)/)]);
+ }
+ expect(rewritten).toBeGreaterThan(20);
 });
 
 test("linkChatFiles decorates filenames, inline code, and local anchors while preserving text, code copy, and external links", () => {

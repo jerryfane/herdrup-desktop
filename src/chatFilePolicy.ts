@@ -5,19 +5,26 @@
 import policy from "../internal/filepolicy/secret_filenames.json";
 import readErrors from "../internal/filepolicy/read_errors.json";
 
+/** The words the desktop and the web app fail a file read with; Go reads the same file (internal/filepolicy). */
+export const READ_ERRORS = readErrors;
+const { notFound: _notFound, overLimitEnd: _overLimitEnd, ...refusals } = readErrors;
+
+export const SECRET_FILE_MESSAGE = "HerdrUp can’t open, save or share sensitive files.";
+
 // The bridge returns only text. These refusals also prevent saving and sharing the file.
-const accessMessages = new Map([
-  ["System files outside the workspace cannot be previewed.", "This file is in a protected system folder outside the agent’s workspace. HerdrUp can’t open, save or share it."],
-  ["Hidden files and dotfiles cannot be previewed.", "HerdrUp can’t open, save or share hidden files."],
-  ["Sensitive or secret files cannot be previewed.", "HerdrUp can’t open, save or share sensitive files."],
-  ["Symbolic link escapes the agent working directory.", "This link points outside the agent’s workspace. HerdrUp can’t open, save or share it."],
-  ["Symbolic links cannot be previewed.", "HerdrUp can’t open, save or share symbolic links."],
-  ["This file type is not supported for preview.", "HerdrUp can’t open, save or share this type of file."],
-  ["Only regular files can be previewed.", "This is a folder or a special file. HerdrUp can only open ordinary files."],
-  ["Path traversal is not allowed.", "HerdrUp can’t follow a path with “..” in it. Ask the agent for the full path."],
-  ["Home-relative paths are not supported; use a workspace or absolute path.", "HerdrUp can’t follow a path that starts with “~”. Ask the agent for the full path."],
-  ["Invalid file path.", "HerdrUp can’t open this path."],
-]);
+const refusalMessages: Record<keyof typeof refusals, string> = {
+  systemFile: "This file is in a protected system folder outside the agent’s workspace. HerdrUp can’t open, save or share it.",
+  hiddenFile: "HerdrUp can’t open, save or share hidden files.",
+  secretFile: SECRET_FILE_MESSAGE,
+  linkEscapes: "This link points outside the agent’s workspace. HerdrUp can’t open, save or share it.",
+  linkRefused: "HerdrUp can’t open, save or share symbolic links.",
+  unsupportedType: "HerdrUp can’t open, save or share this type of file.",
+  notRegular: "This is a folder or a special file. HerdrUp can only open ordinary files.",
+  traversal: "HerdrUp can’t follow a path with “..” in it. Ask the agent for the full path.",
+  homeRelative: "HerdrUp can’t follow a path that starts with “~”. Ask the agent for the full path.",
+  invalidPath: "HerdrUp can’t open this path.",
+};
+const accessMessages = new Map(Object.entries(refusals).map(([key, text]) => [text, refusalMessages[key as keyof typeof refusals]]));
 
 export function fileAccessMessage(message: string): string | undefined {
   return accessMessages.get(message);

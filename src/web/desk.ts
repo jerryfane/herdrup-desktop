@@ -5,7 +5,7 @@
 // error texts are Go's; events go out through events.ts as Go broadcasts them.
 
 import topicsRetrySeconds from "../../app/topics_retry.json";
-import { DOCUMENT_SIZE_LIMITS, FILE_NOT_FOUND, overPreviewLimit } from "../chatFilePolicy";
+import { DOCUMENT_SIZE_LIMITS, FILE_NOT_FOUND, overPreviewLimit, READ_ERRORS } from "../chatFilePolicy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
  Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
@@ -2601,31 +2601,31 @@ function classifyWebChatFile(filePath: string): { mime: string; maxBytes: number
 }
 
 function validateWebChatFilePath(rawPath: string): { reqPath: string; mime: string; maxBytes: number; kind: WebChatFileKind } {
- if (!rawPath || !rawPath.trim() || rawPath.length > 4096) throw new Error("Invalid file path.");
+ if (!rawPath || !rawPath.trim() || rawPath.length > 4096) throw new Error(READ_ERRORS.invalidPath);
  for (let i = 0; i < rawPath.length; i++) {
   const code = rawPath.charCodeAt(i);
-  if (code < 0x20 || code === 0x7f) throw new Error("Invalid file path.");
+  if (code < 0x20 || code === 0x7f) throw new Error(READ_ERRORS.invalidPath);
  }
  const lower = rawPath.toLowerCase();
  if (rawPath.includes("://") || lower.startsWith("data:") || lower.startsWith("mailto:") || lower.startsWith("javascript:")) {
   throw new Error("URLs cannot be opened as files.");
  }
- if (rawPath === "~" || rawPath.startsWith("~/")) throw new Error("Home-relative paths are not supported; use a workspace or absolute path.");
- if (rawPath.endsWith("/")) throw new Error("Only regular files can be previewed.");
+ if (rawPath === "~" || rawPath.startsWith("~/")) throw new Error(READ_ERRORS.homeRelative);
+ if (rawPath.endsWith("/")) throw new Error(READ_ERRORS.notRegular);
  const segments = rawPath.split("/");
- if (segments.includes("..")) throw new Error("Path traversal is not allowed.");
+ if (segments.includes("..")) throw new Error(READ_ERRORS.traversal);
  const reqPath = rawPath.replace(/\/+/g, "/").replace(/^\.\//, "");
- if (!reqPath || reqPath === "." || reqPath === "/") throw new Error("Invalid file path.");
+ if (!reqPath || reqPath === "." || reqPath === "/") throw new Error(READ_ERRORS.invalidPath);
  const base = pathBase(reqPath);
  if (WEB_SECRET_NAMES.has(base.toLowerCase()) || base.toLowerCase().startsWith(".env") || /\.(pem|key|p12|pfx|kdbx)$/i.test(base)) {
-  throw new Error("Sensitive or secret files cannot be previewed.");
+  throw new Error(READ_ERRORS.secretFile);
  }
- if (segments.some(s => s.length > 1 && s.startsWith("."))) throw new Error("Hidden files and dotfiles cannot be previewed.");
+ if (segments.some(s => s.length > 1 && s.startsWith("."))) throw new Error(READ_ERRORS.hiddenFile);
  if (reqPath.startsWith("/") && WEB_BLOCKED_PREFIXES.some(p => reqPath === p || reqPath.startsWith(p + "/"))) {
-  throw new Error("System files outside the workspace cannot be previewed.");
+  throw new Error(READ_ERRORS.systemFile);
  }
  const info = classifyWebChatFile(reqPath);
- if (!info) throw new Error("This file type is not supported for preview.");
+ if (!info) throw new Error(READ_ERRORS.unsupportedType);
  return { reqPath, ...info };
 }
 
@@ -2683,8 +2683,8 @@ function mapWebFsReadFileError(error: unknown, name: string, limit: number): Err
    case "guest_forbidden":
    case "permission_denied": return new Error("Permission denied reading this file on the remote host.");
    case "file_too_large": return overPreviewLimit(name, displaySize(limit));
-   case "not_a_file": return new Error("Only regular files can be previewed.");
-   case "invalid_params": return new Error("Invalid file path.");
+   case "not_a_file": return new Error(READ_ERRORS.notRegular);
+   case "invalid_params": return new Error(READ_ERRORS.invalidPath);
    default: return new Error(error.apiMessage || error.message);
   }
  }
@@ -2706,7 +2706,7 @@ async function webGramDownloadPreview(link: WebLink, messageID: string, signal: 
  let offset = 0;
  for (const part of parts) { bytes.set(part, offset); offset += part.length; }
  const info = classifyWebChatFile(name) ?? (mime.startsWith("text/") ? { mime: mime.split(";")[0]!.trim(), maxBytes: TEXT_PREVIEW_MAX_BYTES, kind: "text" as const } : null);
- if (!info) throw new Error("This file type is not supported for preview.");
+ if (!info) throw new Error(READ_ERRORS.unsupportedType);
  if (bytes.length > info.maxBytes) {
   throw overPreviewLimit(name, displaySize(info.maxBytes), displaySize(bytes.length));
  }

@@ -1,5 +1,5 @@
 import { ChatFilePreview } from "./chatFilePreview";
-import { FILE_NOT_FOUND } from "./chatFilePolicy";
+import { FILE_NOT_FOUND, SECRET_FILE_MESSAGE } from "./chatFilePolicy";
 import { decodeBase64, shareChatFile } from "./chatFileReader";
 import { renderViewerError } from "./chatFileViewers";
 import {
@@ -783,7 +783,10 @@ export class ChatTools {
  }
 
  openChatFile(file: ChatFile, opts: { focus?: boolean } = {}) {
-  if (isSecretFilePath(file.path)) return;
+  if (isSecretFilePath(file.path)) {
+   showToast({ title: SECRET_FILE_MESSAGE });
+   return;
+  }
   const bound = this.bindViewToken(file);
   const tab = this.ensureFileTab(bound);
   this.showFile(tab, bound);
