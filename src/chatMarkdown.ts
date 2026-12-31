@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import { Desk } from "./mygo";
 import { selfCopyingCodeBlock } from "./codeBlock";
 import { prepareMarkdownTables } from "./markdownTable";
-import { MESSAGE_SANITIZE_CONFIG, TASK_BOXES, taskBox } from "./messageSanitize";
+import { FILE_LINKS, MESSAGE_SANITIZE_CONFIG, TASK_BOXES, taskBox } from "./messageSanitize";
 import { accessibilityLabel, diagramKind, sanitizeSVG, svgVariables } from "./svgDiagram";
 import { chatMathExtension } from "./chatMath";
 import type * as MathRender from "./chatMathRender";
@@ -22,7 +22,7 @@ import sparkleIcon from "../third_party/phosphor/web/sparkle-bold.svg?url";
 // Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts), local reply
 // images (chatReplyImage.ts) and block directives (chatDirectives.ts), kept off the
 // shared instance that Gram renders with.
-const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, TASK_BOXES);
+const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, TASK_BOXES, FILE_LINKS);
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const HTML_TAG_NAME = /^<\/?([a-z][a-z0-9]*)(?:[\s/>]|$)/i;
 const READABLE_KEPT_TAGS = new Set(["strong", "em", "del", "code", "a", "script", "style"]);

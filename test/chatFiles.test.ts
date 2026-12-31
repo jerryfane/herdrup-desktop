@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { Marked } from "marked";
 import { overPreviewLimit } from "../src/chatFilePolicy";
 import { attachReplyFileCards, chatFileFromPath, collectReplyChatFiles, linkChatFiles, locateChatFile, setChatFileSource } from "../src/chatFiles";
 import { Desk } from "../src/mygo";
+import { FILE_LINKS } from "../src/messageSanitize";
 import { hydrateVisualDirectives } from "../src/chatVisualBlocks";
 
 /** Minimal standard-DOM node tree (nodeType 1 / 3) for testing browser-DOM traversal in Bun. */
@@ -277,7 +279,10 @@ test("a tree file's card shows the file where it is, once", async () => {
 
 test("every link to a file of the agent's machine opens, also one the app cannot show", () => {
  const doc = new StdDocument();
- const click = (href: string) => {
+ const markdown = new Marked(FILE_LINKS);
+ const click = (target: string) => {
+  // As the chat writes it. The cleaner drops an address that begins like a scheme it does not know.
+  const href = /href="([^"]*)"/.exec(markdown.parseInline(`[it](<${target}>)`, { async: false }))![1]!;
   const root = doc.createElement("div"), a = doc.createElement("a"), opened: string[] = [];
   let external = 0;
   root.addEventListener("click", () => { external++; });
@@ -286,6 +291,7 @@ test("every link to a file of the agent's machine opens, also one the app cannot
   root.appendChild(a);
   linkChatFiles(root as unknown as HTMLElement, path => opened.push(path));
   a.click();
+  if (opened.length) expect(href).not.toMatch(/^[a-z][a-z0-9+.-]*:/i);
   // Only a file the app can show gets a card under the reply.
   return { opened, external, card: a.getAttribute("data-file-path") !== null };
  };
@@ -300,6 +306,8 @@ test("every link to a file of the agent's machine opens, also one the app cannot
  expect(click("/home/x/.cache/worktrees/app/src/foo.ts:12")).toEqual(opens("/home/x/.cache/worktrees/app/src/foo.ts"));
  expect(click("/home/x/.cache/worktrees/app/src/foo.ts#L12-L20")).toEqual(opens("/home/x/.cache/worktrees/app/src/foo.ts"));
  expect(click("main.c:10")).toEqual(opens("main.c"));
+ expect(click("app.ts:42")).toEqual(opens("app.ts", true));
+ expect(click("file:///work/app.ts:42")).toEqual(opens("/work/app.ts", true));
  expect(click("server.log:3:7")).toEqual(opens("server.log"));
  expect(click("/work/report.pdf")).toEqual(opens("/work/report.pdf", true));
  for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "a@example.com", "javascript:x", "#top",

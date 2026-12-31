@@ -328,7 +328,7 @@ function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: bo
 /** The path of a link normalizeFilePath does not take: of a type the app does not know, hidden, a folder. The app says
  *  why it cannot show it. Null for an address, also one without a scheme (example.com/docs, localhost:3000, tel:123). */
 function otherLinkedPath(href: string): string | null {
- const path = namedPath(href, true)?.path;
+ const path = namedPath(href, true)?.path.replace(/^(?:\.\/)+(?=.)/, "");
  if (!path) return null;
  const first = path.split(/[\\/]/, 1)[0]!;
  if (looksLikeDomainSegment(first) || /^\d+(?:\.\d+){3}$/.test(first)) return null;
