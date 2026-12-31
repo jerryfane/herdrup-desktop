@@ -1277,12 +1277,14 @@ export function openSiteTab(
 
   let pendingInitialUrl = opts.initialUrl ? opts.initialUrl.trim() : "";
   let awaitingAgentConsent = false;
-  let agentAnswered = !opts.agentOpened || !pendingInitialUrl;
   const answerAgent = (open: boolean) => {
     awaitingAgentConsent = false;
-    if (agentAnswered) return;
-    agentAnswered = true;
     opts.onAgentAnswered?.(open);
+  };
+  const refuseAgent = () => {
+    addrInput.value = "";
+    answerAgent(false);
+    if (!disposed) void showIdleOrOpenSite();
   };
 
   const formatHostForConsent = (
@@ -1312,7 +1314,11 @@ export function openSiteTab(
     // A site announcement must not replace an address the user just approved.
     if (publicOrigin || pendingPort === openSeq) return;
     if (needsApp) {
-      showSiteNeedsApp("This site can’t open in the web app");
+      if (opts.agentOpened && !opts.initialUrl) {
+        showStatus(`${opts.agentOpened.agentName} wants to show a page`, "Its address isn’t shared with you. Ask for the link in the chat.");
+      } else {
+        showSiteNeedsApp("This site can’t open in the web app");
+      }
       return;
     }
     if (activeSite) {
@@ -1351,7 +1357,9 @@ export function openSiteTab(
         if (opts.agentOpened) {
           const parsed = parseAddressInput(reqUrl);
           if (parsed.kind === "invalid") {
-            showStatus("Invalid address", parsed.reason);
+            // The page this request hides comes back when the user has read why.
+            awaitingAgentConsent = true;
+            showStatus("Invalid address", parsed.reason, undefined, { label: "OK", run: refuseAgent });
             return;
           }
           // Only a site already in the agent's own site list opens at once.
@@ -1399,11 +1407,7 @@ export function openSiteTab(
             },
             {
               label: "Not now",
-              run: () => {
-                addrInput.value = "";
-                answerAgent(false);
-                if (!disposed) void showIdleOrOpenSite();
-              },
+              run: refuseAgent,
             },
           );
           return;
@@ -1532,7 +1536,7 @@ export function openSiteTab(
   }
   root.append(topBar, agentBanner, nativeHint, stage);
 
-  if (opts.agentOpened && !opts.initialUrl) {
+  if (opts.agentOpened && !opts.initialUrl && !needsApp) {
     showAgentBanner(opts.agentOpened);
   }
 

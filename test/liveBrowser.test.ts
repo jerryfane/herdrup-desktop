@@ -186,6 +186,14 @@ describe("the browser tab in the web app", () => {
     viewer.dispose();
   });
 
+  test("an address the server kept back is not called a site on the agent's computer", async () => {
+    const { viewer, title } = await open("");
+    const root = viewer.element as unknown as FakeElement;
+    expect(title()).toBe("Shop helper wants to show a page");
+    expect(root.querySelector(".lb-status-detail")?.textContent).not.toContain("computer");
+    viewer.dispose();
+  });
+
   test("a public page opens outside with one press", async () => {
     const { viewer, title, button } = await open("https://example.com/news");
     expect(title()).toBe("Shop helper wants to open example.com");
@@ -478,6 +486,32 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     await flushMicrotasks();
     expect(publicCalls).toEqual([]);
     expect((root.querySelector(".lb-addr-input") as unknown as HTMLInputElement).value).toBe("");
+    viewer.dispose();
+  });
+
+  test("an address that cannot open is answered with OK, so the page it hides comes back", async () => {
+    const answers: boolean[] = [];
+    const never = async () => { throw new Error("must not open"); };
+    const viewer = openSiteTab("w1:p1", "h1", undefined, {
+      backend: {
+        platform: () => "desktop",
+        listSites: async () => ({ type: "sites", sites: [], revision: 1 }),
+        openPort: never,
+        openTab: never,
+        closeTab: async () => {},
+        openPublicSite: never,
+        openExternalBrowser: () => { throw new Error("must not open"); },
+      },
+      initialUrl: "file:///etc/passwd",
+      agentOpened: { agentName: "Shop helper", url: "file:///etc/passwd" },
+      onAgentAnswered: (open) => answers.push(open),
+    });
+    await flushMicrotasks();
+    const root = viewer.element as unknown as FakeElement;
+    expect(root.querySelector(".lb-status-title")?.textContent).toBe("Invalid address");
+    expect(answers).toEqual([]);
+    root.all().find((n) => n.tagName === "button" && n.textContent === "OK")!.onclick?.(undefined as never);
+    expect(answers).toEqual([false]);
     viewer.dispose();
   });
 

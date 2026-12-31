@@ -73,6 +73,7 @@ export class CommentOverlay {
   private nextId = 1;
   private activeTarget: CommentTarget | null = null;
   private activeLocalRect: RectTuple | null = null;
+  private activeCrop: MediaCrop | undefined;
   private activeBlob: Blob | null = null;
   private activeDataUrl: string | null = null;
   private activeCapturePromise: Promise<void> | null = null;
@@ -234,9 +235,11 @@ export class CommentOverlay {
         if (last.w === w && last.h === h) return;
         this.lastObservedSize = { w, h };
         if (this.popoverEl.hidden && this.highlightEl.hidden) return;
-        // Android's keyboard makes the page lower while the comment is typed. The
-        // content keeps its place then, unless a frozen picture is stretched over it.
+        // Android's keyboard makes the page lower while the comment is typed. A page
+        // keeps its place then, unless a frozen picture is stretched over it; an image
+        // moves and shrinks, so its marked part is found again.
         if (last.w === w && this.activeLocalRect && !this.desc.getPageSnapshot?.()) {
+          this.followMedia(this.activeLocalRect);
           this.positionPopover(this.activeLocalRect);
         } else {
           this.hidePopover();
@@ -244,6 +247,19 @@ export class CommentOverlay {
       });
       this.resizeObserver.observe(this.desc.container);
     }
+  }
+
+  /** Changes the rectangle in place: a crop still under way belongs to this same object. */
+  private followMedia(rect: RectTuple): void {
+    if (!this.activeCrop) return;
+    const { element, normalizedRect } = this.activeCrop;
+    const bounds = this.overlayEl.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    rect.x = box.left - bounds.left + normalizedRect.x * box.width;
+    rect.y = box.top - bounds.top + normalizedRect.y * box.height;
+    rect.w = normalizedRect.w * box.width;
+    rect.h = normalizedRect.h * box.height;
+    this.setBoxStyle(this.highlightEl, rect);
   }
 
   private bindIframeLoad(): void {
@@ -484,6 +500,7 @@ export class CommentOverlay {
     }
 
     this.activeLocalRect = localRect;
+    this.activeCrop = crop;
     this.highlightEl.hidden = false;
     this.setBoxStyle(this.highlightEl, localRect);
     this.showPopover(localRect, this.activeTarget.uiSubtitle);
@@ -649,6 +666,7 @@ export class CommentOverlay {
     this.highlightEl.hidden = true;
     this.activeTarget = null;
     this.activeLocalRect = null;
+    this.activeCrop = undefined;
     this.activeBlob = null;
     this.activeDataUrl = null;
     this.activeCapturePromise = null;

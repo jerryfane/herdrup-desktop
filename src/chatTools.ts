@@ -943,8 +943,9 @@ export class ChatTools {
     this.openBrowser({
      siteId: request.siteID,
      initialUrl: request.url,
-     agentOpened: request.url
-      ? { agentName: request.agentName || this.actions.agentName || "Agent", url: request.url }
+     // The web app can only say what was asked, also when the server kept the address back.
+     agentOpened: request.url || (this.actions.sitesNeedApp && !request.siteID)
+      ? { agentName: request.agentName || this.actions.agentName || "Agent", url: request.url ?? "" }
       : undefined,
      focus: false,
     });
