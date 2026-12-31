@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -22,11 +23,14 @@ import (
 // links are followed, only the stat reply names the resolved path, and a
 // version holds the file's device and inode.
 type diskHost struct {
+	mu     sync.Mutex
 	calls  []string
 	onRead func()
 }
 
 func (h *diskHost) Call(_ context.Context, method string, params, result any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.calls = append(h.calls, method)
 	var reply any
 	switch method {
@@ -201,5 +205,54 @@ func TestBridgeFileStatWithLinkedWorkingDirectory(t *testing.T) {
 	}
 	if r, err := d.ChatFileRange(context.Background(), token, "notes.txt", 0, 100, st.Version); err != nil || rangeText(r) != "hello" {
 		t.Fatalf("range: %q, %v", rangeText(r), err)
+	}
+}
+
+// Save and Share on a phone: the app writes the agent's file itself, one version of it, and leaves no
+// copy behind when it cannot.
+func TestExportChatFileWritesOneVersionOfTheFile(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir := realDir(t)
+	file := filepath.Join(dir, "report.pdf")
+	body := func(size int, seed byte) string {
+		b := make([]byte, size)
+		for i := range b {
+			b[i] = byte(i>>8) ^ byte(i)*31 + seed
+		}
+		return string(b)
+	}
+	first, second := body(6<<20+123, 1), body(3<<20+7, 2)
+	writeFile(t, file, first)
+	d, token, h := diskHostView(t, dir)
+	got, name := "", ""
+	d.saveCopy = func(path, as string) error {
+		data, err := os.ReadFile(path)
+		got, name = string(data), as
+		return err
+	}
+	ctx := context.Background()
+	if err := d.ExportChatFile(ctx, token, file, "../my report.pdf", false); err != nil || got != first || name != "my report.pdf" {
+		t.Fatalf("saved %d bytes as %q, want %d: %v", len(got), name, len(first), err)
+	}
+
+	reads := 0
+	h.onRead = func() {
+		if reads++; reads == 3 {
+			writeFile(t, file, second)
+		}
+	}
+	if err := d.ExportChatFile(ctx, token, file, "report.pdf", false); err != nil || got != second {
+		t.Fatalf("changed on the way: %d bytes, want the new %d: %v", len(got), len(second), err)
+	}
+
+	got, h.onRead = "", nil
+	if err := os.Truncate(file, maxExportBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ExportChatFile(ctx, token, file, "report.pdf", false); !errors.Is(err, errExportTooLarge) || got != "" {
+		t.Fatalf("over the limit: %v, saved %d bytes", err, len(got))
+	}
+	if left, _ := os.ReadDir(exportRoot()); len(left) != 0 {
+		t.Fatalf("%d copies left behind", len(left))
 	}
 }

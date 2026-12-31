@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 
+	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/gramstore"
 )
 
@@ -23,7 +25,11 @@ const (
 	maxExportBytes = 100 << 20
 	// A shared file is read by the other app after the sheet closed, at a time nobody reports.
 	exportKeep = time.Hour
+	// Ranges of one file read at a time, as many as the page reads.
+	exportReaders = 4
 )
+
+var errExportTooLarge = errors.New("This file is too large to save or share here.")
 
 type exportRegistry struct {
 	mu   sync.Mutex
@@ -110,7 +116,7 @@ func (d *Desk) ExportWrite(id, dataBase64 string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.size+int64(len(data)) > maxExportBytes {
-		return errors.New("This file is too large to save or share here.")
+		return errExportTooLarge
 	}
 	n, err := e.file.Write(data)
 	e.size += int64(n)
@@ -140,6 +146,87 @@ func (d *Desk) ExportFinish(id string, share bool) error {
 		_ = os.RemoveAll(filepath.Dir(path))
 	}
 	return err
+}
+
+// ExportChatFile saves or shares a file from the agent's machine without sending its bytes through
+// the page, which takes over a second for each MB on a phone. A file that changes meanwhile is read
+// once more from the start. Progress goes out under exportProgressKey.
+func (d *Desk) ExportChatFile(ctx context.Context, token, filePath, name string, share bool) error {
+	id, err := d.ExportStart(name)
+	if err != nil {
+		return err
+	}
+	file := d.exports.get(id).file
+	err = d.fetchChatFile(ctx, token, filePath, file)
+	if err != nil && err.Error() == "file_changed" {
+		if err = file.Truncate(0); err == nil {
+			err = d.fetchChatFile(ctx, token, filePath, file)
+		}
+	}
+	if err != nil {
+		d.ExportCancel(id)
+		return err
+	}
+	return d.ExportFinish(id, share)
+}
+
+func exportProgressKey(filePath string) string { return "export:" + filePath }
+
+// fetchChatFile writes one version of the agent's file into file, several ranges at a time.
+func (d *Desk) fetchChatFile(ctx context.Context, token, filePath string, file *os.File) error {
+	st, err := d.ChatFileStat(ctx, token, filePath)
+	if err != nil {
+		return err
+	}
+	if st.Size > maxExportBytes {
+		return errExportTooLarge
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var next, done atomic.Int64
+	var wg sync.WaitGroup
+	for range exportReaders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				from := next.Add(bridge.MaxReadRangeBytes) - bridge.MaxReadRangeBytes
+				if from >= st.Size {
+					return
+				}
+				to := min(from+bridge.MaxReadRangeBytes, st.Size)
+				if err := d.fetchChatFileRange(ctx, token, filePath, st.Version, file, from, to); err != nil {
+					cancel(err)
+					return
+				}
+				emitChatFileProgressState(token, exportProgressKey(filePath), done.Add(to-from), st.Size, "downloading")
+			}
+		}()
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+// fetchChatFileRange writes the bytes [from, to) of the agent's file; a server may answer in smaller pieces.
+func (d *Desk) fetchChatFileRange(ctx context.Context, token, filePath, version string, file *os.File, from, to int64) error {
+	for from < to {
+		r, err := d.ChatFileRange(ctx, token, filePath, from, to-from, version)
+		if err != nil {
+			return err
+		}
+		data, err := base64.StdEncoding.DecodeString(r.DataBase64)
+		if err != nil {
+			return err
+		}
+		if len(data) == 0 || int64(len(data)) > to-from {
+			return errors.New("file_changed")
+		}
+		if _, err := file.WriteAt(data, from); err != nil {
+			return err
+		}
+		from += int64(len(data))
+	}
+	return nil
 }
 
 // ExportCancel drops an export the page could not finish.

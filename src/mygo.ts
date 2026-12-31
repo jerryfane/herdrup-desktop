@@ -3016,6 +3016,12 @@ export const Desk = {
   /** ExportCancel drops an export the page could not finish. */
   exportCancel: bind<[string], void>("Desk.ExportCancel", (id: string) => [id]),
   /**
+   * ExportChatFile saves or shares a file from the agent's machine without sending its bytes through
+   * the page, which takes over a second for each MB on a phone. A file that changes meanwhile is read
+   * once more from the start. Progress goes out under exportProgressKey.
+   */
+  exportChatFile: bind<[string, string, string, boolean], void>("Desk.ExportChatFile", (token: string, filePath: string, name: string, share: boolean) => [token, filePath, name, share]),
+  /**
    * ExportFinish hands the finished file to the system: its share sheet, or the picker of where to
    * save it. A user who cancels gets no error.
    */

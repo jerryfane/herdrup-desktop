@@ -1,5 +1,5 @@
 import { isMyGo } from "mygo-runtime";
-import { Desk } from "./mygo";
+import { Desk, events } from "./mygo";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
 import { DOCUMENT_SIZE_LIMITS, isOverPreviewLimit, isSecretFilePath, READ_ERRORS } from "./chatFilePolicy";
 import { inferMimeFromPath } from "./chatToolsModel";
@@ -610,10 +610,35 @@ async function readExportBlob(file: ChatFile, onProgress?: FileReadProgress): Pr
   return exportBlob(file, loaded.bytes, loaded.mime);
 }
 
+/** In the Android app: let the app itself get `file` and hand it to the system, as bytes that cross the page
+ *  twice take over a second for each MB. False when the server cannot read parts of a file. */
+async function exportFromMachine(file: ChatFile, name: string, share: boolean, onProgress?: FileReadProgress): Promise<boolean> {
+  if (customSource) return false;
+  const token = resolveChatFileToken(file);
+  try {
+    const { size } = await deskByteSource.stat(file);
+    if (size > SAVE_SIZE_LIMIT) throw overSaveLimit(size);
+  } catch (err) {
+    if (isRangeUnsupportedError(err)) return false;
+    throw err;
+  }
+  const key = `export:${file.path}`;
+  const off = onProgress && events.chatFileProgress.on(ev => {
+    if (ev.token === token && ev.key === key) onProgress(ev.done, ev.total);
+  });
+  try {
+    await Desk.exportChatFile(token, file.path, name, share);
+  } finally {
+    off?.();
+  }
+  return true;
+}
+
 export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob, onProgress?: FileReadProgress): Promise<void> {
   if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be saved.");
-  const blob = data ? exportBlob(file, data) : await readExportBlob(file, onProgress);
   const filename = safeDownloadName(file.path || file.title);
+  if (!data && isAndroidApp() && await exportFromMachine(file, filename, false, onProgress)) return;
+  const blob = data ? exportBlob(file, data) : await readExportBlob(file, onProgress);
   if (isAndroidApp()) await exportFile(blob, filename, false);
   else triggerBlobDownload(blob, filename);
 }
@@ -622,6 +647,7 @@ export async function saveChatFile(file: ChatFile, data?: Uint8Array | Blob, onP
 export async function shareChatFile(file: ChatFile, data?: Uint8Array | Blob, onProgress?: FileReadProgress): Promise<void> {
   if (isSecretFilePath(file.path) || isSecretFilePath(file.title)) throw new Error("Secret files cannot be shared.");
   const filename = safeDownloadName(file.path || file.title);
+  if (!data && isAndroidApp() && await exportFromMachine(file, filename, true, onProgress)) return;
   const blob = data ? exportBlob(file, data) : await readExportBlob(file, onProgress);
   if (isAndroidApp()) return exportFile(blob, filename, true);
   if (typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
