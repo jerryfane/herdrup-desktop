@@ -8,6 +8,7 @@ import { initStarAsk } from "../src/starAsk";
 
 // Its own copy: other test files replace this module for the whole run.
 const { renderGramMarkdown } = await import("../src/gramMarkdown?own" as string) as typeof import("../src/gramMarkdown");
+const { inlineMarkdown } = await import("../src/chatMarkdown?own" as string) as typeof import("../src/chatMarkdown");
 
 const G = globalThis as Record<string, unknown>;
 const purify = DOMPurify as unknown as { sanitize: unknown };
@@ -62,6 +63,17 @@ test("the star ask and the account notice say why their page did not open", asyn
   await Bun.sleep(0);
   expect(alerts()).toEqual([REASON, REASON]);
   expect(opened).toHaveLength(2);
+});
+
+test("a link in a chat reply says why it did not open", async () => {
+  const body = inlineMarkdown("") as unknown as FakeElement;
+  const link = doc.createElement("a");
+  link.setAttribute("href", "MyApp.app");
+  body.append(link);
+  link.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+  await Bun.sleep(0);
+  expect(opened).toEqual(["MyApp.app"]);
+  expect(alerts()).toEqual([REASON]);
 });
 
 test("a Gram message hands on why its link did not open", async () => {

@@ -13,19 +13,25 @@ var secretFilenamesJSON []byte
 //go:embed read_errors.json
 var readErrorsJSON []byte
 
+// Refusals say that a file cannot be read by this path, whatever is tried.
+type Refusals struct {
+	UnsupportedType, NotRegular, Traversal, HomeRelative, InvalidPath string
+	SystemFile, HiddenFile, SecretFile, LinkEscapes, LinkRefused      string
+}
+
 // ReadErrors are the words the page recognises a failed file read by; src/chatFilePolicy.ts reads the same file.
 var ReadErrors = func() (e struct {
 	NotFound, OverLimitEnd string
-	// Refusals: the file cannot be read by this path, whatever is tried.
-	UnsupportedType, NotRegular, Traversal, HomeRelative, InvalidPath string
-	SystemFile, HiddenFile, SecretFile, LinkEscapes, LinkRefused      string
+	Refusals               `json:"refusals"`
 }) {
 	if err := json.Unmarshal(readErrorsJSON, &e); err != nil {
 		panic(err)
 	}
-	for v, i := reflect.ValueOf(e), 0; i < v.NumField(); i++ {
-		if v.Field(i).String() == "" {
-			panic("read_errors.json lacks " + v.Type().Field(i).Name)
+	for _, v := range []reflect.Value{reflect.ValueOf(e), reflect.ValueOf(e.Refusals)} {
+		for i := range v.NumField() {
+			if v.Field(i).IsZero() {
+				panic("read_errors.json lacks " + v.Type().Field(i).Name)
+			}
 		}
 	}
 	return e

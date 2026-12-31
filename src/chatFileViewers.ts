@@ -26,7 +26,7 @@ import {
   thisFile,
   toBlobPart,
 } from "./chatFileReader";
-import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage, isOverPreviewLimit } from "./chatFilePolicy";
+import { FILE_MISSING, fileAccessMessage, isOverPreviewLimit, READ_ERRORS } from "./chatFilePolicy";
 import { openInteractivePageViewer } from "./interactivePageViewer";
 import type { PageAssetFetcher } from "./web/pageSandbox";
 import { attachImageZoom } from "./imageZoom";
@@ -159,7 +159,7 @@ export function renderViewerError(
     renderMessageState(container, "", blocked);
     return;
   }
-  if (reason === FILE_NOT_FOUND) {
+  if (reason === READ_ERRORS.notFound) {
     renderMessageState(container, "", FILE_MISSING, undefined, undefined, actions.onRetry);
     return;
   }

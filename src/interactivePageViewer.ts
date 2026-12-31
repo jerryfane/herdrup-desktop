@@ -5,7 +5,7 @@ import type { ChatFile, ChatFileViewer, ViewerControl } from "./chatFiles";
 import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
 import { saveChatFile } from "./chatFileReader";
 import { buildStaticHtmlPreview } from "./chatFilePreview";
-import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage } from "./chatFilePolicy";
+import { FILE_MISSING, fileAccessMessage, READ_ERRORS } from "./chatFilePolicy";
 import { errorText } from "./errors";
 import { CommentOverlay } from "./commentOverlay";
 import {
@@ -324,7 +324,7 @@ export function openInteractivePageViewer(
           showBanner(blocked);
           return;
         }
-        if (errorText(err) === FILE_NOT_FOUND) {
+        if (errorText(err) === READ_ERRORS.notFound) {
           missing = true;
           commentOverlay.setActive(false);
           showBanner(FILE_MISSING);

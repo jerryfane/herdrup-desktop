@@ -1,5 +1,5 @@
 import { ChatFilePreview } from "./chatFilePreview";
-import { FILE_NOT_FOUND, SECRET_FILE_MESSAGE } from "./chatFilePolicy";
+import { READ_ERRORS, SECRET_FILE_MESSAGE } from "./chatFilePolicy";
 import { decodeBase64, shareChatFile } from "./chatFileReader";
 import { renderViewerError } from "./chatFileViewers";
 import {
@@ -616,7 +616,7 @@ export class ChatTools {
    renderViewerError(status, "This file could not be opened.", err, { onRetry: () => this.locateFile(tab) });
   };
   void locateChatFile(tab.file, path => this.findChatFile(path)).then(found => {
-   if (!found) failed(new Error(FILE_NOT_FOUND));
+   if (!found) failed(new Error(READ_ERRORS.notFound));
    else if (!closed.signal.aborted) this.placeFile(tab, this.bindViewToken(found));
   }, failed);
  }

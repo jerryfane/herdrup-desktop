@@ -1,7 +1,7 @@
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import type { ChatFile, ChatFileKind } from "./chatFiles";
-import { DOCUMENT_SIZE_LIMITS, FILE_NOT_FOUND, isOverPreviewLimit, isSecretFilePath } from "./chatFilePolicy";
+import { DOCUMENT_SIZE_LIMITS, isOverPreviewLimit, isSecretFilePath, READ_ERRORS } from "./chatFilePolicy";
 import { inferMimeFromPath } from "./chatToolsModel";
 import { errorText } from "./errors";
 
@@ -487,7 +487,7 @@ export async function chatFileIsThere(file: ChatFile): Promise<boolean> {
   } catch (err) {
     // Too large to show is there all the same.
     if (err instanceof FileSizeLimitError || isOverPreviewLimit(errorText(err))) return true;
-    if (errorText(err) === FILE_NOT_FOUND) return false;
+    if (errorText(err) === READ_ERRORS.notFound) return false;
     throw err;
   }
 }

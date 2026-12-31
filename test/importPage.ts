@@ -34,5 +34,10 @@ export async function importPage<T>(load: () => Promise<T>): Promise<T> {
     subscribed.push(s); held.add(s);
     return off;
   };
-  try { return await load(); } finally { runtime.on = on; }
+  try {
+    const loaded = await load();
+    // A fresh page remembers no chats and no machine list; an earlier file's list would refuse this one's chats.
+    (await import("../src/chatMemory")).forgetChats();
+    return loaded;
+  } finally { runtime.on = on; }
 }

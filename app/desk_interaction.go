@@ -2054,7 +2054,7 @@ func (d *Desk) ChatDismissAsk(ctx context.Context, token, askID string) (ChatDis
 func (d *Desk) OpenExternalURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "mailto") {
-		return errors.New("unsupported link scheme")
+		return errors.New("HerdrUp opens only web and e-mail links.")
 	}
 	return mygoOpenExternal(raw)
 }

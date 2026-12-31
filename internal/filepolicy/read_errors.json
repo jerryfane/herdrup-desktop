@@ -1,14 +1,16 @@
 {
   "notFound": "File not found on the remote host.",
   "overLimitEnd": "preview limit.",
-  "unsupportedType": "This file type is not supported for preview.",
-  "notRegular": "Only regular files can be previewed.",
-  "traversal": "Path traversal is not allowed.",
-  "homeRelative": "Home-relative paths are not supported; use a workspace or absolute path.",
-  "invalidPath": "Invalid file path.",
-  "systemFile": "System files outside the workspace cannot be previewed.",
-  "hiddenFile": "Hidden files and dotfiles cannot be previewed.",
-  "secretFile": "Sensitive or secret files cannot be previewed.",
-  "linkEscapes": "Symbolic link escapes the agent working directory.",
-  "linkRefused": "Symbolic links cannot be previewed."
+  "refusals": {
+    "unsupportedType": "This file type is not supported for preview.",
+    "notRegular": "Only regular files can be previewed.",
+    "traversal": "Path traversal is not allowed.",
+    "homeRelative": "Home-relative paths are not supported; use a workspace or absolute path.",
+    "invalidPath": "Invalid file path.",
+    "systemFile": "System files outside the workspace cannot be previewed.",
+    "hiddenFile": "Hidden files and dotfiles cannot be previewed.",
+    "secretFile": "Sensitive or secret files cannot be previewed.",
+    "linkEscapes": "Symbolic link escapes the agent working directory.",
+    "linkRefused": "Symbolic links cannot be previewed."
+  }
 }

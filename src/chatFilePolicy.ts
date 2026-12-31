@@ -6,8 +6,8 @@ import policy from "../internal/filepolicy/secret_filenames.json";
 import readErrors from "../internal/filepolicy/read_errors.json";
 
 /** The words the desktop and the web app fail a file read with; Go reads the same file (internal/filepolicy). */
-export const READ_ERRORS = readErrors;
-const { notFound: _notFound, overLimitEnd: _overLimitEnd, ...refusals } = readErrors;
+const { refusals, ...others } = readErrors;
+export const READ_ERRORS = { ...others, ...refusals };
 
 export const SECRET_FILE_MESSAGE = "HerdrUp can’t open, save or share sensitive files.";
 
@@ -30,10 +30,7 @@ export function fileAccessMessage(message: string): string | undefined {
   return accessMessages.get(message);
 }
 
-/** What the desktop (mapChatFileReadError) and the web app (mapWebFsReadFileError) say of a file that is not there. */
-export const FILE_NOT_FOUND = readErrors.notFound;
-
-/** What the person reads then: nothing to save or share, but the agent may still write it. */
+/** What the person reads of a file that is not there (READ_ERRORS.notFound): nothing to save or share, but the agent may still write it. */
 export const FILE_MISSING = "This file is not on the agent’s machine. It may have been moved or deleted.";
 
 /** Says that a file is too large to show; `size` where it is known. */

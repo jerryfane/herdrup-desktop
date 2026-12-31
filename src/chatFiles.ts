@@ -10,6 +10,7 @@ import {
   shareChatFile,
   type ChatFileByteSource,
 } from "./chatFileReader";
+import type { MarkedExtension } from "marked";
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 
@@ -244,7 +245,6 @@ function namedPath(raw: string, fromLink: boolean): { path: string; decoded: boo
   decoded = true;
   if (s.length >= 3 && s[0] === "/" && WINDOWS_DRIVE_RE.test(s.slice(1))) s = s.slice(1);
  } else {
-  if (s.startsWith("//") || s.startsWith("\\\\")) return null;
   if (s.startsWith("#")) return null;
   // A bare basename followed by a line number (app.ts:42) looks like a URI scheme.
   if (SCHEME_RE.test(s.replace(LINE_COLON_RE, "")) && !WINDOWS_DRIVE_RE.test(s)) return null;
@@ -261,6 +261,7 @@ function namedPath(raw: string, fromLink: boolean): { path: string; decoded: boo
  }
 
  if (!s || s.length > MAX_PATH_LEN || hasControlOrBidi(s)) return null;
+ if (s.startsWith("//") || s.startsWith("\\\\")) return null;
 
  // Strip line/column suffixes (#L10-L20, :42:10).
  s = s.replace(LINE_HASH_RE, "");
@@ -330,10 +331,26 @@ function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: bo
 function otherLinkedPath(href: string): string | null {
  const path = namedPath(href, true)?.path.replace(/^(?:\.\/)+(?=.)/, "");
  if (!path) return null;
- const first = path.split(/[\\/]/, 1)[0]!;
+ const first = path.split(/[\\/]/, 1)[0]!.replace(/:\d+$/, "");
  if (looksLikeDomainSegment(first) || /^\d+(?:\.\d+){3}$/.test(first)) return null;
  return SCHEME_RE.test(href.trim()) && !/[.\\/]/.test(path) ? null : path;
 }
+
+/** Writes links like `main.c:10` and `file:///work/a.md` as plain paths: the message cleaner (messageSanitize.ts) drops
+ *  an address that begins like a scheme it does not know. linkChatFiles opens them. */
+export const FILE_LINKS: MarkedExtension = {
+ renderer: {
+  link(token) {
+   if (!SCHEME_RE.test(token.href)) return false;
+   const href = token.href.replace(/&amp;/g, "&");
+   const path = normalizeFilePath(href, { allowBare: true, fromLink: true }) ?? otherLinkedPath(href);
+   if (!path || WINDOWS_DRIVE_RE.test(path)) return false;
+   // Encoded, so that neither a character reference (&#47;) nor a backslash can turn the path into another address.
+   token.href = (path.startsWith("/") ? "" : "./") + path.replace(/[%&#?\\]/g, encodeURIComponent);
+   return false;
+  },
+ },
+};
 
 const DELIMITERS = new Set([
  ",", ";", "=", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`", "*", "~", "—", "–", "\u201c", "\u201d", "\u2018", "\u2019",
