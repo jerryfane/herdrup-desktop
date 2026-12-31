@@ -528,6 +528,7 @@ export function createPdfViewer(
       const existingBadge = host.querySelector(".cf-pdf-match-badge");
       host.replaceChildren(canvas);
       if (existingBadge) host.append(existingBadge);
+      commentOverlay.followMedia();
     } catch {
       renderedScale.delete(pageNum);
     }

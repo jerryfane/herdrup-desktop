@@ -169,7 +169,7 @@ describe("the browser tab in the web app", () => {
         openExternalBrowser: (address: string) => { outside.push(address); },
       },
       initialUrl: url,
-      agentOpened: { agentName: "Shop helper", url },
+      agentOpened: { agentName: "Shop helper" },
     });
     await new Promise((r) => setTimeout(r, 0));
     const root = viewer.element as unknown as FakeElement;
@@ -282,7 +282,7 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     const viewer = openSiteTab("w1:p1", "h1", undefined, {
       backend,
       initialUrl: "http://localhost:6379/",
-      agentOpened: { agentName: "Shop helper", url: "http://localhost:6379/" },
+      agentOpened: { agentName: "Shop helper" },
     });
     await flushMicrotasks();
 
@@ -468,7 +468,7 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     const viewer = openSiteTab("w1:p1", "h1", undefined, {
       backend,
       initialUrl: "https://attacker.example/phish",
-      agentOpened: { agentName: "Shop helper", url: "https://attacker.example/phish" },
+      agentOpened: { agentName: "Shop helper" },
     });
     await flushMicrotasks();
 
@@ -503,7 +503,7 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
         openExternalBrowser: () => { throw new Error("must not open"); },
       },
       initialUrl: "file:///etc/passwd",
-      agentOpened: { agentName: "Shop helper", url: "file:///etc/passwd" },
+      agentOpened: { agentName: "Shop helper" },
       onAgentAnswered: (open) => answers.push(open),
     });
     await flushMicrotasks();
@@ -556,7 +556,7 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     const viewer = openSiteTab("w1:p1", "h1", undefined, {
       backend,
       initialUrl: "http://localhost:5173/dashboard",
-      agentOpened: { agentName: "Shop helper", url: "http://localhost:5173/dashboard" },
+      agentOpened: { agentName: "Shop helper" },
     });
     await flushMicrotasks();
 

@@ -1450,8 +1450,17 @@ test("A page an agent asks for takes the open one's place only when the user agr
   earlier: async () => false,
   terminalView: { element: document.createElement("div"), setVisible() {}, dispose() {}, selectedTerminalID: undefined, restoreTerminal() {} } as unknown as ChatToolTerminals,
  }, { token: "t1", paneID: "p1", name: "agent", heading: "agent", guest: false, cwd: "/work" } as unknown as AgentView, root);
- const ask = (url: string) => tools.openBrowser({ initialUrl: url, agentOpened: { agentName: "agent", url }, focus: false });
+ const ask = (url: string) => tools.openBrowser({ initialUrl: url, agentOpened: { agentName: "agent" }, focus: false });
  const titles = () => findAll(tools.element, ".panel-tab-label").map(n => n.textContent);
+ // The web app can show no site instead: a refused request with nothing behind it closes.
+ const { actions } = tools as unknown as { actions: { sitesNeedApp?: boolean } };
+ actions.sitesNeedApp = true;
+ ask("https://z.example/");
+ expect(titles()).toEqual(["z.example"]);
+ answer["https://z.example/"]!(false);
+ expect(titles()).toEqual([]);
+ expect(closed.splice(0)).toEqual(["https://z.example/"]);
+ actions.sitesNeedApp = false;
  ask("https://a.example/");
  answer["https://a.example/"]!(true);
  // Refused: the open page is back, never closed. A second request replaces only the first one.

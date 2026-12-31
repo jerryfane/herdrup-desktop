@@ -73,7 +73,9 @@ export class CommentOverlay {
   private nextId = 1;
   private activeTarget: CommentTarget | null = null;
   private activeLocalRect: RectTuple | null = null;
-  private activeCrop: MediaCrop | undefined;
+  /** The media itself, not its element: a PDF's zoom replaces the canvas under an open comment. */
+  private activePart: { media: CommentMedia; normalizedRect: RectTuple } | undefined;
+  private captureSeq = 0;
   private activeBlob: Blob | null = null;
   private activeDataUrl: string | null = null;
   private activeCapturePromise: Promise<void> | null = null;
@@ -239,8 +241,7 @@ export class CommentOverlay {
         // keeps its place then, unless a frozen picture is stretched over it; an image
         // moves and shrinks, so its marked part is found again.
         if (last.w === w && this.activeLocalRect && !this.desc.getPageSnapshot?.()) {
-          this.followMedia(this.activeLocalRect);
-          this.positionPopover(this.activeLocalRect);
+          this.followMedia();
         } else {
           this.hidePopover();
         }
@@ -249,17 +250,23 @@ export class CommentOverlay {
     }
   }
 
-  /** Changes the rectangle in place: a crop still under way belongs to this same object. */
-  private followMedia(rect: RectTuple): void {
-    if (!this.activeCrop) return;
-    const { element, normalizedRect } = this.activeCrop;
-    const bounds = this.overlayEl.getBoundingClientRect();
-    const box = element.getBoundingClientRect();
-    rect.x = box.left - bounds.left + normalizedRect.x * box.width;
-    rect.y = box.top - bounds.top + normalizedRect.y * box.height;
-    rect.w = normalizedRect.w * box.width;
-    rect.h = normalizedRect.h * box.height;
-    this.setBoxStyle(this.highlightEl, rect);
+  /** The marked part is found again after its image or PDF page moved, changed size or was drawn anew. */
+  followMedia(): void {
+    if (!this.activeLocalRect) return;
+    const element = this.activePart?.media.element;
+    if (this.activePart && element) {
+      const { normalizedRect } = this.activePart;
+      const bounds = this.overlayEl.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      this.activeLocalRect = {
+        x: box.left - bounds.left + normalizedRect.x * box.width,
+        y: box.top - bounds.top + normalizedRect.y * box.height,
+        w: normalizedRect.w * box.width,
+        h: normalizedRect.h * box.height,
+      };
+      this.setBoxStyle(this.highlightEl, this.activeLocalRect);
+    }
+    this.positionPopover(this.activeLocalRect);
   }
 
   private bindIframeLoad(): void {
@@ -408,10 +415,11 @@ export class CommentOverlay {
   private startCaptureForRect(localRect: RectTuple, crop?: MediaCrop): void {
     this.activeBlob = null;
     this.activeDataUrl = null;
+    const seq = ++this.captureSeq;
     const p = this.captureAtOurRect(localRect, crop).then(async (blob) => {
-      if (!blob || this.disposed || this.activeLocalRect !== localRect) return;
+      if (!blob || this.disposed || this.captureSeq !== seq) return;
       const dataUrl = await blobToDataUrl(blob);
-      if (!this.disposed && this.activeLocalRect === localRect) {
+      if (!this.disposed && this.captureSeq === seq) {
         this.activeBlob = blob;
         this.activeDataUrl = dataUrl;
       }
@@ -429,6 +437,7 @@ export class CommentOverlay {
     const clickX = snapOpts?.clickPoint?.x ?? localRect.x + localRect.w / 2;
     const clickY = snapOpts?.clickPoint?.y ?? localRect.y + localRect.h / 2;
     let crop: MediaCrop | undefined;
+    let part: typeof this.activePart;
     if (this.desc.kind === "page") {
       const containerW = Math.max(1, bounds.width || 1);
       const containerH = Math.max(1, bounds.height || 1);
@@ -490,6 +499,7 @@ export class CommentOverlay {
         w: w / box.width, h: h / box.height,
       };
       crop = { element, normalizedRect };
+      part = { media, normalizedRect };
       if (this.desc.kind === "pdf") {
         if (!media.page) return this.hidePopover();
         this.activeTarget = buildPdfCommentTarget({ page: media.page, normalizedRect });
@@ -500,7 +510,7 @@ export class CommentOverlay {
     }
 
     this.activeLocalRect = localRect;
-    this.activeCrop = crop;
+    this.activePart = part;
     this.highlightEl.hidden = false;
     this.setBoxStyle(this.highlightEl, localRect);
     this.showPopover(localRect, this.activeTarget.uiSubtitle);
@@ -666,7 +676,8 @@ export class CommentOverlay {
     this.highlightEl.hidden = true;
     this.activeTarget = null;
     this.activeLocalRect = null;
-    this.activeCrop = undefined;
+    this.activePart = undefined;
+    this.captureSeq++;
     this.activeBlob = null;
     this.activeDataUrl = null;
     this.activeCapturePromise = null;
