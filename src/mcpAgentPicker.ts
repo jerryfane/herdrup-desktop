@@ -85,7 +85,7 @@ export class McpAgentPicker {
   selectedCount(): number {
     let n = 0;
     for (const m of this.machines) {
-      if (m.offline || m.revoked) continue;
+      if (m.offline || m.revoked || m.unavailable) continue;
       n += this.countSelectedFor(m);
     }
     return n;
@@ -93,7 +93,7 @@ export class McpAgentPicker {
 
   selectedFor(machineKey: string): string[] {
     const m = this.machines.find(item => item.key === machineKey);
-    if (!m || m.offline || m.revoked) return [];
+    if (!m || m.offline || m.revoked || m.unavailable) return [];
     const out: string[] = [];
     for (const a of m.agents) {
       if (this.selected.has(agentSelectionKey(m.key, a.terminalId))) {
@@ -175,6 +175,8 @@ export class McpAgentPicker {
               : "Offline · unchanged";
         } else if (m.revoked) {
           rightLabel.textContent = "Revoked";
+        } else if (m.unavailable) {
+          rightLabel.textContent = m.statusLabel || "Unavailable";
         } else {
           const sel = this.countSelectedFor(fullMachine);
           const tot = fullMachine.agents.length;
@@ -200,6 +202,14 @@ export class McpAgentPicker {
             "div",
             "mcp-connect-empty",
             m.statusNote || "This connection was revoked on this machine.",
+          ),
+        );
+      } else if (m.unavailable) {
+        card.append(
+          el(
+            "div",
+            "mcp-connect-empty",
+            m.statusNote || "Unavailable.",
           ),
         );
       } else if (m.agents.length === 0) {

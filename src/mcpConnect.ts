@@ -187,11 +187,33 @@ export async function showMcpConnectSheet(
   labelField.append(labelInput);
 
   // Agent checklist grouped by machine (shared picker, all unticked by default)
-  const pickerMachines: McpPickerMachine[] = machines.map(m => ({
-    key: m.machineId,
-    machineLabel: m.machineLabel,
-    agents: m.agents,
-  }));
+  const pickerMachines: McpPickerMachine[] = machines.map(m => {
+    if (m.unavailable === "update_herdr") {
+      return {
+        key: m.machineId,
+        machineLabel: m.machineLabel,
+        agents: [],
+        unavailable: true,
+        statusLabel: "Update herdr",
+        statusNote: `${m.machineLabel}: update herdr on it to share its agents`,
+      };
+    }
+    if (m.unavailable === "unreachable") {
+      return {
+        key: m.machineId,
+        machineLabel: m.machineLabel,
+        agents: [],
+        unavailable: true,
+        statusLabel: "Offline",
+        statusNote: `${m.machineLabel} is not reachable`,
+      };
+    }
+    return {
+      key: m.machineId,
+      machineLabel: m.machineLabel,
+      agents: m.agents,
+    };
+  });
   const picker = new McpAgentPicker({
     machines: pickerMachines,
     onChange: () => syncButtons(),
