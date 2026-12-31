@@ -1536,10 +1536,6 @@ export function openSiteTab(
   }
   root.append(topBar, agentBanner, nativeHint, stage);
 
-  if (opts.agentOpened && !opts.initialUrl && !needsApp) {
-    showAgentBanner(opts.agentOpened);
-  }
-
   const syncNarrowPanel = () => {
     if (disposed) return;
     const next = measureNarrowPanel();

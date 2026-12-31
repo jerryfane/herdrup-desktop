@@ -622,6 +622,30 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       expect(mark.hidden).toBe(false);
       expect([mark.style.left, mark.style.top, mark.style.width, mark.style.height]).toEqual(["25px", "18px", "20px", "15px"]);
       image.dispose();
+
+      // A PDF's zoom draws its page on a new canvas: the mark follows that one, not the removed one.
+      const pages = document.createElement("div");
+      const canvas = (left: number, top: number, width: number, height: number) => {
+        const drawn = document.createElement("canvas");
+        drawn.getBoundingClientRect = () => (drawn === shown ? { left, top, width, height } : { left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
+        return drawn;
+      };
+      let shown: HTMLCanvasElement | null = null;
+      shown = canvas(0, 0, 100, 60);
+      const pdf = new CommentOverlay({ kind: "pdf", container: pages, getMediaAt: () => ({ page: 1, get element() { return shown; } }), onSend: () => {} });
+      resized(360, 700);
+      pdf.setActive(true);
+      await pdf.pickAt({ x: 10, y: 15, w: 40, h: 30 }, "Part");
+      const part = pages.querySelector<HTMLElement>(".lb-comment-highlight")!;
+      const place4 = () => [part.style.left, part.style.top, part.style.width, part.style.height];
+      shown = canvas(0, 0, 200, 120);
+      pdf.followMedia();
+      expect(place4()).toEqual(["20px", "30px", "80px", "60px"]);
+      shown = canvas(20, 10, 50, 30);
+      resized(360, 200);
+      expect(part.hidden).toBe(false);
+      expect(place4()).toEqual(["25px", "18px", "20px", "15px"]);
+      pdf.dispose();
     } finally {
       Object.assign(globalThis, saved);
     }

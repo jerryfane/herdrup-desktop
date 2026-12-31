@@ -55,7 +55,6 @@ export interface SiteTabHandle {
 
 export interface AgentOpenedNotice {
   agentName: string;
-  url: string;
 }
 
 export type RuntimePlatformKind = "desktop" | "web" | "android";

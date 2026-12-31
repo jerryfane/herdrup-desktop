@@ -798,7 +798,7 @@ export class ChatTools {
    port?: number;
    label?: string;
    initialUrl?: string;
-   agentOpened?: { agentName: string; url: string };
+   agentOpened?: { agentName: string };
    focus?: boolean;
   } = {},
  ) {
@@ -867,7 +867,11 @@ export class ChatTools {
   if (at < 0) return;
   tab.asking = false;
   const before = tab.before;
-  if (!before) return;
+  if (!before) {
+   // The web app has no site to show in its place.
+   if (!open && this.actions.sitesNeedApp) this.closeTab(tab.id);
+   return;
+  }
   tab.before = undefined;
   if (open) {
    this.disposeSite(before);
@@ -945,7 +949,7 @@ export class ChatTools {
      initialUrl: request.url,
      // The web app can only say what was asked, also when the server kept the address back.
      agentOpened: request.url || (this.actions.sitesNeedApp && !request.siteID)
-      ? { agentName: request.agentName || this.actions.agentName || "Agent", url: request.url ?? "" }
+      ? { agentName: request.agentName || this.actions.agentName || "Agent" }
       : undefined,
      focus: false,
     });
