@@ -379,6 +379,8 @@
 /* Block directives (chatDirectives.ts). A callout and a details block are neutral cards like a
    reply image: hairline border, surface fill, card radius. Kinds differ only by icon and title. */
 .chat-markdown :is(.chat-callout, .chat-details) { box-sizing: border-box; margin: 0; border: 1px solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-surface); }
+/* Inside a card (an agent's message, the helpers' card, another note) it is a plain raised block: no outline in an outline. */
+.chat-markdown :is(.chat-callout, .chat-details) :is(.chat-callout, .chat-details), :is(.chat-agent-bubble, .chat-team) .chat-markdown :is(.chat-callout, .chat-details) { border-color: transparent; background: var(--color-surface-raised); }
 .chat-markdown .chat-callout { display: flex; flex-direction: column; gap: 8px; padding: 9px 12px 10px; }
 .chat-markdown .chat-callout-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .chat-markdown .chat-callout-icon { flex: none; display: flex; color: var(--color-text-dim); }

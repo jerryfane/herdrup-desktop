@@ -1414,12 +1414,13 @@ export interface MCPConnectLink {
 
 /**
  * MCPConnectMachineAgents groups selectable agents under one owner machine
- * advertising capabilities.mcp_grants.
+ * (or a machine reached through a saved hub) for the MCP approval sheet.
  */
 export interface MCPConnectMachineAgents {
   machineId: string;
   machineLabel: string;
   agents: MCPConnectAgent[];
+  unavailable?: string;
 }
 
 /** MCPConnectRequest is the pending OAuth request returned by GET /v1/mcp/requests/:id. */
@@ -3300,8 +3301,10 @@ export const Desk = {
   /** MCPConnectGetRequest fetches details of a pending MCP OAuth request. */
   mcpConnectGetRequest: bind<[string, string], MCPConnectRequest>("Desk.MCPConnectGetRequest", (gateway: string, requestID: string) => [gateway, requestID]),
   /**
-   * MCPConnectListAgents lists active agents grouped by owner saved machines that
-   * advertise capabilities.mcp_grants.
+   * MCPConnectListAgents lists active agents grouped by owner saved machines and
+   * machines reached through a saved hub. Saved machines that are offline or need
+   * a herdr update, and inner machines with agents whose herdr is too old, are
+   * returned with an empty agent list and Unavailable set.
    */
   mcpConnectListAgents: bind<[], MCPConnectMachineAgents[]>("Desk.MCPConnectListAgents", () => []),
   /**
@@ -3314,8 +3317,9 @@ export const Desk = {
   mcpConnectionEditState: bind<[MCPConnectionMachine[]], MCPMachineGrantEditState[]>("Desk.MCPConnectionEditState", (machines: MCPConnectionMachine[]) => [machines]),
   /**
    * MCPConnectionGrantCounts queries mcp.grant.list across saved owner machines
-   * in parallel and returns the live agent count (and revoked state) per grant_id.
-   * Unreachable machines are skipped so callers can fall back to the gateway count.
+   * (and machines behind them) in parallel and returns the live agent count (and
+   * revoked state) per grant_id. Unreachable machines are skipped so callers can
+   * fall back to the gateway count.
    */
   mcpConnectionGrantCounts: bind<[], Record<string, MCPGrantSummary>>("Desk.MCPConnectionGrantCounts", () => []),
   /** MCPConnectionRename updates the display label of a gateway connection. */

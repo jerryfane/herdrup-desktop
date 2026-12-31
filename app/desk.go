@@ -353,8 +353,10 @@ type Desk struct {
 	// pendingMCPConnect is a herdrup://mcp-connect link the system opened,
 	// until the page takes it (desk_mcp_connect.go).
 	pendingMCPConnect *mcpConnectPending
-	// mcpHostMachines remembers host_id -> saved machineID for revoking MCP grants.
+	// mcpHostMachines remembers host_id -> machineID (saved or hub/inner) for MCP grants.
 	mcpHostMachines map[string]string
+	// mcpMachineLabels remembers combined hub/inner machineID -> display label.
+	mcpMachineLabels map[string]string
 	// mcpClientFor overrides ownerClient in tests for MCP grant RPCs.
 	mcpClientFor func(ctx context.Context, m Machine) (*engine.Client, func(), error)
 	state        ConnState

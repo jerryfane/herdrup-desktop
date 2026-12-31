@@ -109,7 +109,7 @@ func (d *Desk) PromptLog(ctx context.Context, machineID, session, machine string
 		return PromptLogPage{}, ctx.Err()
 	}
 	if err != nil {
-		page.Error, page.MissingFeature = err.Error(), promptLogMissing(err)
+		page.Error, page.MissingFeature = err.Error(), herdrLacksMethod(err)
 	} else {
 		page.Entries, page.Open, page.Unread, page.Revision = res.Entries, res.Open, res.Unread, res.Revision
 		if res.NextBeforeID != nil {
@@ -144,10 +144,10 @@ func (d *Desk) PromptLogMarkRead(ctx context.Context, machineID, session, machin
 	return err
 }
 
-// promptLogMissing reports whether err says the herdr has no prompt log:
+// herdrLacksMethod reports whether err says the herdr is too old for a call:
 // it doesn't advertise it, or doesn't know the method (a saved machine's
 // herdr, which the connected one's ping says nothing about).
-func promptLogMissing(err error) bool {
+func herdrLacksMethod(err error) bool {
 	var unsupported *engine.ErrUnsupported
 	var api *bridge.APIError
 	return errors.As(err, &unsupported) || (errors.As(err, &api) && (api.Code == "unsupported" || api.Code == "unknown_method" ||

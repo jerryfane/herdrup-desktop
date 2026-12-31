@@ -24,6 +24,8 @@ export interface McpPickerMachine {
   agents: readonly McpPickerAgent[];
   offline?: boolean;
   revoked?: boolean;
+  unavailable?: boolean;
+  statusLabel?: string;
   statusNote?: string;
   unchangeableCount?: number;
 }
@@ -99,7 +101,7 @@ export function filterPickerMachines(
       out.push(m);
       continue;
     }
-    if (m.offline || m.revoked) continue;
+    if (m.offline || m.revoked || m.unavailable) continue;
     const matched = m.agents.filter(
       a =>
         a.name.toLowerCase().includes(q) ||

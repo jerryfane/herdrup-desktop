@@ -1195,3 +1195,52 @@ test("edit agents preserves session pins on unchanged agents when saving", async
     ],
   ]);
 });
+
+test("showMcpConnectSheet shows update-herdr and unreachable lines for unavailable machines", async () => {
+  installFakeDom();
+
+  const api: McpConnectApi = {
+    accountState: async () => ({ signedIn: true }),
+    getRequest: async () => ({
+      gateway: "https://mcp.herdrup.app",
+      requestId: "req-unavail",
+      clientName: "Claude",
+      redirectHost: "claude.ai",
+      devicePub: "pub123",
+      expiresMs: Date.now() + 600_000,
+    }),
+    listAgents: async () => [
+      {
+        machineId: "alice@hub.local:22/old-box",
+        machineLabel: "Old Box",
+        agents: [],
+        unavailable: "update_herdr",
+      },
+      {
+        machineId: "alice@offline.local:22",
+        machineLabel: "Offline Mac",
+        agents: [],
+        unavailable: "unreachable",
+      },
+      {
+        machineId: "alice@hub.local:22/box-b",
+        machineLabel: "Server B",
+        agents: [{ terminalId: "tb1", name: "Builder", agent: "omp" }],
+      },
+    ],
+    approve: async () => ({ approved: true }),
+    deny: async () => {},
+  };
+
+  const dlg = (await showMcpConnectSheet(
+    { gateway: "https://mcp.herdrup.app", requestId: "req-unavail" },
+    () => {},
+    api,
+  )) as unknown as FakeElement;
+
+  const text = allText(dlg);
+  expect(text).toContain("Old Box: update herdr on it to share its agents");
+  expect(text).toContain("Offline Mac is not reachable");
+  expect(text).toContain("Server B");
+  expect(text).toContain("Builder");
+});

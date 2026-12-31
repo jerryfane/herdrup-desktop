@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/account"
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
@@ -20,30 +22,51 @@ import (
 
 // fakeMCPTransport implements engine.Transport for testing mcp.grant.* and agent.list RPCs.
 type fakeMCPTransport struct {
-	mu          sync.Mutex
-	mcpGrants   bool
-	hostID      string
-	nodePub     string
-	relayURL    string
-	agents      []herdrapi.AgentInfo
-	grants      []herdrapi.McpGrantInfo
-	nextGrant   int
-	created     []herdrapi.McpGrantCreateParams
-	updated     []herdrapi.McpGrantUpdateParams
-	updatedRaw  []string
-	revoked     []string
-	activeGrant map[string]bool
-	revokeErr   error
-	updateErr   error
-	onCall      func(method string)
+	mu              sync.Mutex
+	mcpGrants       bool
+	hostID          string
+	nodePub         string
+	relayURL        string
+	originMachineID string
+	agents          []herdrapi.AgentInfo
+	grants          []herdrapi.McpGrantInfo
+	nextGrant       int
+	created         []herdrapi.McpGrantCreateParams
+	updated         []herdrapi.McpGrantUpdateParams
+	updatedRaw      []string
+	revoked         []string
+	revokedParams   []herdrapi.McpGrantRevokeParams
+	activeGrant     map[string]bool
+	revokeErr       error
+	updateErr       error
+	listErr         error
+	// inner routes mcp.grant.* calls carrying a non-empty `machine` param to
+	// the matching inner fake transport (modeling a hub forwarding to a peer).
+	inner  map[string]*fakeMCPTransport
+	onCall func(method string)
 }
 
-func (f *fakeMCPTransport) Call(_ context.Context, method string, params any, out any) error {
+func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, out any) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.onCall != nil {
 		f.onCall(method)
 	}
+	// Route mcp.grant.* with a `machine` param to the inner transport if this fake acts as a hub.
+	if f.inner != nil && strings.HasPrefix(method, "mcp.grant.") && params != nil {
+		raw, _ := json.Marshal(params)
+		var routed struct {
+			Machine string `json:"machine"`
+		}
+		if json.Unmarshal(raw, &routed) == nil && routed.Machine != "" {
+			inner, ok := f.inner[routed.Machine]
+			f.mu.Unlock()
+			if !ok {
+				return &bridge.APIError{Code: "unsupported", Message: "unknown inner machine " + routed.Machine}
+			}
+			return inner.Call(ctx, method, params, out)
+		}
+	}
+	defer f.mu.Unlock()
 	var resp any
 	switch method {
 	case "ping":
@@ -56,10 +79,14 @@ func (f *fakeMCPTransport) Call(_ context.Context, method string, params any, ou
 			},
 		}
 	case "agent.list":
-		resp = map[string]any{
+		m := map[string]any{
 			"type":   "agent_list",
 			"agents": f.agents,
 		}
+		if f.originMachineID != "" {
+			m["origin_machine_id"] = f.originMachineID
+		}
+		resp = m
 	case "mcp.grant.create":
 		raw, _ := json.Marshal(params)
 		var p herdrapi.McpGrantCreateParams
@@ -92,6 +119,7 @@ func (f *fakeMCPTransport) Call(_ context.Context, method string, params any, ou
 		}
 		delete(f.activeGrant, p.GrantID)
 		f.revoked = append(f.revoked, p.GrantID)
+		f.revokedParams = append(f.revokedParams, p)
 		resp = herdrapi.ResponseResultMcpGrantRevoked{
 			Type:          "mcp_grant_revoked",
 			GrantID:       p.GrantID,
@@ -99,6 +127,9 @@ func (f *fakeMCPTransport) Call(_ context.Context, method string, params any, ou
 			ClosedStreams: 0,
 		}
 	case "mcp.grant.list":
+		if f.listErr != nil {
+			return f.listErr
+		}
 		resp = herdrapi.ResponseResultMcpGrantList{
 			Type:     "mcp_grant_list",
 			Grants:   f.grants,
@@ -488,7 +519,9 @@ func TestMCPConnectListAgentsFiltersCapabilityAnd401Refreshes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MCPConnectListAgents: %v", err)
 	}
-	if len(listed) != 1 || listed[0].MachineLabel != "Capable" || len(listed[0].Agents) != 1 || listed[0].Agents[0].TerminalID != "t1" {
+	if len(listed) != 2 ||
+		listed[0].MachineLabel != "Capable" || len(listed[0].Agents) != 1 || listed[0].Agents[0].TerminalID != "t1" || listed[0].Unavailable != "" ||
+		listed[1].MachineLabel != "Old" || len(listed[1].Agents) != 0 || listed[1].Unavailable != mcpUnavailableUpdateHerdr {
 		t.Fatalf("unexpected listed agents: %+v", listed)
 	}
 
@@ -1008,5 +1041,310 @@ func TestMCPConnectionEditStateAndUpdatePreserveSessionPins(t *testing.T) {
 	lastRaw = tr1.updatedRaw[len(tr1.updatedRaw)-1]
 	if !strings.Contains(lastRaw, `"agents":[]`) {
 		t.Fatalf("expected empty targets to marshal \"agents\":[], got %s", lastRaw)
+	}
+}
+
+func TestMCPConnectBehindHubListApproveRollbackUpdateRevoke(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	hub := Machine{Nickname: "Hub A", Host: "hub.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	innerB := &fakeMCPTransport{
+		mcpGrants: true,
+		hostID:    "host-B",
+		nodePub:   testNodePub(22),
+		relayURL:  "https://guest.herdrup.app",
+		grants: []herdrapi.McpGrantInfo{
+			{
+				GrantID:      "grant-host-B-1",
+				Label:        "Claude",
+				MachineLabel: "Server B",
+				Agents:       []herdrapi.McpAgentTarget{{TerminalID: "tb1"}},
+			},
+		},
+	}
+	innerOld := &fakeMCPTransport{
+		listErr: &bridge.APIError{Code: "unsupported", Message: "mcp.grant.list unsupported"},
+	}
+	hubTr := &fakeMCPTransport{
+		mcpGrants:       true,
+		hostID:          "host-A",
+		nodePub:         testNodePub(11),
+		relayURL:        "https://guest.herdrup.app",
+		originMachineID: "origin-A",
+		agents: []herdrapi.AgentInfo{
+			{TerminalID: "ta1", PaneID: "pa1", Name: strPtr("Local A")},
+			{
+				TerminalID:      "box-b/tb1",
+				PaneID:          "box-b/pb1",
+				Name:            strPtr("box-b/Builder B"),
+				MachineID:       strPtr("box-b"),
+				MachineLabel:    strPtr("Server B"),
+				OriginMachineID: strPtr("origin-B"),
+			},
+			{
+				TerminalID:      "box-b/tb2",
+				PaneID:          "box-b/pb2",
+				Name:            strPtr("box-b/Reviewer B"),
+				MachineID:       strPtr("box-b"),
+				MachineLabel:    strPtr("Server B"),
+				OriginMachineID: strPtr("origin-B"),
+			},
+			{
+				TerminalID:      "old-c/tc1",
+				PaneID:          "old-c/pc1",
+				Name:            strPtr("old-c/Legacy C"),
+				MachineID:       strPtr("old-c"),
+				MachineLabel:    strPtr("Old Box"),
+				OriginMachineID: strPtr("origin-C"),
+			},
+		},
+		inner: map[string]*fakeMCPTransport{
+			"box-b": innerB,
+			"old-c": innerOld,
+		},
+	}
+
+	gwStatus := http.StatusOK
+	gwBody := `{"ok":true}`
+	d, _ := setupMCPTestDesk(t, []Machine{hub}, map[string]*fakeMCPTransport{
+		machineID(hub): hubTr,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(gwStatus)
+		_, _ = w.Write([]byte(gwBody))
+	})
+
+	// 1. List returns Hub A, Server B (with local terminal IDs), and Old Box (with update_herdr reason).
+	listed, err := d.MCPConnectListAgents(context.Background())
+	if err != nil {
+		t.Fatalf("MCPConnectListAgents: %v", err)
+	}
+	if len(listed) != 3 {
+		t.Fatalf("expected 3 machine groups, got %d: %+v", len(listed), listed)
+	}
+	wantCombinedB := encodeMCPMachineID(machineID(hub), "box-b")
+	if listed[1].MachineID != wantCombinedB || listed[1].MachineLabel != "Server B" || listed[1].Unavailable != "" {
+		t.Fatalf("unexpected inner machine B: %+v", listed[1])
+	}
+	if len(listed[1].Agents) != 2 ||
+		listed[1].Agents[0].TerminalID != "tb1" || listed[1].Agents[0].Name != "Builder B" ||
+		listed[1].Agents[1].TerminalID != "tb2" || listed[1].Agents[1].Name != "Reviewer B" {
+		t.Fatalf("expected local terminal IDs and stripped names for B, got %+v", listed[1].Agents)
+	}
+	if listed[2].MachineLabel != "Old Box" || len(listed[2].Agents) != 0 || listed[2].Unavailable != mcpUnavailableUpdateHerdr {
+		t.Fatalf("expected Old Box unavailable=update_herdr with empty agents, got %+v", listed[2])
+	}
+
+	// 2. Failed approve (wrong_code) creates on hub with machine=box-b and rolls back there.
+	gwStatus = http.StatusForbidden
+	gwBody = `{"error":"wrong_code","attempts_left":2}`
+	res, err := d.MCPConnectApprove(context.Background(), "https://mcp.herdrup.app", "req-fail", "XXXX-YYYY", "Claude", testNodePub(99), []MCPConnectSelection{
+		{MachineID: wantCombinedB, Agents: []string{"tb1", "tb2"}},
+	})
+	if err != nil || !res.WrongCode {
+		t.Fatalf("expected wrong_code result, got res=%+v err=%v", res, err)
+	}
+	if len(innerB.created) != 1 || innerB.created[0].Machine == nil || *innerB.created[0].Machine != "box-b" {
+		t.Fatalf("expected create routed to hub with machine=box-b, got %+v", innerB.created)
+	}
+	if len(innerB.created[0].Agents) != 2 || innerB.created[0].Agents[0].TerminalID != "tb1" || innerB.created[0].Agents[1].TerminalID != "tb2" {
+		t.Fatalf("expected local terminal IDs in create, got %+v", innerB.created[0].Agents)
+	}
+	if len(innerB.revokedParams) != 1 || innerB.revokedParams[0].Machine == nil || *innerB.revokedParams[0].Machine != "box-b" {
+		t.Fatalf("expected rollback revoke routed with machine=box-b, got %+v", innerB.revokedParams)
+	}
+
+	// 3. Successful approve maps B's host_id to combined ID.
+	gwStatus = http.StatusOK
+	gwBody = `{"ok":true}`
+	res, err = d.MCPConnectApprove(context.Background(), "https://mcp.herdrup.app", "req-ok", "ABCD-2345", "Claude", testNodePub(99), []MCPConnectSelection{
+		{MachineID: wantCombinedB, Agents: []string{"tb1"}},
+	})
+	if err != nil || !res.Approved {
+		t.Fatalf("expected approved, got res=%+v err=%v", res, err)
+	}
+	if got := d.lookupMCPHostMachine("host-B"); got != wantCombinedB {
+		t.Fatalf("rememberMCPHostMachine(host-B) = %q, want %q", got, wantCombinedB)
+	}
+	if innerB.created[1].MachineLabel != "Server B" {
+		t.Fatalf("expected MachineLabel=Server B, got %q", innerB.created[1].MachineLabel)
+	}
+
+	// 4. Grant counts & edit state include B's grant and active local agents.
+	counts, err := d.MCPConnectionGrantCounts(context.Background())
+	if err != nil {
+		t.Fatalf("MCPConnectionGrantCounts: %v", err)
+	}
+	if counts["grant-host-B-1"].AgentCount != 1 {
+		t.Fatalf("expected grant-host-B-1 count=1, got %+v", counts)
+	}
+	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+		{HostID: "host-B", MachineLabel: "Server B", GrantID: "grant-host-B-1", AgentCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("MCPConnectionEditState: %v", err)
+	}
+	if len(states) != 1 || states[0].MachineID != wantCombinedB || states[0].Offline || states[0].Revoked || len(states[0].Agents) != 2 {
+		t.Fatalf("unexpected edit state for B: %+v", states)
+	}
+
+	// 5. Update agents routes to hub with machine=box-b.
+	updRes, err := d.MCPConnectionUpdateAgents(context.Background(), []MCPGrantAgentUpdate{
+		{MachineID: wantCombinedB, MachineLabel: "Server B", GrantID: "grant-host-B-1", Agents: []string{"tb1", "tb2"}},
+	})
+	if err != nil || len(updRes) != 1 || !updRes[0].OK || updRes[0].AgentCount != 2 {
+		t.Fatalf("MCPConnectionUpdateAgents: res=%+v err=%v", updRes, err)
+	}
+	if len(innerB.updated) != 1 || innerB.updated[0].Machine == nil || *innerB.updated[0].Machine != "box-b" {
+		t.Fatalf("expected update routed with machine=box-b, got %+v", innerB.updated)
+	}
+
+	// 6. Revoke routes to hub with machine=box-b (both cached and uncached).
+	createdGID := "grant-host-B-2"
+	if err := d.MCPConnectionRevoke(context.Background(), "cid-b", []MCPConnectionMachine{
+		{HostID: "host-B", MachineLabel: "Server B", GrantID: createdGID, AgentCount: 1},
+	}); err != nil {
+		t.Fatalf("MCPConnectionRevoke (cached): %v", err)
+	}
+	if len(innerB.revokedParams) != 2 || innerB.revokedParams[1].GrantID != createdGID || innerB.revokedParams[1].Machine == nil || *innerB.revokedParams[1].Machine != "box-b" {
+		t.Fatalf("expected cached revoke routed with machine=box-b, got %+v", innerB.revokedParams)
+	}
+
+	// Clear host cache and verify scan-path revoke also finds inner B via hub.
+	d.mu.Lock()
+	d.mcpHostMachines = nil
+	d.mu.Unlock()
+	innerB.mu.Lock()
+	innerB.activeGrant["grant-host-B-scan"] = true
+	innerB.mu.Unlock()
+	if err := d.MCPConnectionRevoke(context.Background(), "cid-b2", []MCPConnectionMachine{
+		{HostID: "host-B", MachineLabel: "Server B", GrantID: "grant-host-B-scan", AgentCount: 1},
+	}); err != nil {
+		t.Fatalf("MCPConnectionRevoke (uncached scan): %v", err)
+	}
+	if len(innerB.revokedParams) != 3 || innerB.revokedParams[2].GrantID != "grant-host-B-scan" || innerB.revokedParams[2].Machine == nil || *innerB.revokedParams[2].Machine != "box-b" {
+		t.Fatalf("expected scan revoke routed with machine=box-b, got %+v", innerB.revokedParams)
+	}
+}
+
+func TestMCPConnectListAgentsDedupsDirectAndMultiHubAndReportsOffline(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	hub1 := Machine{Nickname: "Hub 1", Host: "hub1.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	hub2 := Machine{Nickname: "Hub 2", Host: "hub2.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	directD := Machine{Nickname: "Direct D", Host: "directd.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+	offlineM := Machine{Nickname: "Offline Box", Host: "offline.local", Port: 22, User: "alice", KeyPath: "/tmp/k"}
+
+	innerShared := &fakeMCPTransport{mcpGrants: true, hostID: "host-shared"}
+	innerDirect := &fakeMCPTransport{mcpGrants: true, hostID: "host-D"}
+
+	trHub1 := &fakeMCPTransport{
+		mcpGrants:       true,
+		hostID:          "host-h1",
+		originMachineID: "origin-h1",
+		agents: []herdrapi.AgentInfo{
+			{TerminalID: "shared/ts1", PaneID: "shared/ps1", Name: strPtr("shared/Agent S"), MachineID: strPtr("shared"), MachineLabel: strPtr("Shared B"), OriginMachineID: strPtr("origin-shared")},
+			{TerminalID: "dir-d/td1", PaneID: "dir-d/pd1", Name: strPtr("dir-d/Agent D"), MachineID: strPtr("dir-d"), MachineLabel: strPtr("Direct D"), OriginMachineID: strPtr("origin-D")},
+		},
+		inner: map[string]*fakeMCPTransport{"shared": innerShared, "dir-d": innerDirect},
+	}
+	trHub2 := &fakeMCPTransport{
+		mcpGrants:       true,
+		hostID:          "host-h2",
+		originMachineID: "origin-h2",
+		agents: []herdrapi.AgentInfo{
+			{TerminalID: "shared-alias2/ts1", PaneID: "shared-alias2/ps1", Name: strPtr("shared-alias2/Agent S"), MachineID: strPtr("shared-alias2"), MachineLabel: strPtr("Shared B"), OriginMachineID: strPtr("origin-shared")},
+		},
+		inner: map[string]*fakeMCPTransport{"shared-alias2": innerShared},
+	}
+	trDirectD := &fakeMCPTransport{
+		mcpGrants:       true,
+		hostID:          "host-D",
+		originMachineID: "origin-D",
+		agents: []herdrapi.AgentInfo{
+			{TerminalID: "td1", PaneID: "pd1", Name: strPtr("Agent D")},
+		},
+	}
+
+	d, _ := setupMCPTestDesk(t, []Machine{hub1, hub2, directD, offlineM}, map[string]*fakeMCPTransport{
+		machineID(hub1):    trHub1,
+		machineID(hub2):    trHub2,
+		machineID(directD): trDirectD,
+		// offlineM intentionally has no transport -> dial error
+	}, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+
+	listed, err := d.MCPConnectListAgents(context.Background())
+	if err != nil {
+		t.Fatalf("MCPConnectListAgents: %v", err)
+	}
+	// Expect: Hub 1, Shared B (once, via Hub 1), Hub 2, Direct D (direct only, not via Hub 1), Offline Box (unreachable).
+	if len(listed) != 5 {
+		t.Fatalf("expected 5 machines (deduped Direct D and Shared B, plus Offline Box), got %d: %+v", len(listed), listed)
+	}
+	var sharedCount, directDCount, offlineCount int
+	for _, m := range listed {
+		switch m.MachineLabel {
+		case "Shared B":
+			sharedCount++
+			if m.MachineID != encodeMCPMachineID(machineID(hub1), "shared") || m.Unavailable != "" || len(m.Agents) != 1 || m.Agents[0].TerminalID != "ts1" {
+				t.Fatalf("unexpected Shared B: %+v", m)
+			}
+		case "Direct D":
+			directDCount++
+			if m.MachineID != machineID(directD) {
+				t.Fatalf("Direct D should keep direct saved ID, got %q", m.MachineID)
+			}
+		case "Offline Box":
+			offlineCount++
+			if m.Unavailable != mcpUnavailableUnreachable || len(m.Agents) != 0 {
+				t.Fatalf("expected Offline Box unavailable=unreachable with empty agents, got %+v", m)
+			}
+		}
+	}
+	if sharedCount != 1 || directDCount != 1 || offlineCount != 1 {
+		t.Fatalf("counts mismatch: shared=%d directD=%d offline=%d listed=%+v", sharedCount, directDCount, offlineCount, listed)
+	}
+}
+
+// A machine behind a hub is only told to update when its herdr says it does not know the call; the
+// others are asked at the same time, so a slow one takes no answer from them.
+func TestMCPConnectListAgentsBehindHubSaysWhy(t *testing.T) {
+	inner := func(id string) herdrapi.AgentInfo {
+		return herdrapi.AgentInfo{TerminalID: id + "/t1", MachineID: strPtr(id), MachineLabel: strPtr(id)}
+	}
+	var together sync.WaitGroup
+	together.Add(3)
+	meet := func(string) {
+		together.Done()
+		met := make(chan struct{})
+		go func() { together.Wait(); close(met) }()
+		select {
+		case <-met:
+		case <-time.After(5 * time.Second):
+			t.Error("the machines behind the hub were asked one after the other")
+		}
+	}
+	hub := &fakeMCPTransport{
+		mcpGrants: true,
+		agents:    []herdrapi.AgentInfo{inner("old"), inner("gone"), inner("ready")},
+		inner: map[string]*fakeMCPTransport{
+			"old":   {onCall: meet, listErr: &bridge.APIError{Code: "invalid_request", Message: "invalid request: unknown variant `mcp.grant.list`, expected one of `ping`"}},
+			"gone":  {onCall: meet, listErr: &bridge.APIError{Code: "machine_not_found", Message: "no saved SSH machine named \"gone\" is connected"}},
+			"ready": {onCall: meet, mcpGrants: true},
+		},
+	}
+	m := Machine{Host: "hub.test", User: "u", Nickname: "Hub"}
+	d, _ := setupMCPTestDesk(t, []Machine{m}, map[string]*fakeMCPTransport{machineID(m): hub}, nil)
+	listed, err := d.MCPConnectListAgents(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string)
+	for _, g := range listed {
+		got[g.MachineLabel] = fmt.Sprintf("%s %d", g.Unavailable, len(g.Agents))
+	}
+	want := map[string]string{"Hub": " 0", "old": "update_herdr 0", "gone": "unreachable 0", "ready": " 1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
