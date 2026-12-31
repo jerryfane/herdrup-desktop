@@ -79,7 +79,8 @@ function compactItemTarget(item: Omit<ParsedCommentItem, "comment">): string {
   return [name, page].filter(Boolean).join(" · ");
  }
  const label = item.label?.trim() || "";
- const url = item.urlPath?.trim() || "";
+ // A page that is a file has a name; its address says nothing.
+ const url = pathBasename(item.filePath) || item.urlPath?.trim() || "";
  if (url && url !== "/" && label) return `${url} · ${label}`;
  return label || url || "";
 }
@@ -217,12 +218,13 @@ export function parseCommentPrompt(raw: string): ParsedCommentPrompt | null {
    continue;
   }
 
+  const filePath = optionalString(entry.file_path);
   const urlPath = optionalString(entry.url_path);
   const selector = optionalString(entry.selector);
   const role = optionalString(entry.role);
   const label = optionalString(entry.label);
   const textExcerpt = optionalString(entry.text_excerpt);
-  if (urlPath === null || selector === null || role === null || label === null || textExcerpt === null) {
+  if (filePath === null || urlPath === null || selector === null || role === null || label === null || textExcerpt === null) {
    return null;
   }
   let viewport: [number, number] | undefined;
@@ -233,6 +235,7 @@ export function parseCommentPrompt(raw: string): ParsedCommentPrompt | null {
   rawItems.push({
    id: i + 1,
    kind,
+   ...(filePath ? { filePath } : {}),
    ...(urlPath ? { urlPath } : {}),
    ...(viewport ? { viewport } : {}),
    ...(selector ? { selector } : {}),

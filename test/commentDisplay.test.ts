@@ -105,6 +105,13 @@ test("parseCommentPrompt handles synthetic image, PDF, page, and batched comment
   "1. Tighten the spacing around this badge\n2. Update the Q4 figure in this table row\n3. Make the primary action button easier to spot",
  );
 
+ // A page that is a file is found by its path, not by its address in the viewer.
+ const filePage = parseCommentPrompt(formatCommentMessage([
+  { ...pageDraft, target: { ...pageDraft.target, file_path: "/srv/synthetic/site/index.html", url_path: "/index.html" } },
+ ]));
+ expect(filePage?.items[0]?.filePath).toBe("/srv/synthetic/site/index.html");
+ expect(filePage?.items[0]?.selector).toBe("main button.save-btn");
+
  const numbered = "Fix two things:\n1. crop it\n2. brighten it";
  const nested = parseCommentPrompt(formatCommentMessage([{ ...imageDraft, comment: numbered }, pdfDraft]));
  expect(nested?.items.map(item => item.comment)).toEqual([numbered, pdfDraft.comment]);

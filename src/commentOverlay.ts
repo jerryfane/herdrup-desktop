@@ -134,6 +134,7 @@ export class CommentOverlay {
       },
     });
     if (!target) return;
+    target.file_path = this.desc.filePath;
     this.activeTarget = target;
     this.updatePopoverSubtitle(target.uiSubtitle);
 
@@ -447,6 +448,7 @@ export class CommentOverlay {
       });
       this.activeTarget = {
         kind: "page",
+        file_path: this.desc.filePath,
         url_path: this.desc.getPagePath?.() ?? "/",
         viewport: [Math.round(containerW), Math.round(containerH)],
         rect: [

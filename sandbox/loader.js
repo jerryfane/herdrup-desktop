@@ -77,6 +77,8 @@
     return (
       "<script>(function(){" +
       "(" + hardenFn.toString() + ")();" +
+      window.__herdrupPickReply.toString() +
+      "(" + window.__herdrupInstallPicker.toString() + ")();" +
       "var send=window[" + keyLit + "];try{delete window[" + keyLit + "];}catch(_){}" +
       "if(typeof send!=='function')send=function(){};" +
       "var lastH=0;" +
