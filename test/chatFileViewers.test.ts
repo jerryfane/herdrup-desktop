@@ -377,16 +377,43 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(v1.controls()).toEqual([]);
     v1.dispose();
 
-    const missing = chatFileFromPath("gone.pdf", { exists: false });
-    const v2 = openViewer(missing);
-    expect(textOf(v2.element)).toContain("no longer on the machine");
-    v2.dispose();
-
     const thumb = thumbnail(chatFileFromPath("report.pdf", { exists: false }));
     expect(thumb.className).toContain("cf-thumb");
     const strip = renderChatFileCards([other, other], () => {});
     expect(strip!.childNodes.length).toBe(1);
     expect(typeof sanitizeSVG).toBe("function");
+  });
+
+  test("a file the server once missed opens as soon as it is there", async () => {
+    for (const name of ["notes.md", "clip.mp4", "model.bin"]) {
+      let there = false;
+      setChatFileSource({
+        async stat() {
+          if (!there) throw new Error("File not found on the remote host.");
+          return { size: 3, mime: "", version: "v1" };
+        },
+        async readRange() { return { bytes: new Uint8Array([97, 98, 99]), size: 3, eof: true, version: "v1" }; },
+      });
+      const viewer = openViewer(chatFileFromPath(name, { exists: false }));
+      const root = viewer.element as unknown as FakeElement;
+      const missing = "not on the agent’s machine";
+      try {
+        await Bun.sleep(10);
+        expect(textOf(viewer.element)).toContain(missing);
+        there = true;
+        const again = root.all().find(n => n.tagName === "button" && n.textContent === "Try again") as unknown as { onclick(): void };
+        again.onclick();
+        await Bun.sleep(20);
+        expect(textOf(viewer.element)).not.toContain(missing);
+        viewer.dispose();
+        const later = openViewer(chatFileFromPath(name, { exists: false }));
+        await Bun.sleep(20);
+        if (name !== "model.bin") expect(textOf(later.element)).not.toContain(missing);
+        later.dispose();
+      } finally {
+        setChatFileSource(null);
+      }
+    }
   });
 
   test("page kind routes to the sandboxed interactive page viewer", () => {

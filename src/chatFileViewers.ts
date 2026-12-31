@@ -8,6 +8,7 @@ import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./ch
 import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
+  chatFileIsThere,
   FileSizeLimitError,
   formatFileSize,
   getActiveChatFileToken,
@@ -1302,7 +1303,12 @@ function createFallbackViewer(file: ChatFile): ChatFileViewer {
   const msg = sizeStr
     ? `This file (${sizeStr}) can't be viewed here. Save or share it to open it in another app.`
     : "This file can't be viewed here. Save or share it to open it in another app.";
-  renderMessageState(root, file.title || "File", msg, onSave, onShare);
+  const showFile = () => renderMessageState(root, file.title || "File", msg, onSave, onShare);
+  const askAgain = () => {
+    chatFileIsThere(file).then(there => { if (there) showFile(); }, err => showStateNote(root, errorText(err)));
+  };
+  if (file.exists) showFile();
+  else renderMessageState(root, "", FILE_MISSING, undefined, undefined, askAgain);
 
   return {
     element: root,
@@ -1325,17 +1331,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
       dispose() { root.replaceChildren(); },
     };
   }
-  if (!file.exists) {
-    const root = el("div", "cf-viewer cf-viewer--missing");
-    renderMessageState(root, file.title || "File", "This file is no longer on the machine.");
-    return {
-      element: root,
-      controls: () => [],
-      onControlsChanged() {},
-      dispose() { root.replaceChildren(); },
-    };
-  }
-
+  // `exists` is what the server last saw: the agent may have written the file since, so each viewer asks.
   switch (file.kind) {
     case "image": return createImageViewer(file);
     case "pdf": return createPdfViewer(file, renderViewerError, makeFileActions);
