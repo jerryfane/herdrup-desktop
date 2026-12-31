@@ -116,8 +116,8 @@ export function sharePeople(guests: readonly Guest[]): { people: Person[]; ungro
 }
 
 type SharedChats = { machine: Machine; people: Person[]; ungrouped: Guest[]; invites: Invite[] }[];
-/** Groups all shares by the person's name. An AI app connected on another computer isn't marked as
- *  shared, so it counts only under a name something else is shared with: the owner's own stay out. */
+/** Groups all shares by the person's name. A connection no share is known for (untied) counts only
+ *  under a name something else is shared with: it may be the owner's own app. */
 function sharersByName(machines: SharedChats, links: readonly SharedLink[]): Sharer[] {
   const sharers = new Map<string, Sharer>();
   const of = (name: string) => {
@@ -146,6 +146,8 @@ function sharersByName(machines: SharedChats, links: readonly SharedLink[]): Sha
   return [...sharers.values()];
 }
 const hasAccess = (sharer: Sharer) => sharer.chats.length + sharer.ungrouped.length + sharer.apps.length > 0;
+/** A connection only its name puts under a person: Stop sharing ends it only when ticked. */
+const untied = (link: SharedLink) => !link.known && !link.open;
 const appName = (link: SharedLink) => link.clientName ? `AI app (${link.clientName})` : "AI app";
 /** How a person uses what is shared: "Chat", "AI app (Claude)". */
 const ways = (sharer: Sharer) => [...new Set([...(sharer.chats.length || sharer.ungrouped.length ? ["Chat"] : []), ...sharer.apps.map(appName)])].join(" · ");
@@ -526,16 +528,23 @@ export class GuestSettings {
       lines.append(el("div", "settings-row-label", title), ...details.filter(Boolean).map(detail => el("div", "settings-row-subtitle", detail)));
       row.append(lines); return row;
     };
+    const ticked = new Set<SharedLink>(), own = apps.some(untied);
+    const choice = (link: SharedLink) => {
+      const row = el("label", "settings-guest-top"), box = el("input"), lines = el("div", "settings-row-lines"); box.type = "checkbox";
+      box.onchange = () => { if (box.checked) ticked.add(link); else ticked.delete(link); };
+      lines.append(el("div", "settings-row-label", appName(link)), el("div", "settings-row-subtitle", this.linkDetail(link)), el("div", "settings-row-subtitle", "May be your own app. Tick it to end it too."));
+      row.append(box, lines); return row;
+    };
     const listed = [
       ...chats.map(({ machine, person }) => line("Chat", `${person.guests.map(agentName).join(", ")} on ${machine.label}`, person.devices.map(d => d.name).join(", "))),
       ...ungrouped.map(({ machine, guest }) => line("Chat", `${agentName(guest)} on ${machine.label}`)),
-      ...apps.map(link => line(appName(link), this.linkDetail(link))),
+      ...apps.map(link => untied(link) ? choice(link) : line(appName(link), this.linkDetail(link))),
       ...unopened.map(link => line(link.text, this.unopenedDetail(link))),
     ];
-    this.confirm(`Stop sharing with ${name}?`, `${name} loses all of this right away, and open sessions close. To come back, ${name} needs a new link.`, "Stop sharing", listed, () => {
+    this.confirm(`Stop sharing with ${name}?`, `${name} loses all of this right away${own ? ", except what you leave unticked" : ""}, and open sessions close. To come back, ${name} needs a new link.`, "Stop sharing", listed, () => {
       void this.act(null, "sharer:" + name, token => this.tryAll([
         ...unopened.flatMap(link => this.unopenedStops(link, token)),
-        ...apps.map(link => ({ what: appName(link), run: () => this.stopLink(link) })),
+        ...apps.filter(link => !untied(link) || ticked.has(link)).map(link => ({ what: appName(link), run: () => this.stopLink(link) })),
         ...chats.map(({ machine, person }) => ({ what: `chat on ${machine.label}`, run: () => Desk.revokeGuestPerson(token, machine.alias, person.id) })),
         ...ungrouped.map(({ machine, guest }) => ({ what: `chat with ${agentName(guest)} on ${machine.label}`, run: () => Desk.revokeGuestAccess(token, machine.alias, guest.guest_id, false) })),
       ]));

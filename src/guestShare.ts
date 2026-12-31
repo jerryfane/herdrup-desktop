@@ -127,7 +127,7 @@ function shareDialog(target: ShareTarget) {
 
   const showReady = (created: CreatedGuestInvite, requestedGram: boolean) => {
     const invite = created.invite;
-    shell.title.textContent = `Invite for ${invite.name}`;
+    shell.title.textContent = `Link for ${invite.name}`;
     description.textContent = inviteValidity(invite);
     // The receipt replaces the form: end it, so Enter on the link can't create another invite.
     ready = true; target.summary?.remove(); names.remove(); hint.remove(); access.remove(); shell.endForm();

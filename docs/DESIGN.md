@@ -450,7 +450,8 @@ Shared lists people by name from the home box, its federated peers and the MCP
 gateway: how they use what is shared (chat, AI app), on which agents, when last,
 and links not opened yet. Stop sharing ends every entry under the name after a
 confirmation that lists them; Cancel link ends both parts of one link. AI app
-connections made on another computer are matched by name only. Gram-sharing
+connections no share is known for are matched by name only and may be the owner's
+own, so Stop sharing leaves them unless ticked. Gram-sharing
 switches serialize rapid changes and retain the latest choice. Unavailable stores
 and unreadable logs remain visible rather than appearing empty. The owner name is
 saved on this device.

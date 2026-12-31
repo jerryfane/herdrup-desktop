@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/account"
-	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
@@ -40,13 +39,12 @@ var (
 	guestInviteCode = regexp.MustCompile(`^[A-Za-z0-9_-]{34}$`)
 )
 
-// shareLinkGrant is one grant of a share, with the machine it is on: the saved
-// machine, and the one behind it when the agent runs there.
+// shareLinkGrant is one grant of a share, with the machine it is on
+// (encodeMCPMachineID).
 type shareLinkGrant struct {
 	HostID    string `json:"host_id"`
 	GrantID   string `json:"grant_id"`
 	MachineID string `json:"machine_id"`
-	Inner     string `json:"inner,omitempty"`
 }
 
 // shareLinkRecord remembers one share made on this computer. The gateway does
@@ -148,12 +146,18 @@ const (
 	shareReasonFailed     shareLinkReason = "The AI app part couldn't be set up. Try again later."
 )
 
+// shareReasonUpdate is shareReasonOldHerdr naming the machine, for a share that
+// takes two of them.
+func shareReasonUpdate(name string) shareLinkReason {
+	return shareLinkReason(name + ": update herdr on it to share with AI apps.")
+}
+
 // shareLinkTarget is what a share gives AI apps: agents of one machine, or of
 // one (inner) behind it.
 type shareLinkTarget struct {
 	machineID string
 	session   string
-	inner     string
+	inner     string // the machine behind machineID the agent runs on, or ""
 	label     string // inner's name for the person
 	what      string // the agent's or folder's name for the person
 	agents    []herdrapi.McpAgentTarget
@@ -251,6 +255,9 @@ func (d *Desk) createShareLink(ctx context.Context, name, ownerName string, targ
 		record.GuestInviteID = created.Invite.ID
 		if code == "" {
 			reason = shareReasonOldHerdr
+			if target.inner != "" {
+				reason = shareReasonUpdate(target.label)
+			}
 		} else if err := d.putShareLink(record); err != nil {
 			log.Printf("share-link: remember share: %v", err)
 			reason = shareReasonFailed
@@ -353,12 +360,12 @@ func (d *Desk) createMCPInvite(ctx context.Context, name, from string, target sh
 	}
 	grant, err := d.createShareGrant(ctx, machine, target, herdrapi.McpGrantCreateParams{
 		Label: name, DevicePub: draft.DevicePub, Agents: target.agents, MachineLabel: machineName,
-		Machine: guestMachineAlias(target.inner),
+		Machine: optionalMachine(target.inner),
 	})
 	if err != nil {
 		return record, "", err
 	}
-	record.Grants = []shareLinkGrant{{HostID: grant.HostID, GrantID: grant.GrantID, MachineID: target.machineID, Inner: target.inner}}
+	record.Grants = []shareLinkGrant{{HostID: grant.HostID, GrantID: grant.GrantID, MachineID: encodeMCPMachineID(target.machineID, target.inner)}}
 	// Remembered before the invite can be used, so that a share left half made
 	// is cleaned up when the Shared list loads.
 	if err = d.putShareLink(record); err != nil {
@@ -397,16 +404,22 @@ func (d *Desk) createShareGrant(ctx context.Context, machine Machine, target sha
 	}
 	defer done()
 	if !client.SupportsMCPGrants(ctx) {
+		if target.inner != "" {
+			return none, shareReasonUpdate(inviteLabel(machine))
+		}
 		return none, shareReasonOldHerdr
 	}
 	grant, err := client.MCPGrantCreate(ctx, params)
+	if target.inner != "" && herdrLacksMethod(err) {
+		return none, shareReasonUpdate(target.label)
+	}
 	if err != nil {
 		return none, err
 	}
-	if target.inner == "" {
-		d.rememberMCPHostMachine(grant.HostID, target.machineID)
-	} else {
-		d.rememberMCPHostMachine(grant.HostID, target.machineID+"/"+target.inner)
+	id := encodeMCPMachineID(target.machineID, target.inner)
+	d.rememberMCPHostMachine(grant.HostID, id)
+	if target.inner != "" {
+		d.rememberMCPMachineLabel(id, target.label)
 	}
 	return grant, nil
 }
@@ -442,35 +455,12 @@ func (d *Desk) revokeShareGrants(ctx context.Context, grants []shareLinkGrant) e
 	}
 	var failed []error
 	for _, g := range grants {
-		if err := d.revokeShareGrant(ctx, g, saved); err != nil {
+		d.rememberMCPHostMachine(g.HostID, g.MachineID)
+		if err := d.revokeGrantOnMachines(ctx, MCPConnectionMachine{HostID: g.HostID, GrantID: g.GrantID}, saved); err != nil {
 			failed = append(failed, err)
 		}
 	}
 	return errors.Join(failed...)
-}
-
-func (d *Desk) revokeShareGrant(ctx context.Context, g shareLinkGrant, saved []Machine) error {
-	if g.Inner == "" {
-		d.rememberMCPHostMachine(g.HostID, g.MachineID)
-		return d.revokeGrantOnMachines(ctx, MCPConnectionMachine{HostID: g.HostID, GrantID: g.GrantID}, saved)
-	}
-	i := slices.IndexFunc(saved, func(m Machine) bool { return machineID(m) == g.MachineID })
-	if i < 0 {
-		return errors.New("the machine this was shared through is no longer saved")
-	}
-	ctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-	defer cancel()
-	client, done, err := d.mcpClient(ctx, saved[i])
-	if err != nil {
-		return fmt.Errorf("%s (%w)", machineLabel(saved[i]), err)
-	}
-	defer done()
-	_, err = client.MCPGrantRevoke(ctx, herdrapi.McpGrantRevokeParams{GrantID: g.GrantID, Machine: guestMachineAlias(g.Inner)})
-	var api *bridge.APIError
-	if err == nil || errors.As(err, &api) && api.Code == "mcp_grant_not_found" {
-		return nil
-	}
-	return fmt.Errorf("%s (%w)", machineLabel(saved[i]), err)
 }
 
 func (d *Desk) savedMachines() ([]Machine, error) {
@@ -539,8 +529,15 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 
 	byID := make(map[string]shareLinkRecord, len(records))
 	for _, r := range records {
-		if r.Account == session.AccountID {
-			byID[r.ID] = r
+		if r.Account != session.AccountID {
+			continue
+		}
+		byID[r.ID] = r
+		// After a restart only the record knows the machines behind others.
+		for _, g := range r.Grants {
+			if d.lookupMCPHostMachine(g.HostID) == "" {
+				d.rememberMCPHostMachine(g.HostID, g.MachineID)
+			}
 		}
 	}
 	out := make([]SharedLink, 0, len(invites)+len(connections))

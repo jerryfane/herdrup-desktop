@@ -226,32 +226,76 @@ func TestShareLinkJoinsChatAndAIApps(t *testing.T) {
 	}
 }
 
-func TestShareLinkOfAnAgentBehindAnotherMachine(t *testing.T) {
-	f := setupShare(t)
+// shareFar shares pi's agent, which is reached through the connected herdr.
+func (f *shareFixture) shareFar(t *testing.T) shareAnswer {
+	t.Helper()
 	raw, err := f.desk.CreateAgentShareLink(context.Background(), f.open(t, piID+"/w1:p1"), "Taylor", "Sam", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decodeShare(t, raw).ShareURL == "" {
-		t.Fatalf("no joined link: %s", raw)
+	return decodeShare(t, raw)
+}
+
+func TestShareLinkOfAnAgentBehindAnotherMachine(t *testing.T) {
+	for name, end := range map[string]func(*testing.T, *shareFixture){
+		"cancelled": func(t *testing.T, f *shareFixture) {
+			if err := f.desk.StopSharedLink(context.Background(), testInviteID, []MCPConnectionMachine{{HostID: "host-pi", GrantID: "grant-host-pi-1"}}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"expired": func(t *testing.T, f *shareFixture) {
+			f.gateway.connections = []map[string]any{{"cid": testInviteID, "label": "Taylor", "client_name": "", "machines": []any{}, "created_ms": 1, "ended_ms": 2, "end_reason": mcpExpiredInvite}}
+			if _, err := f.desk.SharedLinks(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the clean-up", func() bool { return !f.desk.shareLinksCleaning.Load() })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupShare(t)
+			pi := &fakeMCPTransport{hostID: "host-pi", nodePub: testNodePub(8), relayURL: "https://guest.herdrup.app"}
+			f.mcp.inner = map[string]*fakeMCPTransport{piID: pi}
+			if got := f.shareFar(t); got.ShareURL == "" {
+				t.Fatalf("no joined link: %+v", got)
+			}
+			if len(f.mcp.created) != 0 || len(pi.created) != 1 {
+				t.Fatalf("grants made: %d on the machine in between, %d on pi", len(f.mcp.created), len(pi.created))
+			}
+			if g := pi.created[0]; g.Agents[0].TerminalID != "term_far" || g.MachineLabel != "pi" {
+				t.Fatalf("grant %+v", g)
+			}
+			if finish, _ := json.Marshal(f.gateway.finish); !strings.Contains(string(finish), `"host_id":"host-pi"`) || !strings.Contains(string(finish), `"machine_label":"pi"`) {
+				t.Fatalf("finished invite: %s", finish)
+			}
+			// After a restart only the record knows where the grant is.
+			f.desk.mcpHostMachines = nil
+			end(t, f)
+			if len(pi.activeGrant) != 0 || len(f.records(t)) != 0 {
+				t.Fatalf("%d grants and records %v left", len(pi.activeGrant), f.records(t))
+			}
+		})
 	}
-	grant := f.mcp.created[0]
-	if grant.Machine == nil || *grant.Machine != piID || grant.Agents[0].TerminalID != "term_far" || grant.MachineLabel != "pi" {
-		t.Fatalf("grant %+v", grant)
-	}
-	// After a restart only the record knows where the grant is.
-	f.desk.mcpHostMachines = nil
-	var revokedOn []string
-	f.mcp.onRevoke = func(p herdrapi.McpGrantRevokeParams) {
-		if p.Machine != nil {
-			revokedOn = append(revokedOn, *p.Machine)
-		}
-	}
-	if err := f.desk.StopSharedLink(context.Background(), testInviteID, []MCPConnectionMachine{{HostID: "host-a", GrantID: "grant-host-a-1"}}); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(revokedOn, []string{piID}) || f.grantsLeft() != 0 {
-		t.Fatalf("revoked on %v, %d grants left", revokedOn, f.grantsLeft())
+}
+
+func TestShareLinkOfAnAgentBehindAnotherMachineNamesTheOldHerdr(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spoil  func(*shareFixture)
+		reason string
+	}{
+		"its own machine":        {func(f *shareFixture) { f.mcp.inner = map[string]*fakeMCPTransport{} }, "pi: update herdr on it to share with AI apps."},
+		"the machine in between": {func(f *shareFixture) { f.mcp.mcpGrants = false }, "Studio Mac: update herdr on it to share with AI apps."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupShare(t)
+			tc.spoil(f)
+			got := f.shareFar(t)
+			if got.ShareURL != "" || got.ShareReason != tc.reason || got.WebURL != f.webURL {
+				t.Fatalf("answer %+v, want reason %q", got, tc.reason)
+			}
+			if !f.gateway.called("DELETE /v1/mcp/invites/"+testInviteID) || len(f.records(t)) != 0 {
+				t.Fatalf("calls %v, records %v", f.gateway.calls, f.records(t))
+			}
+		})
 	}
 }
 

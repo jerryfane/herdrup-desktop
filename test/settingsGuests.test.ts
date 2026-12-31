@@ -682,6 +682,20 @@ test("Stop sharing lists every entry, ends each one even when one fails, and say
   }, { stopSharedLink: async id => { if (id === "c1") throw new Error("box is offline"); } });
 });
 
+test("an app only its name ties to a person is stopped only when ticked; a known share has no tick", async () => {
+  const links = [link("c1", "Nike", { clientName: "Claude" }), link("own", "Nike", { known: false, clientName: "Orca" })];
+  for (const tick of [false, true]) await withPage({ guests: [nike("nike-1", "enyo", 800_000)], links }, async ({ root, body, calls }) => {
+    click(root.having("settings-guest-open")[0]!);
+    click(root.button("Stop sharing"));
+    const dialog = body.having("settings-guest-confirm")[0]!, boxes = dialog.all().filter(e => e.tagName.toLowerCase() === "input");
+    expect(boxes.map(box => [box.type, box.checked, box.parent!.textContent.includes("AI app (Orca)")])).toEqual([["checkbox", false, true]]);
+    if (tick) { boxes[0]!.checked = true; boxes[0]!.onchange!(); }
+    click(dialog.button("Stop sharing"));
+    await settle(); await settle();
+    expect(calls.map(c => [c.method, c.args.at(c.method === "stopSharedLink" ? 0 : 2)])).toEqual([["stopSharedLink", "c1"], ...(tick ? [["stopSharedLink", "own"]] : []), ["revokeGuestPerson", "acct-nike"]]);
+  });
+});
+
 test("until the AI app parts are known nothing can be stopped or cancelled halfway; a failed load says so", async () => {
   const gate = Promise.withResolvers<void>();
   await withPage({ guests: [nike("nike-1", "enyo", 800_000)], invites: [invite("i1", "zoe")] }, async ({ root }) => {

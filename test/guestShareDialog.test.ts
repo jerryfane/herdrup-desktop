@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { openGuestShare } from "../src/guestShare";
+import { openGuestFolderShare, openGuestShare } from "../src/guestShare";
 import { Desk } from "../src/mygo";
 import { FakeDocument, FakeElement } from "./fakeDom";
 
@@ -60,10 +60,11 @@ test("the ready invite can't submit again: Enter on its link makes no second cre
 
 const textOf = (node: FakeElement) => node.all().map(n => n.textContent).join("\n");
 /** The dialog after Create link, answered with extra beside the chat invitation. */
-async function created(extra: object, run: (dialog: FakeElement, sent: string[]) => void, web = false): Promise<void> {
-  const globals = globalThis as typeof globalThis & { mygo?: unknown; localStorage?: unknown };
-  const previous = { document: globals.document, mygo: globals.mygo, localStorage: globals.localStorage };
+async function created(extra: object, run: (dialog: FakeElement, sent: string[]) => void, web = false, open = () => openGuestShare("token", "planner")): Promise<void> {
+  const globals = globalThis as typeof globalThis & { mygo?: unknown; localStorage?: unknown; devicePixelRatio?: number };
+  const previous = { document: globals.document, mygo: globals.mygo, localStorage: globals.localStorage, devicePixelRatio: globals.devicePixelRatio };
   const proto = FakeElement.prototype as unknown as { getContext?: () => unknown };
+  globals.devicePixelRatio = 1;
   const share = Desk.createAgentShareLink, sent: string[] = [];
   globals.document = new FakeDocument() as unknown as Document;
   globals.localStorage = { getItem: () => "Jerry", setItem() {} };
@@ -80,14 +81,14 @@ async function created(extra: object, run: (dialog: FakeElement, sent: string[])
     },
   };
   try {
-    const dialog = openGuestShare("token", "planner") as unknown as FakeElement;
+    const dialog = open() as unknown as FakeElement;
     await settle();
     const name = dialog.all().find(n => n.id === "guest-invite-name")!;
     name.value = "alex"; name.dispatchEvent(new Event("input")); pressEnter(name);
     await settle();
     run(dialog, sent);
   } finally {
-    globals.document = previous.document; globals.mygo = previous.mygo; globals.localStorage = previous.localStorage;
+    globals.document = previous.document; globals.mygo = previous.mygo; globals.localStorage = previous.localStorage; globals.devicePixelRatio = previous.devicePixelRatio;
     Object.assign(Desk, { createAgentShareLink: share });
     delete proto.getContext;
   }
@@ -96,9 +97,17 @@ async function created(extra: object, run: (dialog: FakeElement, sent: string[])
 test("one joined link for chat and AI apps, with the day it ends", async () => {
   await created({ share_url: "https://mcp.herdrup.app/i/S/CODE" }, dialog => {
     expect((dialog.querySelector("input.guest-share-link") as unknown as HTMLInputElement).value).toBe("https://mcp.herdrup.app/i/S/CODE");
+    expect(textOf(dialog)).toContain("Link for alex");
     expect(textOf(dialog)).toContain("Works once. Expires on 5 March");
     expect(textOf(dialog)).not.toContain("Chat only");
   });
+});
+
+test("a folder's link is titled for its person too", async () => {
+  await created({ share_url: "https://mcp.herdrup.app/i/S/CODE" }, (dialog, sent) => {
+    expect(sent).toEqual(["Desk.CreateFolderShareLink"]);
+    expect(textOf(dialog)).toContain("Link for alex");
+  }, false, () => openGuestFolderShare({ folderID: "f1", folderName: "ops", members: ["planner"], machineLabel: "box", machine: "box" }));
 });
 
 test("without the AI app part the chat link stays, with the reason", async () => {
