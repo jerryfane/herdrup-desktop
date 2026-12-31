@@ -6,6 +6,10 @@ export interface Entry {
  kind: string; id: string; ts_ms: number; text?: string; body?: string; title?: string;
  intent?: string; detail?: string; tool?: string; status?: string; error?: string;
  source?: string; from?: string;
+ author?: string;
+ author_name?: string;
+ /** Optional wire field for guest prompts: "mcp" when sent via an AI app; absent via HerdrUp. */
+ author_via?: "mcp";
  /** Gitmoot message IDs referenced by a note (herdr #943; absent on older servers). */
  message_ids?: string[];
  /** How each background job of an `async_result` note ended, in its order: "completed", "failed"

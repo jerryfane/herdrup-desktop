@@ -92,6 +92,16 @@ width. Linux native checks covered pointer selection, window resizing, global an
 Chat font changes, search highlights and selection retained through refresh.
 The hosted macOS comparison still fails the full visual gate. Windows prompt
 interactions remain unverified.
+Messages from other people (guests in HerdrUp, AI apps via MCP, or the owner in
+a guest's view) sit on the left with a 30 px round initial face, a dim header
+showing name, how they came in (omitted for the owner in a guest's view) and
+time, and a surface hairline bubble (18 px radius, 5 px bottom-left corner)
+instead of the old right-aligned byline. Transcript entries are normalized once
+on entry so legacy `"<label> (via MCP): "` prefixes become guest MCP entries
+with the label stripped for bubbles, Find, Copy, prompt history and jump. Long
+guest messages fold with the same Show more / Show less control as agent
+messages; owner views lazily resolve AI app names from the MCP connection list
+only when such a message is on screen.
 Chat card labels and Thought/Worked disclosure rows reserve a font-derived,
 device-pixel-rounded minimum height. Native Linux checks covered Settings scaling,
 wrapped card rows at the minimum window width, and disclosure Enter/Space toggling.

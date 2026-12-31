@@ -28,6 +28,8 @@ import { tooltip } from "./tooltip";
 import { setPillVisible } from "./motion";
 import { chatShowDetails } from "./chatPreference";
 import { transcriptRows } from "./jobTimeline";
+import { isMcpGuestEntry, parseTranscriptPage } from "./guestMessageModel";
+import { mcpAppNames } from "./guestMessage";
 import { liveStepLabel, shouldHideWorkingFooter, unshownWorking } from "./activityWords";
 import { barButton, barCapsule } from "./bars";
 
@@ -1131,6 +1133,7 @@ class TopicChat {
  /** The conversation's width, with the Inbox's edge handles and saved width (shared with Gram). */
  private readonly column: ConversationColumn;
  private readonly resize: ResizeObserver;
+ private readonly stopMcpAppNames: () => void;
  /** What the page's composer needs of this topic while it writes here. */
  private readonly composer: TopicComposer;
 
@@ -1190,6 +1193,10 @@ class TopicChat {
   this.messages.append(this.earlier);
   this.resize = new ResizeObserver(() => this.layout());
   this.resize.observe(this.root);
+  this.stopMcpAppNames = mcpAppNames.subscribe(() => {
+   if (this.disposed || !this.hasOwnerDetails()) return;
+   if (this.entries.some(isMcpGuestEntry)) this.draw(false);
+  });
  }
 
  /** The frame of a glide to the end, 0 without one. */
@@ -1261,6 +1268,7 @@ class TopicChat {
  dispose() {
   if (this.active) this.host.composer(null);
   this.disposed = true; this.active = false; clearTimeout(this.timer);
+  this.stopMcpAppNames();
   this.clearColdCiDeadlineTimer();
   this.resize.disconnect(); this.column.dispose();
  }
@@ -1376,7 +1384,7 @@ class TopicChat {
    let height = 0, follow = false;
    const measure = () => { height = this.messages.scrollHeight; follow = this.atBottom(); };
    if (older) {
-    const next: TranscriptPage = JSON.parse(await Desk.topicTranscript(this.host.token, this.topic.topic_id, "", this.before!, ""));
+    const next: TranscriptPage = parseTranscriptPage(await Desk.topicTranscript(this.host.token, this.topic.topic_id, "", this.before!, ""));
     const newest = this.page;
     if (this.disposed || !newest || next.session_id !== session || newest.session_id !== session) return;
     const merged = mergeOlder(newest, this.entries, next);
@@ -1388,7 +1396,7 @@ class TopicChat {
     // The chat's own live read (readLive): an after page that may re-send unloaded history is
     // replaced by the newest page, as the agent's chat does (#749 review F2).
     const live = await readLive(this.restart ? null : this.page, () => ({ entries: this.entries, hasOlder: !!this.before }), async after => {
-     const read: TranscriptPage = JSON.parse(await Desk.topicTranscript(this.host.token, this.topic.topic_id, after, "", after ? this.before ?? "" : ""));
+     const read: TranscriptPage = parseTranscriptPage(await Desk.topicTranscript(this.host.token, this.topic.topic_id, after, "", after ? this.before ?? "" : ""));
      return this.disposed ? null : read;
     }, () => {
      if (this.disposed) return false;
@@ -1492,10 +1500,12 @@ class TopicChat {
   const rows = transcriptRows(this.entries, page?.working, page?.subagents);
   const freeWorking = unshownWorking(rows, working, page?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
+  const ownerView = this.hasOwnerDetails();
   const nodes = rows.map(row => {
    const rowLive = row.kind === "work" && row.live && working;
    const rowWorking = rowLive && !showDetails ? freeWorking : null;
    const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
+    : row.kind === "entry" && row.entry.kind === "user" ? [rowShown(row, now), ownerView, ownerView && isMcpGuestEntry(row.entry) ? mcpAppNames.lookup(row.entry.author_name ?? "") : null]
     : isAgentRow(row) ? agentRowSignature(row, this.host.agentMessageView(this.unfolded)) : rowShown(row, now));
    const old = kept.get(row.id);
    if (old?.dataset.signature === signature) return old;
@@ -1505,6 +1515,7 @@ class TopicChat {
    if (old && row.kind === "entry" && row.entry.kind === "reply") longer.push([old, node]);
    return node;
   });
+  if (ownerView && rows.some(row => row.kind === "entry" && isMcpGuestEntry(row.entry))) mcpAppNames.ensureLoaded();
   const arrived = arrivedRows(kept, nodes);
   // The Inbox's bubble (its files folded under it, its receipt), kept attached while it waits.
   for (const message of this.outgoing) nodes.push(this.host.renderOutgoing(message));
