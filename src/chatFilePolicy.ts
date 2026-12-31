@@ -13,6 +13,10 @@ const accessMessages = new Map([
   ["Symbolic link escapes the agent working directory.", "This link points outside the agent’s workspace. HerdrUp can’t open, save or share it."],
   ["Symbolic links cannot be previewed.", "HerdrUp can’t open, save or share symbolic links."],
   ["This file type is not supported for preview.", "HerdrUp can’t open, save or share this type of file."],
+  ["Only regular files can be previewed.", "This is a folder or a special file. HerdrUp can only open ordinary files."],
+  ["Path traversal is not allowed.", "HerdrUp can’t follow a path with “..” in it. Ask the agent for the full path."],
+  ["Home-relative paths are not supported; use a workspace or absolute path.", "HerdrUp can’t follow a path that starts with “~”. Ask the agent for the full path."],
+  ["Invalid file path.", "HerdrUp can’t open this path."],
 ]);
 
 export function fileAccessMessage(message: string): string | undefined {

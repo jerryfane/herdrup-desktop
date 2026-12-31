@@ -394,9 +394,17 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
         const offline = await open(name, refuse("The computer is not connected."));
         expect(offline.buttons).toEqual(["Try again", "Save", "Share"]);
       }
-      const refused = await open("model.bin", refuse("This file type is not supported for preview."));
-      expect(refused.text).toContain("can’t open, save or share this type of file");
-      expect(refused.buttons).toEqual([]);
+      for (const [why, says] of [
+        ["This file type is not supported for preview.", "can’t open, save or share this type of file"],
+        ["Only regular files can be previewed.", "This is a folder or a special file"],
+        ["Path traversal is not allowed.", "a path with “..” in it"],
+        ["Home-relative paths are not supported; use a workspace or absolute path.", "a path that starts with “~”"],
+        ["Invalid file path.", "can’t open this path"],
+      ] as const) {
+        const refused = await open("model.bin", refuse(why));
+        expect(refused.text).toContain(says);
+        expect(refused.buttons).toEqual([]);
+      }
     } finally {
       setChatFileSource(null);
     }

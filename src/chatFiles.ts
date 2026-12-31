@@ -477,17 +477,28 @@ function createFileLink(doc: Document, { raw, path, other }: FileSpan, open: Ope
  return link;
 }
 
+/** The path of a link to a file that normalizeFilePath does not take: of a type the app does not know, hidden, a
+ *  folder. It opens all the same, as the viewer says why it shows nothing. Null for a web address or a heading. */
+function otherLocalPath(href: string): string | null {
+ const s = href.trim().replace(/^file:\/\/(?:localhost)?(?=\/)/i, "");
+ if (/^(?:#|\/\/|[a-z][a-z0-9+.-]*:)/i.test(s)) return null;
+ return percentDecodeUtf8(s.replace(/[?#].*$/s, "")) || null;
+}
+
 function decorateAnchor(anchor: HTMLElement, open: OpenNamedFile): void {
  if (boundLinks.has(anchor) || hasAnyClass(anchor, ["chat-file-link"])) return;
  const href = anchor.getAttribute?.("href") ?? "";
  if (!href) return;
- const path = normalizeFilePath(href, { allowBare: true, fromLink: true });
+ const known = normalizeFilePath(href, { allowBare: true, fromLink: true });
+ const path = known ?? otherLocalPath(href);
  if (!path) return;
 
- const existing = typeof anchor.className === "string" ? anchor.className.trim() : "";
- anchor.className = existing ? `${existing} chat-file-link` : "chat-file-link";
- anchor.setAttribute("data-file-path", path);
- if (anchor.dataset) anchor.dataset.filePath = path;
+ if (known) {
+  const existing = typeof anchor.className === "string" ? anchor.className.trim() : "";
+  anchor.className = existing ? `${existing} chat-file-link` : "chat-file-link";
+  anchor.setAttribute("data-file-path", path);
+  if (anchor.dataset) anchor.dataset.filePath = path;
+ }
  if (!anchor.title) anchor.title = path;
  anchor.addEventListener("click", (e: Event) => {
   e.preventDefault();
