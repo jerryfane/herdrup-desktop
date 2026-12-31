@@ -296,8 +296,13 @@ test("every link to a file of the agent's machine opens, also one the app cannot
  expect(click("build/")).toEqual(opens("build/"));
  expect(click("../other/model.bin")).toEqual(opens("../other/model.bin"));
  expect(click(".env")).toEqual(opens(".env"));
+ // The line an agent names is not part of the file's name, whatever else keeps the file from a card.
+ expect(click("/home/x/.cache/worktrees/app/src/foo.ts:12")).toEqual(opens("/home/x/.cache/worktrees/app/src/foo.ts"));
+ expect(click("/home/x/.cache/worktrees/app/src/foo.ts#L12-L20")).toEqual(opens("/home/x/.cache/worktrees/app/src/foo.ts"));
+ expect(click("main.c:10")).toEqual(opens("main.c"));
+ expect(click("server.log:3:7")).toEqual(opens("server.log"));
  expect(click("/work/report.pdf")).toEqual(opens("/work/report.pdf", true));
- for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "javascript:x", "#top"]) {
+ for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "a@example.com", "javascript:x", "#top"]) {
   expect([href, click(href)]).toEqual([href, { opened: [], external: 1, card: false }]);
  }
 });

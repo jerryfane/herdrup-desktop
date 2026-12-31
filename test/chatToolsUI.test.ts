@@ -873,6 +873,8 @@ test("secret files (.env, id_rsa, secrets.json, server.key) are hidden from star
 
  // Direct openChatFile / read / showRequest / restoreState on secret files must not open tabs or expose Share/Save.
  tools.openChatFile(envFile);
+ // The click is answered, though nothing opens.
+ expect(doc.body.text()).toContain("HerdrUp can’t open, save or share sensitive files.");
  tools.openChatFile(rsaFile);
  tools.openChatFile(secretsJson);
  await tools.read("/work/.env");

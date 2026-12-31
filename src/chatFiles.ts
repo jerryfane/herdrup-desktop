@@ -218,11 +218,11 @@ function isValidFilename(base: string, hasDir: boolean): boolean {
  return BARE_EXTENSIONS.has(ext) || PATH_ONLY_EXTENSIONS.has(ext);
 }
 
-/** Normalize a raw path/link target to a clean local file path string with no URL scheme
- *  and no line/column suffix, or null when invalid, external, secret, dotfile, or traversal. */
-function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: boolean }): string | null {
+/** The path a raw path or link target names, without file://, query, heading and line numbers, and whether it was
+ *  percent-decoded. Null for a web address, a heading, an e-mail address or a path of another computer. */
+function namedPath(raw: string, fromLink: boolean): { path: string; decoded: boolean } | null {
  let s = raw.trim();
- if (opts.fromLink && s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1).trim();
+ if (fromLink && s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1).trim();
  if (!s || s.length > MAX_PATH_LEN || hasControlOrBidi(s)) return null;
 
  // Handle local file:// URLs; reject remote file:// hosts and all other URL schemes.
@@ -248,7 +248,7 @@ function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: bo
   if (s.startsWith("#")) return null;
   // A bare basename followed by a line number (app.ts:42) looks like a URI scheme.
   if (SCHEME_RE.test(s.replace(LINE_COLON_RE, "")) && !WINDOWS_DRIVE_RE.test(s)) return null;
-  if (opts.fromLink) {
+  if (fromLink) {
    const hash = s.indexOf("#");
    if (hash >= 0) s = s.slice(0, hash);
    const query = s.indexOf("?");
@@ -269,9 +269,16 @@ function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: bo
  let body = drivePrefix ? s.slice(2) : s;
  body = body.replace(LINE_COLON_RE, "");
  s = drivePrefix + body;
+ return !s || EMAIL_RE.test(s) ? null : { path: s, decoded };
+}
 
- if (!s || s.endsWith("/") || s.endsWith("\\")) return null;
- if (EMAIL_RE.test(s)) return null;
+/** Normalize a raw path/link target to a clean local file path string with no URL scheme
+ *  and no line/column suffix, or null when invalid, external, secret, dotfile, or traversal. */
+function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: boolean }): string | null {
+ const named = namedPath(raw, opts.fromLink);
+ if (!named) return null;
+ const { path: s, decoded } = named;
+ if (s.endsWith("/") || s.endsWith("\\")) return null;
 
  // Normalize path prefix and separators.
  let prefix = "";
@@ -477,20 +484,14 @@ function createFileLink(doc: Document, { raw, path, other }: FileSpan, open: Ope
  return link;
 }
 
-/** The path of a link to a file that normalizeFilePath does not take: of a type the app does not know, hidden, a
- *  folder. It opens all the same, as the viewer says why it shows nothing. Null for a web address or a heading. */
-function otherLocalPath(href: string): string | null {
- const s = href.trim().replace(/^file:\/\/(?:localhost)?(?=\/)/i, "");
- if (/^(?:#|\/\/|[a-z][a-z0-9+.-]*:)/i.test(s)) return null;
- return percentDecodeUtf8(s.replace(/[?#].*$/s, "")) || null;
-}
-
 function decorateAnchor(anchor: HTMLElement, open: OpenNamedFile): void {
  if (boundLinks.has(anchor) || hasAnyClass(anchor, ["chat-file-link"])) return;
  const href = anchor.getAttribute?.("href") ?? "";
  if (!href) return;
  const known = normalizeFilePath(href, { allowBare: true, fromLink: true });
- const path = known ?? otherLocalPath(href);
+ // Also a file normalizeFilePath does not take opens: of a type the app does not know, hidden, a folder. If it
+ // cannot be shown, the app says why.
+ const path = known ?? namedPath(href, true)?.path;
  if (!path) return;
 
  if (known) {
