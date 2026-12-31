@@ -582,9 +582,15 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
       (find("lb-comment-input") as HTMLTextAreaElement).value = "Add a photo";
       await add();
 
+      // A linked text or picture has no script, so nothing answers.
+      await overlay.pickAt({ x: 8, y: 8, w: 60, h: 40 }, "Line");
+      (find("lb-comment-input") as HTMLTextAreaElement).value = "Fix the typo";
+      await add();
+
       expect(overlay.getDrafts().map(note => [note.comment, note.target.selector, note.target.url_path, note.target.file_path])).toEqual([
         ["Make it shorter", "h1", "/docs/index.html?tab=2", "/srv/site/docs/index.html"],
         ["Add a photo", "h1", "/docs/about.html", undefined],
+        ["Fix the typo", undefined, "/", undefined],
       ]);
       overlay.dispose();
     } finally {

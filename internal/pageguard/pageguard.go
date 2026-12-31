@@ -10,7 +10,7 @@ import _ "embed"
 var GuardJS string
 
 // PickerJS answers which element a comment points at. It only declares
-// functions: the host script calls them.
+// __herdrupInstallPicker: the host script calls it.
 //
 //go:embed picker.js
 var PickerJS string

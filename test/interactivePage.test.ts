@@ -173,7 +173,9 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
   });
 
   test("a page answers which element was picked, and only to the window that holds it", async () => {
-    const src = await Bun.file(new URL("../internal/pageguard/picker.js", import.meta.url)).text();
+    // The web sandbox copies only this function into the page, so it must need nothing else.
+    const declared = await Bun.file(new URL("../internal/pageguard/picker.js", import.meta.url)).text();
+    const src: string = new Function(`${declared};return __herdrupInstallPicker.toString();`)();
     const listeners: Record<string, (ev: unknown) => void> = {};
     const sent: Array<Record<string, unknown>> = [];
     const parent = { postMessage: (msg: Record<string, unknown>) => sent.push(msg) };
@@ -190,7 +192,7 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     const liveLog = { contains: () => false };
     const list = { contains: (el: unknown) => el === button };
     const document = { elementFromPoint: (x: number, y: number) => (x === 30 && y === 40 ? button : null) };
-    new Function("window", "document", "location", "requestAnimationFrame", `${src};__herdrupInstallPicker();`)(
+    new Function("window", "document", "location", "requestAnimationFrame", `"use strict";${src};__herdrupInstallPicker("*");`)(
       win, document, { pathname: "/index.html", search: "" }, (fn: () => void) => fn(),
     );
     const ask = (source: unknown, data: unknown) => listeners.message!({ source, data });
