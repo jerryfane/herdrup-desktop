@@ -656,6 +656,54 @@ test("ChatTools hides top Share button when a file viewer is broken or unsupport
  tools.dispose();
 });
 
+test("Save shows a spinner until it is done, also when its bar is drawn anew, and ignores a second press", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ let notify: (() => void) | null = null;
+ let done: (() => void) | null = null;
+ let presses = 0;
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: () => ({
+   element: document.createElement("div"),
+   controls: () => [{ id: "save", label: "Save", icon: "arrow.down.circle", run: () => { presses++; return new Promise<void>(r => { done = r; }); } }],
+   onControlsChanged: cb => { notify = cb; },
+   dispose: () => {},
+  }),
+  read: async () => { throw new Error("unused"); },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: document.createElement("div"), selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+ tools.openChatFile(chatFileFromPath("/shop/large.pdf"));
+ const save = () => findAll(tools.element, "button[data-control-id=\"save\"]")[0]!;
+ const looks = () => [save().getAttribute("aria-busy"), findAll(save(), ".spinner").length];
+ expect(looks()).toEqual([null, 0]);
+
+ save().click();
+ expect(looks()).toEqual(["true", 1]);
+ const first = save();
+ notify!();
+ expect(save()).not.toBe(first);
+ expect(looks()).toEqual(["true", 1]);
+ save().click();
+ expect(presses).toBe(1);
+
+ done!();
+ await Bun.sleep(0);
+ expect(looks()).toEqual([null, 0]);
+ save().click();
+ expect(presses).toBe(2);
+
+ done!();
+ tools.dispose();
+});
+
 test("ChatTools reloads an open file tab on explicit reopen via openChatFile", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const { chatFileFromPath } = await import("../src/chatFiles");

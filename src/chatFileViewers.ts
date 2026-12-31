@@ -119,7 +119,7 @@ function makeFileActions(
   container: HTMLElement,
   file: ChatFile,
   getData: () => Uint8Array | Blob | undefined,
-): { onSave: () => void; onShare: () => void } {
+): { onSave: () => Promise<void>; onShare: () => Promise<void> } {
   let running = false;
   const run = async (action: typeof saveChatFile, failed: string) => {
     if (running) return;
@@ -142,8 +142,8 @@ function makeFileActions(
     }
   };
   return {
-    onSave: () => { void run(saveChatFile, "Save failed"); },
-    onShare: () => { void run(shareChatFile, "Share failed"); },
+    onSave: () => run(saveChatFile, "Save failed"),
+    onShare: () => run(shareChatFile, "Share failed"),
   };
 }
 
@@ -188,7 +188,7 @@ export function renderViewerError(
   );
 }
 
-function baseSaveControl(onSave: () => void): ViewerControl[] {
+function baseSaveControl(onSave: () => Promise<void>): ViewerControl[] {
   return [
     { id: "save", label: "Save", icon: "arrow.down.circle", run: onSave },
   ];

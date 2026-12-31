@@ -82,7 +82,8 @@ export interface ViewerControl {
   id: string;
   label: string;
   icon: string;
-  run(): void;
+  /** Returns a promise when it takes a while (Save): its button shows a spinner until then. */
+  run(): void | Promise<void>;
   value?: string;
   disabled?: boolean;
 }

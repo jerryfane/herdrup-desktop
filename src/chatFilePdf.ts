@@ -382,7 +382,7 @@ export type PdfFileActionsFactory = (
   container: HTMLElement,
   file: ChatFile,
   getData: () => Uint8Array | Blob | undefined,
-) => { onSave: () => void; onShare: () => void };
+) => { onSave: () => Promise<void>; onShare: () => Promise<void> };
 
 export function createPdfViewer(
   file: ChatFile,
