@@ -1785,15 +1785,7 @@ if(typeof origReplace==="function"){
 window.addEventListener("popstate",function(){reportNav("pop");});
 window.addEventListener("hashchange",function(){reportNav("hash");});
 reportNav("load");
-let scrollPending=false;
-window.addEventListener("scroll",function(){
- if(scrollPending)return;
- scrollPending=true;
- requestAnimationFrame(function(){
-  scrollPending=false;
-  try{window.parent.postMessage({type:"herdrup-page-scrolled"},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
- });
-},{passive:true,capture:true});
+__herdrupReportScroll(APP_ORIGIN);
 })();</script>`, scriptNonce, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON), loadID, pageguard.PickerJS)
 	return []byte(script)
 }

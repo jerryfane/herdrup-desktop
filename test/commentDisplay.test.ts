@@ -147,6 +147,9 @@ test("comments written by the iPhone and iPad app read like our own", () => {
  expect(two.items.map(item => item.comment)).toEqual(["Fix (this) part", "Fix (this) part"]);
  expect(two.items[1]!.selector).toBe("#save");
 
+ const bare = wrap("item", [{ ...pdf, attachment: undefined }]);
+ expect(parseCommentPrompt(bare.replace(" (attached: comment-1.png)", ""))?.caption).toBe("Fix (this) part");
+
  // A page is measured in pixels, never in parts of the whole.
  expect(parseCommentPrompt(wrap("item", [{ ...page, id: 1, attachment: "comment-1.png", rect: undefined, normalized_rect: [0, 0, 1, 1] }]))).toBeNull();
 });

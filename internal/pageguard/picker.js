@@ -2,6 +2,7 @@
 // website preview (internal/siteproxy), pages of agents on desktop and Android
 // (app/desk_page_server.go) and the web sandbox (scripts/syncSandbox.ts).
 // The answer is page data: the app treats every field as untrusted.
+var __herdrupPicked = null;
 function __herdrupPickReply(d) {
   function buildSelector(el) {
     if (!el || el.nodeType !== 1) return "";
@@ -19,6 +20,7 @@ function __herdrupPickReply(d) {
     return parts.join(" > ").slice(0, 200);
   }
   var el = document.elementFromPoint(Number(d.x) || 0, Number(d.y) || 0);
+  __herdrupPicked = el;
   var r = el ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
   var text = (el && el.textContent) || "";
   var role = (el && (el.getAttribute("role") || el.tagName.toLowerCase())) || "";
@@ -35,6 +37,25 @@ function __herdrupPickReply(d) {
     rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
   };
 }
+// Tells the app that the picked element moved. A part that scrolls beside it (a
+// live log, a ticker) moves nothing the comment points at.
+function __herdrupReportScroll(origin) {
+  var pending = false;
+  window.addEventListener(
+    "scroll",
+    function (ev) {
+      // Pages also send themselves "scroll" events on window, which holds no elements.
+      var moved = ev.target;
+      if (pending || (moved !== document && !(__herdrupPicked && moved.contains && moved.contains(__herdrupPicked)))) return;
+      pending = true;
+      requestAnimationFrame(function () {
+        pending = false;
+        window.parent.postMessage({ type: "herdrup-page-scrolled" }, origin);
+      });
+    },
+    { passive: true, capture: true }
+  );
+}
 // Pages of agents have no address of their own (origin "null"), so only the
 // window that holds the page may ask, and only that window gets the answer.
 function __herdrupInstallPicker() {
@@ -44,17 +65,5 @@ function __herdrupInstallPicker() {
     if (!d || d.type !== "herdrup-pick-query" || typeof d.nonce !== "string") return;
     window.parent.postMessage(__herdrupPickReply(d), "*");
   });
-  var pending = false;
-  window.addEventListener(
-    "scroll",
-    function () {
-      if (pending) return;
-      pending = true;
-      requestAnimationFrame(function () {
-        pending = false;
-        window.parent.postMessage({ type: "herdrup-page-scrolled" }, "*");
-      });
-    },
-    { passive: true, capture: true }
-  );
+  __herdrupReportScroll("*");
 }

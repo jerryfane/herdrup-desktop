@@ -187,6 +187,8 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
       textContent: "  Order now  ", getAttribute: () => null,
       getBoundingClientRect: () => ({ left: 10.4, top: 20, width: 100, height: 40 }),
     };
+    const liveLog = { contains: () => false };
+    const list = { contains: (el: unknown) => el === button };
     const document = { elementFromPoint: (x: number, y: number) => (x === 30 && y === 40 ? button : null) };
     new Function("window", "document", "location", "requestAnimationFrame", `${src};__herdrupInstallPicker();`)(
       win, document, { pathname: "/index.html", search: "" }, (fn: () => void) => fn(),
@@ -204,8 +206,18 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     });
     ask(parent, { type: "herdrup-pick-query", nonce: "n2", x: 1, y: 1 });
     expect(sent.pop()).toMatchObject({ nonce: "n2", selector: "", role: "", label: "", rect: [0, 0, 0, 0] });
-    listeners.scroll!({});
-    expect(sent).toEqual([{ type: "herdrup-page-scrolled" }]);
+
+    // Only what moves the picked element is told: the page, or a list around it.
+    listeners.scroll!({ target: list });
+    expect(sent).toEqual([]);
+    ask(parent, { type: "herdrup-pick-query", nonce: "n3", x: 30, y: 40 });
+    sent.pop();
+    listeners.scroll!({ target: win });
+    listeners.scroll!({ target: liveLog });
+    expect(sent).toEqual([]);
+    listeners.scroll!({ target: list });
+    listeners.scroll!({ target: document });
+    expect(sent).toEqual([{ type: "herdrup-page-scrolled" }, { type: "herdrup-page-scrolled" }]);
   });
 
   test("the sandbox accepts every address the web app is served from", async () => {

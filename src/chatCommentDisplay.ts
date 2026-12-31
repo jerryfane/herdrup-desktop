@@ -60,10 +60,11 @@ function parsePhoneCommentTexts(
  const comments: string[] = [];
  for (let i = 0; i < items.length; i++) {
   const prefix = `${i + 1}. `;
-  const suffix = ` (attached: ${items[i]!.attachment})`;
+  const { attachment } = items[i]!;
+  const suffix = attachment ? ` (attached: ${attachment})` : "";
   const line = lines[i]!;
   if (!line.startsWith(prefix) || !line.endsWith(suffix)) return null;
-  const comment = line.slice(prefix.length, -suffix.length).trim();
+  const comment = line.slice(prefix.length, line.length - suffix.length).trim();
   if (!comment) return null;
   comments.push(comment);
  }

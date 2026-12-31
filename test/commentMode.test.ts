@@ -536,6 +536,63 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
     }
   });
 
+  test("a page that scrolls by itself keeps the words being typed, and a followed link is not the opened file", async () => {
+    const saved = { document: globalThis.document, window: globalThis.window };
+    const doc = new FakeDocument();
+    globalThis.document = doc as unknown as Document;
+    globalThis.window = doc.defaultView as unknown as Window & typeof globalThis;
+    try {
+      const container = document.createElement("div");
+      const asked: { nonce: string }[] = [];
+      const page = { postMessage: (query: { nonce: string }) => asked.push(query) };
+      const iframe = Object.assign(document.createElement("iframe"), {
+        src: "herdrup-page://token/docs/index.html", contentWindow: page,
+      }) as unknown as HTMLIFrameElement;
+      const overlay = new CommentOverlay({
+        kind: "page", container, filePath: "/srv/site/docs/index.html",
+        getIframe: () => iframe, getExpectedOrigin: () => "null", onSend: () => {},
+      });
+      const say = (data: object) => window.dispatchEvent(
+        Object.assign(new Event("message"), { data, origin: "null", source: page }),
+      );
+      const answer = (urlPath: string) => say({
+        type: "herdrup-pick-result", nonce: asked.at(-1)!.nonce, url_path: urlPath,
+        viewport: [400, 600], selector: "h1", role: "h1", label: "Title", text_excerpt: "Title", rect: [8, 8, 60, 40],
+      });
+      const find = (cls: string) => container.querySelector<HTMLElement>(`.${cls}`)!;
+      const add = async () => {
+        (container as unknown as FakeElement).all().find(n => n.textContent === "Add")!.click();
+        await Bun.sleep(0);
+      };
+      overlay.setActive(true);
+
+      await overlay.pickAt({ x: 8, y: 8, w: 60, h: 40 }, "Title");
+      answer("/docs/index.html?tab=2");
+      const input = find("lb-comment-input") as HTMLTextAreaElement;
+      input.value = "Make it shorter";
+      say({ type: "herdrup-page-scrolled" });
+      expect(find("lb-comment-highlight").hidden).toBe(true);
+      expect(find("lb-comment-popover").hidden).toBe(false);
+      expect(find("lb-comment-input")).toBe(input);
+      await add();
+
+      await overlay.pickAt({ x: 8, y: 8, w: 60, h: 40 }, "Title");
+      expect(find("lb-comment-highlight").hidden).toBe(false);
+      answer("/docs/about.html");
+      (find("lb-comment-input") as HTMLTextAreaElement).value = "Add a photo";
+      await add();
+
+      expect(overlay.getDrafts().map(note => [note.comment, note.target.selector, note.target.url_path, note.target.file_path])).toEqual([
+        ["Make it shorter", "h1", "/docs/index.html?tab=2", "/srv/site/docs/index.html"],
+        ["Add a photo", "h1", "/docs/about.html", undefined],
+      ]);
+      overlay.dispose();
+    } finally {
+      globalThis.document = saved.document;
+      globalThis.window = saved.window;
+    }
+  });
+
   test("PDF drags stop at the starting page even when released in a gap", () => {
     const saved = globalThis.document;
     const doc = new FakeDocument();
