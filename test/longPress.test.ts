@@ -11,7 +11,7 @@ class FakeMouseEvent extends Event {
 (globalThis as { window?: unknown }).window ??= globalThis;
 
 type Fake = { type: string; isTrusted?: boolean; defaultPrevented?: boolean; [k: string]: unknown };
-function hold(handles: boolean) {
+function touchPage(handles: boolean) {
  // A document stand-in: its capture listeners, called with the events the system would send.
  const listeners = new Map<string, ((e: Fake) => void)[]>();
  const root = { addEventListener: (type: string, f: (e: Fake) => void) => listeners.set(type, [...listeners.get(type) ?? [], f]) };
@@ -23,7 +23,12 @@ function hold(handles: boolean) {
  const target = Object.assign(new EventTarget(), { isConnected: true });
  if (handles) target.addEventListener("contextmenu", e => e.preventDefault());
  enableLongPress(root as unknown as Document);
- const pointer = (type: string) => send({ type, pointerType: "touch", isPrimary: true, clientX: 5, clientY: 5, target });
+ const pointer = (type: string, timeStamp = 0) => send({ type, pointerType: "touch", isPrimary: true, clientX: 5, clientY: 5, target, timeStamp });
+ return { send, pointer, target };
+}
+
+function hold(handles: boolean) {
+ const { send, pointer } = touchPage(handles);
  jest.useFakeTimers();
  try { pointer("pointerdown"); jest.advanceTimersByTime(600); } finally { jest.useRealTimers(); }
  pointer("pointerup");
@@ -35,6 +40,23 @@ function hold(handles: boolean) {
 
 test("a hold a menu takes drops the native menu and the click that ends it", () => {
  expect(hold(true)).toEqual({ nativeMenuDropped: true, clickDropped: true });
+});
+
+test("on a busy page the finger's own time decides: a short tap clicks, a hold opens the menu", async () => {
+ for (const held of [60, 550]) {
+  const { send, pointer, target } = touchPage(true);
+  let menus = 0;
+  target.addEventListener("contextmenu", () => { menus++; });
+  pointer("pointerdown", 0);
+  const end = performance.now() + 600;
+  while (performance.now() < end);
+  // Chrome hands over the finger's end some milliseconds after the overdue timers.
+  await new Promise(done => setTimeout(done, 10));
+  pointer("pointerup", held);
+  await new Promise(done => setTimeout(done, 100));
+  expect(menus).toBe(held < 500 ? 0 : 1);
+  expect(!!send({ type: "click", isTrusted: true }).defaultPrevented).toBe(held >= 500);
+ }
 });
 
 test("a hold nothing takes (a text field) keeps the native menu and the next click", () => {

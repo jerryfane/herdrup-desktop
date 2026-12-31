@@ -7,26 +7,42 @@
 
 const HOLD_MS = 500;
 const SLOP_PX = 10;
+/** A timer this late means the page was busy: the finger's end can still be on its way. */
+const LATE_MS = 30;
+const SETTLE_MS = 50;
 
 export function enableLongPress(root: Document = document) {
-  let timer = 0, startX = 0, startY = 0, target: Element | null = null, fired = false;
+  let timer = 0, startX = 0, startY = 0, startedAt = 0, target: Element | null = null, fired = false;
   const cancel = () => { clearTimeout(timer); timer = 0; target = null; };
+  const open = () => {
+    timer = 0;
+    if (!target?.isConnected) return;
+    // A menu that opens cancels the event; nothing listening leaves the touch to the system.
+    fired = !target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: startX, clientY: startY, button: 2 }));
+  };
+  const openAfter = (ms: number) => {
+    const due = performance.now() + ms;
+    timer = window.setTimeout(() => {
+      if (performance.now() - due > LATE_MS) openAfter(SETTLE_MS);
+      else open();
+    }, ms);
+  };
   root.addEventListener("pointerdown", event => {
     fired = false;
     if (event.pointerType !== "touch" || !event.isPrimary) return;
     cancel();
-    target = event.target as Element | null; startX = event.clientX; startY = event.clientY;
-    timer = window.setTimeout(() => {
-      timer = 0;
-      if (!target?.isConnected) return;
-      // A menu that opens cancels the event; nothing listening leaves the touch to the system.
-      fired = !target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: startX, clientY: startY, button: 2 }));
-    }, HOLD_MS);
+    target = event.target as Element | null; startX = event.clientX; startY = event.clientY; startedAt = event.timeStamp;
+    openAfter(HOLD_MS);
   }, true);
   root.addEventListener("pointermove", event => {
     if (timer && Math.hypot(event.clientX - startX, event.clientY - startY) > SLOP_PX) cancel();
   }, true);
-  root.addEventListener("pointerup", () => { if (timer) cancel(); }, true);
+  root.addEventListener("pointerup", event => {
+    if (!timer) return;
+    // The page was too busy to open it in time, but the finger did hold.
+    if (event.timeStamp - startedAt >= HOLD_MS) { clearTimeout(timer); open(); }
+    else cancel();
+  }, true);
   root.addEventListener("pointercancel", cancel, true);
   // A native long-press menu would open a second one over ours.
   root.addEventListener("contextmenu", event => { if (event.isTrusted && fired) event.preventDefault(); }, true);
