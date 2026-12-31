@@ -40,11 +40,17 @@ const (
 var errPageStopped = errors.New("herdrup stopped responding while this was open, so it was stopped.")
 
 // embeddedContent names a page or a local site across a reload of the app. Pane
-// ids repeat across machines. A site goes by its port: herdr gives it a new id
-// when its server restarts. The zero value is content the app never opens by itself.
+// ids repeat across machines and their herdr sessions. A site goes by its port:
+// herdr gives it a new id when its server restarts. The zero value is content the
+// app never opens by itself.
 type embeddedContent struct {
-	machine, pane, page string
-	port                uint16
+	machine, session, pane, page string
+	port                         uint16
+}
+
+// place is the part of embeddedContent that all content of the view's agent shares.
+func (v *interaction) place() embeddedContent {
+	return embeddedContent{machine: v.at.link.id, session: sessionKey(v.session), pane: v.PaneID}
 }
 
 // embeddedGuard knows what runs inside the app's page: under its page token or

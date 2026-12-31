@@ -101,9 +101,11 @@ type PreviewTab = {
 
 type PanelTab =
  | { id: string; kind: "file"; title: string; icon: string; file: ChatFile; viewer: ChatFileViewer | null; slot: HTMLElement }
- | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string; showingOtherSite?: boolean; /** Where an agent's site runs, which it opened by id. */ homePort?: number }
+ | { id: string; kind: "site"; title: string; icon: string; viewer: ChatFileViewer | null; slot: HTMLElement; port?: number; siteId?: string; label?: string; showingOtherSite?: boolean; /** Where an agent's site runs, which it opened by id. */ homePort?: number; /** An agent's request the user has not answered. */ asking?: boolean; /** What that request took the place of, hidden until the answer. */ before?: SiteTab }
  | PreviewTab
  | { id: `tool:${ToolTabKind}`; kind: ToolTabKind; title: string; icon: string };
+
+type SiteTab = Extract<PanelTab, { kind: "site" }>;
 
 const TOOL_TAB_META: Record<ToolTabKind, { title: string; icon: string }> = {
  files: { title: "Files", icon: "files" },
@@ -725,9 +727,7 @@ export class ChatTools {
   }
  }
 
- private updateSiteTitle(id: string, host: string | null, port?: number, siteId?: string) {
-  const tab = this.openTabs.find(t => t.id === id);
-  if (tab?.kind !== "site") return;
+ private updateSiteTitle(tab: SiteTab, host: string | null, port?: number, siteId?: string) {
   if (host === null && siteId && siteId === tab.siteId) tab.homePort = port;
   // A local site other than the tab's own, typed into its address bar. The port tells them apart: a
   // server that starts again there gets a new id. The id does until the tab's own site has shown.
@@ -754,7 +754,7 @@ export class ChatTools {
     setActiveCommentSender(this.actions.sendComment ?? null);
     const factory = this.actions.openSiteViewer ?? openSiteTab;
     const viewer = factory(this.viewToken || this.paneId, this.hostId, match.id, {
-     onSiteChanged: (host, port) => this.updateSiteTitle(tab.id, host, port),
+     onSiteChanged: (host, port) => this.updateSiteTitle(tab, host, port),
      embedControlsInHost: true,
      onSendComment: this.actions.sendComment,
     });
@@ -805,42 +805,84 @@ export class ChatTools {
   setActiveChatFileToken(this.viewToken);
   setActiveCommentSender(this.actions.sendComment ?? null);
   const id = opts.port ? `site:port:${opts.port}` : opts.siteId ? `site:${opts.siteId}` : "site:browser";
-  let existing = this.openTabs.find(t => t.id === id);
-  if (existing && (opts.initialUrl || opts.agentOpened || (opts.siteId && existing.kind === "site" && existing.showingOtherSite))) {
-   this.closeTab(existing.id);
+  let existing = this.openTabs.find((t): t is SiteTab => t.id === id && t.kind === "site");
+  let replaced: SiteTab | undefined;
+  if (existing && (opts.initialUrl || opts.agentOpened || (opts.siteId && existing.showingOtherSite))) {
+   // An agent only asks, so what is open stays until the user answers.
+   if (opts.agentOpened && opts.initialUrl) replaced = existing;
+   else this.closeTab(existing.id);
    existing = undefined;
   }
   if (!existing) {
+   const slot = part("div", "panel-file-slot");
+   slot.dataset.tabId = id;
+   const created: SiteTab = {
+    id,
+    kind: "site",
+    title: opts.label || (opts.port ? `localhost:${opts.port}` : "Website"),
+    icon: "page",
+    viewer: null,
+    slot,
+    ...(opts.port ? { port: opts.port } : {}),
+    ...(opts.siteId ? { siteId: opts.siteId } : {}),
+    ...(opts.label ? { label: opts.label } : {}),
+    ...(opts.agentOpened && opts.initialUrl ? { asking: true } : {}),
+   };
    const factory = this.actions.openSiteViewer ?? openSiteTab;
    const viewer = factory(this.viewToken || this.paneId, this.hostId, opts.siteId, {
-    onSiteChanged: (host, port, siteId) => this.updateSiteTitle(id, host, port, siteId),
+    onSiteChanged: (host, port, siteId) => this.updateSiteTitle(created, host, port, siteId),
     initialUrl: opts.initialUrl,
     agentOpened: opts.agentOpened,
+    onAgentAnswered: open => this.agentAnswered(created, open),
     embedControlsInHost: true,
     onSendComment: this.actions.sendComment,
    });
-   const slot = part("div", "panel-file-slot");
-   slot.dataset.tabId = id;
+   created.viewer = viewer;
    slot.append(viewer.element);
    this.viewerPane.append(slot);
    viewer.onControlsChanged(() => {
     if (this.activeId === id) this.renderFloatingControls();
    });
-   existing = {
-    id,
-    kind: "site",
-    title: opts.label || (opts.port ? `localhost:${opts.port}` : "Website"),
-    icon: "page",
-    viewer,
-    slot,
-    ...(opts.port ? { port: opts.port } : {}),
-    ...(opts.siteId ? { siteId: opts.siteId } : {}),
-    ...(opts.label ? { label: opts.label } : {}),
-   };
-   this.openTabs.push(existing);
+   if (replaced) {
+    this.openTabs[this.openTabs.indexOf(replaced)] = created;
+    if (replaced.asking) {
+     created.before = replaced.before;
+     replaced.before = undefined;
+     this.disposeSite(replaced);
+    } else {
+     created.before = replaced;
+     replaced.slot.hidden = true;
+    }
+   } else {
+    this.openTabs.push(created);
+   }
+   existing = created;
   }
   this.tab = "browser";
   this.activateTab(existing.id, { focus: opts.focus });
+ }
+
+ private agentAnswered(tab: SiteTab, open: boolean) {
+  const at = this.openTabs.indexOf(tab);
+  if (at < 0) return;
+  tab.asking = false;
+  const before = tab.before;
+  if (!before) return;
+  tab.before = undefined;
+  if (open) {
+   this.disposeSite(before);
+   return;
+  }
+  this.disposeSite(tab);
+  this.openTabs[at] = before;
+  if (this.activeId === before.id) this.activateTab(before.id, { focus: false });
+  else this.renderHeader();
+ }
+
+ private disposeSite(tab: SiteTab) {
+  tab.viewer?.dispose();
+  tab.slot.remove();
+  if (tab.before) this.disposeSite(tab.before);
  }
 
  openTool(tab: ChatToolName, opts?: { focus?: boolean }) {
@@ -1045,7 +1087,9 @@ export class ChatTools {
 
  private disposeOpenTabs() {
   for (const t of this.openTabs) {
-   if (t.kind === "file" || t.kind === "site") {
+   if (t.kind === "site") {
+    this.disposeSite(t);
+   } else if (t.kind === "file") {
     t.viewer?.dispose();
     t.slot.remove();
    } else if (t.kind === "preview") {
@@ -1203,7 +1247,9 @@ export class ChatTools {
   const idx = this.openTabs.findIndex(t => t.id === id);
   if (idx < 0) return;
   const [removed] = this.openTabs.splice(idx, 1);
-  if (removed?.kind === "file" || removed?.kind === "site") {
+  if (removed?.kind === "site") {
+   this.disposeSite(removed);
+  } else if (removed?.kind === "file") {
    removed.viewer?.dispose();
    removed.slot.remove();
   } else if (removed?.kind === "preview") {

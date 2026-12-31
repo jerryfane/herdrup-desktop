@@ -488,6 +488,7 @@ func TestLinuxMediaDoesNotAcceptCustomScheme(t *testing.T) {
 		{"linux", "127.0.0.1:41234", "sec123", "tok456", "http://127.0.0.1:41234/sec123/tok456"},
 		{"darwin", "", "", "tok456", "herdrup-media://localhost/tok456"},
 		{"windows", "", "", "tok456", "http://herdrup-media.localhost/tok456"},
+		{"android", "", "", "tok456", "https://herdrup-media.localhost/tok456"},
 	}
 	for _, tc := range cases {
 		gotURL := buildMediaURL(tc.goos, tc.addr, tc.secret, tc.tok)

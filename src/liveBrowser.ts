@@ -31,6 +31,8 @@ export interface OpenSiteTabOptions {
   backend?: SiteBrowserBackend;
   agentOpened?: AgentOpenedNotice;
   initialUrl?: string;
+  /** The user answered the agent's request for `initialUrl`, or it needed no answer. */
+  onAgentAnswered?: (open: boolean) => void;
   /** The site now shown: a public one's host, or null and the local one's port and id. */
   onSiteChanged?: (host: string | null, port?: number, siteId?: string) => void;
   /** When hosted inside ChatTools, let the host floatBar render viewer controls instead of duplicating the pill. */
@@ -1275,6 +1277,13 @@ export function openSiteTab(
 
   let pendingInitialUrl = opts.initialUrl ? opts.initialUrl.trim() : "";
   let awaitingAgentConsent = false;
+  let agentAnswered = !opts.agentOpened || !pendingInitialUrl;
+  const answerAgent = (open: boolean) => {
+    awaitingAgentConsent = false;
+    if (agentAnswered) return;
+    agentAnswered = true;
+    opts.onAgentAnswered?.(open);
+  };
 
   const formatHostForConsent = (
     rawUrl: string,
@@ -1350,6 +1359,7 @@ export function openSiteTab(
             (parsed.kind !== "public" && selectedSiteId ? sites.find((s) => s.id === selectedSiteId) : undefined) ??
             (parsed.kind === "localhost_port" ? sites.find((s) => s.port === parsed.port) : undefined);
           if (matched) {
+            answerAgent(true);
             showAgentBanner(opts.agentOpened);
             await openSite(matched, parsed.kind === "localhost_port" ? parsed.path : "/");
             return;
@@ -1383,15 +1393,16 @@ export function openSiteTab(
             {
               label: "Open",
               run: () => {
-                awaitingAgentConsent = false;
+                answerAgent(true);
                 void submitAddress(reqUrl, true);
               },
             },
             {
               label: "Not now",
               run: () => {
-                awaitingAgentConsent = false;
-                void showIdleOrOpenSite();
+                addrInput.value = "";
+                answerAgent(false);
+                if (!disposed) void showIdleOrOpenSite();
               },
             },
           );
@@ -1499,14 +1510,16 @@ export function openSiteTab(
 
   siteSelect.addEventListener("change", () => {
     const target = sites.find((s) => s.id === siteSelect.value);
-    if (target) void openSite(target, "/", { asked: true });
+    if (!target) return;
+    answerAgent(true);
+    void openSite(target, "/", { asked: true });
   });
 
   addrForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
     addrInput.blur();
     pendingInitialUrl = "";
-    awaitingAgentConsent = false;
+    answerAgent(true);
     void submitAddress(addrInput.value, true);
   });
 

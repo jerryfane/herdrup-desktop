@@ -576,6 +576,41 @@ describe("commentModeModel security & formatting (SPEC §4, §5#10, §9.8)", () 
     }
   });
 
+  test("the comment box survives the keyboard making the page lower, not a new width", async () => {
+    const saved = { document: globalThis.document, ResizeObserver: globalThis.ResizeObserver };
+    let resized!: (width: number, height: number) => void;
+    globalThis.document = new FakeDocument() as unknown as Document;
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        resized = (width, height) => callback([{ contentRect: { width, height } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const container = document.createElement("div");
+      const setHeight = (height: number) => { Object.assign(container, { clientWidth: 360, clientHeight: height }); resized(360, height); };
+      const overlay = new CommentOverlay({ kind: "page", container, onSend: () => {} });
+      setHeight(700);
+      overlay.setActive(true);
+      await overlay.pickAt({ x: 20, y: 60, w: 60, h: 30 }, "Title");
+      const box = container.querySelector<HTMLElement>(".lb-comment-popover")!;
+      const input = container.querySelector<HTMLTextAreaElement>(".lb-comment-input")!;
+      input.value = "Bigger title";
+      expect(box.style.top).toBe("100px");
+      setHeight(200);
+      expect(box.hidden).toBe(false);
+      expect(container.querySelector<HTMLTextAreaElement>(".lb-comment-input")!.value).toBe("Bigger title");
+      expect(box.style.top).toBe("12px");
+      resized(500, 200);
+      expect(box.hidden).toBe(true);
+      overlay.dispose();
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+  });
+
   test("a late crop cannot apply the previous comment to a new selection", async () => {
     const saved = globalThis.document;
     const doc = new FakeDocument();

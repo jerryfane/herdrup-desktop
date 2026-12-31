@@ -185,7 +185,7 @@ func TestDeskDisconnectAndSwitchTearDownSitesAndPages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SiteOpenTab 4: %v", err)
 	}
-	p4, err := d.registerPageForView("", "w1:p1", "machine-1", "w1:p1", "/work/shop", "/work/shop", "index.html", &blockingPageReader{data: []byte("ok")}, false)
+	p4, err := d.registerPageForView("", "w1:p1", embeddedContent{machine: "machine-1", pane: "w1:p1"}, "/work/shop", "/work/shop", "index.html", &blockingPageReader{data: []byte("ok")}, false)
 	if err != nil {
 		t.Fatalf("registerPageForView: %v", err)
 	}

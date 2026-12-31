@@ -94,12 +94,6 @@ export class CommentOverlay {
     }
   };
 
-  private readonly handleWindowResize = () => {
-    if (!this.disposed && (!this.popoverEl.hidden || !this.highlightEl.hidden)) {
-      this.hidePopover();
-    }
-  };
-
   private readonly handleWindowMessage = (ev: MessageEvent) => {
     if (this.disposed || this.desc.kind !== "page") return;
     const iframe = this.desc.getIframe?.() ?? null;
@@ -222,7 +216,6 @@ export class CommentOverlay {
     if (typeof window !== "undefined") {
       window.addEventListener("message", this.handleWindowMessage);
       window.addEventListener("keydown", this.handleKeyDown);
-      window.addEventListener("resize", this.handleWindowResize);
     }
     // Consume Escape from the editor before it bubbles to the enclosing tools panel.
     this.desc.container.addEventListener("keydown", this.handleKeyDown);
@@ -237,9 +230,15 @@ export class CommentOverlay {
           this.lastObservedSize = { w, h };
           return;
         }
-        if (this.lastObservedSize.w === w && this.lastObservedSize.h === h) return;
+        const last = this.lastObservedSize;
+        if (last.w === w && last.h === h) return;
         this.lastObservedSize = { w, h };
-        if (!this.popoverEl.hidden || !this.highlightEl.hidden) {
+        if (this.popoverEl.hidden && this.highlightEl.hidden) return;
+        // Android's keyboard makes the page lower while the comment is typed. The
+        // content keeps its place then, unless a frozen picture is stretched over it.
+        if (last.w === w && this.activeLocalRect && !this.desc.getPageSnapshot?.()) {
+          this.positionPopover(this.activeLocalRect);
+        } else {
           this.hidePopover();
         }
       });
@@ -776,7 +775,6 @@ export class CommentOverlay {
     if (typeof window !== "undefined") {
       window.removeEventListener("message", this.handleWindowMessage);
       window.removeEventListener("keydown", this.handleKeyDown);
-      window.removeEventListener("resize", this.handleWindowResize);
     }
     this.desc.container.removeEventListener("keydown", this.handleKeyDown);
     this.desc.container.removeEventListener("scroll", this.handleContainerScroll, true);

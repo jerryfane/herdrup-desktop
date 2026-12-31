@@ -79,6 +79,8 @@ export default defineConfig(({ command }) => ({
     identifier: "com.jerryfane.herdrup",
     versionCode: androidVersionCode(pkg.version),
     permissions: ["CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS"],
+    // Agents' sites are served to the panel by a proxy on 127.0.0.1.
+    cleartextLocalhost: true,
     keystore: process.env.HERDRUP_ANDROID_KEYSTORE,
     keyAlias: process.env.HERDRUP_ANDROID_KEY_ALIAS,
   },
