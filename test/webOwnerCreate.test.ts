@@ -1580,3 +1580,23 @@ test("1283 & 1284: web owner scopeDirs excludes federated peers and follows fold
   h.relay.stop();
  }
 });
+
+test("the open agent's status is asked again soon while it works, not only every 15 s", async () => {
+ let status = "working";
+ const h = host({ agents: () => [{ pane_id: "p1", name: "herdr-app", agent: "claude", agent_status: status }] });
+ const desk = await connected(h.relay);
+ try {
+  await desk.openAgentView({ machineID: `owner:${h.relay.hostID}`, session: "", paneID: "p1" }, "k");
+  // The wait before the page opened is still the slow one: a refused answer lists again now.
+  const relisted = h.nextList();
+  await desk.chatAnswer("k", "a", "1").catch(() => undefined);
+  await relisted;
+  const idle = Promise.withResolvers<void>();
+  const off = events.boardChanged.on(b => { if (b.board.sections.some(s => s.rows.some(r => r.id === "p1" && r.status === "idle"))) { off(); idle.resolve(); } });
+  status = "idle";
+  await idle.promise;
+  const lists = h.called("agent.list").length;
+  await Bun.sleep(3_500);
+  expect(h.called("agent.list").length).toBe(lists);
+ } finally { desk.disconnectOwner(); h.relay.stop(); }
+}, 12_000); // under GUEST_STATUS_POLL_MS: only the fast poll lists in time
