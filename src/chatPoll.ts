@@ -7,6 +7,7 @@
 // backs off to 30 s when completely idle (with immediate wakeup on board status/activity events,
 // sends, visibility return, or window focus).
 
+import { isMcpGuestEntry } from "./guestMessageModel";
 import type { Entry } from "./interactionModel";
 
 /** ChatModel.fastPollSeconds: while a send waits to show up, or while omp works. */
@@ -234,11 +235,11 @@ function sentAs(o: Outgoing, recorded: string): boolean {
 
 /** After a transcript read (TranscriptOutbox.reconcile): a new user entry in the live tail
  *  removes the oldest outgoing prompt with the same author and the text it was sent as.
- *  Another person's prompt, or another prompt of the same author, removes nothing. While the
- *  agent is actively working (`working`), an unmatched send keeps its current state and extends
- *  its transcript grace deadline instead of prematurely demoting to "Not seen in chat"; once
- *  idle, one still unseen after its grace period reads "Not seen in chat"
- *  (TranscriptOutbox.unseenAfter). */
+ *  Another person's prompt, an AI app's under the same name, or another prompt of the same
+ *  author, removes nothing. While the agent is actively working (`working`), an unmatched send
+ *  keeps its current state and extends its transcript grace deadline instead of prematurely
+ *  demoting to "Not seen in chat"; once idle, one still unseen after its grace period reads
+ *  "Not seen in chat" (TranscriptOutbox.unseenAfter). */
 export function reconcileOutgoing(
  outgoing: readonly Outgoing[],
  held: ReadonlySet<string>,
@@ -248,7 +249,7 @@ export function reconcileOutgoing(
 ): Outgoing[] {
  const left = [...outgoing];
  for (const entry of page) {
-  if (entry.kind !== "user" || held.has(entry.id)) continue;
+  if (entry.kind !== "user" || held.has(entry.id) || isMcpGuestEntry(entry)) continue;
   const guest = entry.author === "guest" ? (typeof entry.author_name === "string" ? entry.author_name : "") : "";
   const author = entry.author === "guest" ? `guest:${guest}` : "owner";
   const text = normalizeOutgoingText(entry.text ?? "");

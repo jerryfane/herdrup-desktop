@@ -127,6 +127,12 @@ describe("transcript entry normalization (both wire forms + legacy MCP label)", 
       3000,
     );
     expect(remaining).toHaveLength(1);
+
+    // Nor is a pending send of a guest named like the connection; their own message settles it.
+    const joe = [{ id: "out2", text: "Run the checks", files: [], guest: "Joe", state: "sent" as const, until: 99999 }];
+    expect(reconcileOutgoing(joe, new Set(), page.entries, 3000)).toHaveLength(1);
+    const own = page.entries.map(e => ({ ...e, author_via: undefined }));
+    expect(reconcileOutgoing(joe, new Set(), own, 3000)).toHaveLength(0);
   });
 });
 
@@ -191,8 +197,10 @@ describe("guest reader vs owner reader and app name resolution", () => {
 
   test("guest reader: own messages stay right; owner goes left with name only (no via); other guests go left", () => {
     expect(promptSender(guest, userEntry({ author: "guest", author_name: "nora" }))).toBeNull();
-    // Same-name guest keeps the current rule for what counts as "me".
-    expect(promptSender(guest, userEntry({ author: "guest", author_name: "nora", author_via: "mcp" }))).toBeNull();
+    // An AI app's connection may carry the reader's name: still not the reader's own message.
+    expect(promptSender(guest, userEntry({ author: "guest", author_name: "nora", author_via: "mcp" }))).toEqual({
+      name: "nora", via: "via AI app", initial: "N",
+    });
     expect(promptSender(guest, userEntry({ author: "owner" }))).toEqual({
       name: "Sam", via: null, initial: "S",
     });
