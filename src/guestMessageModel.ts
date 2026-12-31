@@ -96,22 +96,6 @@ export interface McpConnectionName {
   readonly clientName?: string;
 }
 
-/** Resolves an AI app's client name for `label` by exact label match: returns the client name
- *  only when the connection list gives exactly one distinct non-empty client name for that label;
- *  otherwise null (unknown or ambiguous -> "via AI app"). */
-export function mcpAppNameForLabel(connections: readonly McpConnectionName[], label: string): string | null {
-  if (!label) return null;
-  let found: string | null = null;
-  for (const conn of connections) {
-    if (conn.label !== label) continue;
-    const client = (conn.clientName ?? "").trim();
-    if (!client) continue;
-    if (found === null) found = client;
-    else if (found !== client) return null;
-  }
-  return found;
-}
-
 /** Builds a label -> clientName map keeping only labels with one distinct non-empty client name. */
 export function buildMcpAppNameMap(connections: readonly McpConnectionName[]): Map<string, string> {
   const seen = new Map<string, string | null>();
@@ -209,8 +193,6 @@ export interface PromptSender {
   readonly via: string | null;
   /** First letter for the 30px round face. */
   readonly initial: string;
-  /** True when the entry came via MCP and the reader is the owner (eligible for app lookup). */
-  readonly isMcp: boolean;
 }
 
 /** Decides whether a user prompt sits on the right as the reader's own (returns null) or on the
@@ -230,17 +212,17 @@ export function promptSender(
     const name = rawName.trim() || "Guest";
     const app = isMcp && rawName ? (lookupApp?.(rawName) ?? null) : null;
     const via = isMcp ? (app ? `via ${app}` : "via AI app") : "via HerdrUp";
-    return { name, via, initial: initial(name), isMcp };
+    return { name, via, initial: initial(name) };
   }
 
   if (!isGuest) {
     const name = viewer.owner.trim() || "Owner";
-    return { name, via: null, initial: initial(name), isMcp: false };
+    return { name, via: null, initial: initial(name) };
   }
   if (rawName === viewer.me) return null;
   const name = rawName.trim() || "Guest";
   const via = isMcp ? "via AI app" : "via HerdrUp";
-  return { name, via, initial: initial(name), isMcp: false };
+  return { name, via, initial: initial(name) };
 }
 
 /** Accessible header phrase: "Joe, via Orca, 12:16" (or "Jerry, 12:16" for owner in guest view). */

@@ -1023,7 +1023,7 @@ class Detail {
   // Opening reads the pane's texts as stored now (another tab may have changed them).
   this.draft.attach(this.draftView);
   this.stopMcpAppNames = mcpAppNames.subscribe(() => {
-   if (this.disposed || this.viewer().guest) return;
+   if (this.disposed || this.promptReader().guest) return;
    if (this.entries.some(isMcpGuestEntry)) this.drawChat(false);
   });
   this.input.value = this.draft.draft();
@@ -5026,7 +5026,7 @@ class Detail {
   const freeWorking = unshownWorking(drawn, live, this.chat?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const hold = (opening: boolean) => this.holdChat(opening);
-  const viewer = this.viewer();
+  const viewer = this.promptReader();
   const nodes = drawn.map(row => {
    const old = existingById.get(row.id) ?? null;
    const rowLive = row.kind === "work" && row.live && live;
@@ -6578,9 +6578,13 @@ class Detail {
   if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded, hold), old);
   return this.renderEntry(row.entry, unfolded, imageScope, hold);
  }
- /** Who reads this chat (ChatView.swift ChatViewer). A web owner (ownerScope set) reads as owner. */
+ /** Who reads this chat (ChatView.swift ChatViewer). */
  private viewer(): Viewer {
-  return this.view?.guest && this.ownerScope === undefined ? { guest: true, me: this.view.guestSelf ?? "", owner: this.view.guestOwner ?? "" } : { guest: false };
+  return this.view?.guest ? { guest: true, me: this.view.guestSelf ?? "", owner: this.view.guestOwner ?? "" } : { guest: false };
+ }
+ /** Whose prompts sit on the right: a web owner reads their own chat, though through a grant. */
+ private promptReader(): Viewer {
+  return this.ownerScope === undefined ? this.viewer() : { guest: false };
  }
  private replyImageLoader(scope?: { topic: string; subagent: string; review: string }): ReplyImageLoader {
   const token = this.token;
@@ -6641,7 +6645,7 @@ class Detail {
    const article = el("article", `chat-message ${entry.kind}`);
    let copied = entry.text ?? "";
    if (entry.kind === "user") {
-    const viewer = this.viewer();
+    const viewer = this.promptReader();
     const sender = promptSender(viewer, entry, viewer.guest ? undefined : label => mcpAppNames.lookup(label));
     // A prompt with Gram files (GramAttachmentPrompt): its caption, then the files folded
     // under it, never herdr's download instructions.

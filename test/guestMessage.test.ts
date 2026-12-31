@@ -10,7 +10,6 @@ import {
   isMcpGuestEntry,
   MCP_LABEL_MARKER,
   MCP_LABEL_MAX_CHARS,
-  mcpAppNameForLabel,
   McpAppNameStore,
   normalizeTranscriptEntry,
   normalizeTranscriptPage,
@@ -180,13 +179,13 @@ describe("guest reader vs owner reader and app name resolution", () => {
   test("owner reader: own messages stay right; guests via HerdrUp and MCP go left", () => {
     expect(promptSender(owner, userEntry({ author: "owner" }))).toBeNull();
     expect(promptSender(owner, userEntry({ author: "guest", author_name: "nora" }))).toEqual({
-      name: "nora", via: "via HerdrUp", initial: "N", isMcp: false,
+      name: "nora", via: "via HerdrUp", initial: "N",
     });
     expect(promptSender(owner, userEntry({ author: "guest", author_name: "Joe", author_via: "mcp" }), l => l === "Joe" ? "Orca" : null)).toEqual({
-      name: "Joe", via: "via Orca", initial: "J", isMcp: true,
+      name: "Joe", via: "via Orca", initial: "J",
     });
     expect(promptSender(owner, userEntry({ author: "guest", author_name: "Joe", author_via: "mcp" }), () => null)).toEqual({
-      name: "Joe", via: "via AI app", initial: "J", isMcp: true,
+      name: "Joe", via: "via AI app", initial: "J",
     });
   });
 
@@ -195,14 +194,14 @@ describe("guest reader vs owner reader and app name resolution", () => {
     // Same-name guest keeps the current rule for what counts as "me".
     expect(promptSender(guest, userEntry({ author: "guest", author_name: "nora", author_via: "mcp" }))).toBeNull();
     expect(promptSender(guest, userEntry({ author: "owner" }))).toEqual({
-      name: "Sam", via: null, initial: "S", isMcp: false,
+      name: "Sam", via: null, initial: "S",
     });
     expect(promptSender(guest, userEntry({ author: "guest", author_name: "alex" }))).toEqual({
-      name: "alex", via: "via HerdrUp", initial: "A", isMcp: false,
+      name: "alex", via: "via HerdrUp", initial: "A",
     });
     // Guest viewer never resolves owner's MCP app names.
     expect(promptSender(guest, userEntry({ author: "guest", author_name: "Joe", author_via: "mcp" }), () => "Orca")).toEqual({
-      name: "Joe", via: "via AI app", initial: "J", isMcp: false,
+      name: "Joe", via: "via AI app", initial: "J",
     });
   });
 
@@ -214,14 +213,10 @@ describe("guest reader vs owner reader and app name resolution", () => {
       { label: "Shared", clientName: "Claude Desktop" },
       { label: "Nameless", clientName: "" },
     ];
-    expect(mcpAppNameForLabel(connections, "Joe")).toBe("Orca");
-    expect(mcpAppNameForLabel(connections, "Shared")).toBeNull();
-    expect(mcpAppNameForLabel(connections, "Nameless")).toBeNull();
-    expect(mcpAppNameForLabel(connections, "Unknown")).toBeNull();
-    expect(mcpAppNameForLabel(connections, "joe")).toBeNull(); // exact match only
 
     const map = buildMcpAppNameMap(connections);
     expect(map.get("Joe")).toBe("Orca");
+    expect(map.has("joe")).toBe(false); // exact match only
     expect(map.has("Shared")).toBe(false);
     expect(map.has("Nameless")).toBe(false);
   });
@@ -322,7 +317,7 @@ describe("guest bubble DOM: hostile names, accessibility, fold/unfold, Find inte
     article.className = "chat-message user";
     renderGuestMessage(article, {
       entry: userEntry({ id: "u-long", author: "guest", author_name: "Joe", author_via: "mcp", text: longText }),
-      sender: { name: "Joe", via: "via Orca", initial: "J", isMcp: true },
+      sender: { name: "Joe", via: "via Orca", initial: "J" },
       caption: longText,
       unfolded,
     });
@@ -371,7 +366,7 @@ describe("guest bubble DOM: hostile names, accessibility, fold/unfold, Find inte
     att.className = "chat-attachments";
     renderGuestMessage(article, {
       entry: userEntry({ id: "u-short", author: "guest", author_name: "Joe", author_via: "mcp", text: "Can you also check it on Android?" }),
-      sender: { name: "Joe", via: "via Orca", initial: "J", isMcp: true },
+      sender: { name: "Joe", via: "via Orca", initial: "J" },
       caption: "Can you also check it on Android?",
       attachments: att,
       unfolded: new Set(),
