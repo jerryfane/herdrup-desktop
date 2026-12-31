@@ -28,7 +28,7 @@ export interface CommentTarget {
   role?: string;
   label?: string;
   text_excerpt?: string;
-  /** Only for a file opened in our PDF or image viewer. */
+  /** Only for a file opened in one of our viewers. */
   file_path?: string;
   /** For "pdf" */
   page?: number;
@@ -384,6 +384,7 @@ export function formatCommentMessage(
     return {
       id: idx + 1,
       kind: "page",
+      file_path: fileLocator(t.file_path),
       url_path: sanitizePageField(t.url_path ?? "/", MAX_URL_PATH) || "/",
       viewport: t.viewport ?? [0, 0],
       selector: sanitizePageField(t.selector ?? "", MAX_SELECTOR),

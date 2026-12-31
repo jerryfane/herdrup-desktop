@@ -59,6 +59,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** An agent's page can follow a link to a file beside it: that comment is not about the opened file. */
+function showsOpenedFile(iframe: HTMLIFrameElement, urlPath: unknown): boolean {
+  return typeof urlPath === "string" && URL.canParse(iframe.src)
+    && new URL(iframe.src).pathname === urlPath.split("?")[0];
+}
+
 export class CommentOverlay {
   private readonly desc: CommentSurfaceDescriptor;
   private readonly gate = new CommentPickGate();
@@ -72,6 +78,8 @@ export class CommentOverlay {
   private drafts: CommentDraftItem[] = [];
   private nextId = 1;
   private activeTarget: CommentTarget | null = null;
+  /** The opened file, unless the page followed a link to another one. */
+  private activeFilePath: string | undefined;
   private activeLocalRect: RectTuple | null = null;
   /** The media itself, not its element: a PDF's zoom replaces the canvas under an open comment. */
   private activePart: { media: CommentMedia; normalizedRect: RectTuple } | undefined;
@@ -103,7 +111,8 @@ export class CommentOverlay {
     const expectedOrigin = this.desc.getExpectedOrigin?.() ?? "";
     const sourceMatches = Boolean(iframe && ev.source === iframe.contentWindow);
 
-    // Close stale outline & popover if the proxied page scrolled.
+    // The outline is stale once the page scrolled. The comment stays: a page can
+    // scroll by itself, and that must not take the words the person is typing.
     if (
       sourceMatches &&
       (expectedOrigin === "*" || ev.origin === expectedOrigin) &&
@@ -111,9 +120,7 @@ export class CommentOverlay {
       typeof ev.data === "object" &&
       (ev.data as { type?: unknown }).type === "herdrup-page-scrolled"
     ) {
-      if (!this.popoverEl.hidden || !this.highlightEl.hidden) {
-        this.hidePopover();
-      }
+      this.highlightEl.hidden = true;
       return;
     }
 
@@ -135,6 +142,9 @@ export class CommentOverlay {
     });
     if (!target) return;
     this.activeTarget = target;
+    this.activeFilePath = iframe && showsOpenedFile(iframe, (ev.data as PickReplyPayload).url_path)
+      ? this.desc.filePath
+      : undefined;
     this.updatePopoverSubtitle(target.uiSubtitle);
 
     // If the gate snapped to the clicked element's rect, align the highlight
@@ -506,8 +516,8 @@ export class CommentOverlay {
       } else {
         this.activeTarget = buildImageCommentTarget({ normalizedRect });
       }
-      this.activeTarget.file_path = this.desc.filePath;
     }
+    this.activeFilePath = this.desc.filePath;
 
     this.activeLocalRect = localRect;
     this.activePart = part;
@@ -579,7 +589,7 @@ export class CommentOverlay {
       const item: CommentDraftItem = {
         id,
         comment: text,
-        target: this.activeTarget,
+        target: { ...this.activeTarget, file_path: this.activeFilePath },
         attachmentName: `comment-${id}.png`,
         screenshotBlob: this.activeBlob ?? undefined,
         screenshotDataUrl: this.activeDataUrl ?? undefined,

@@ -1,5 +1,5 @@
 // Generates sandbox/_headers, sandbox/guard.js, and the CSP <meta> in sandbox/index.html
-// from the single sources of truth sandbox/headers.json and internal/pageguard/guard.js.
+// from the single sources of truth sandbox/headers.json and internal/pageguard/{guard,picker}.js.
 // Pass --check to verify zero drift.
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const sandboxDir = resolve(repoRoot, "sandbox");
 const guardSourcePath = resolve(repoRoot, "internal", "pageguard", "guard.js");
+const pickerSourcePath = resolve(repoRoot, "internal", "pageguard", "picker.js");
 
 interface HeadersSpec {
   origin: string;
@@ -17,7 +18,7 @@ interface HeadersSpec {
 
 export function renderSandboxFiles(): { headersFile: string; indexHtml: string; guardJs: string } {
   const spec = JSON.parse(readFileSync(join(sandboxDir, "headers.json"), "utf8")) as HeadersSpec;
-  const guardJs = readFileSync(guardSourcePath, "utf8");
+  const guardJs = readFileSync(guardSourcePath, "utf8") + readFileSync(pickerSourcePath, "utf8");
   const headerLines = Object.entries(spec.headers).map(([k, v]) => `  ${k}: ${v}`);
   const headersFile = `/*\n${headerLines.join("\n")}\n`;
 
@@ -65,7 +66,7 @@ if (import.meta.main) {
       throw new Error("sandbox/index.html is out of sync with sandbox/headers.json (run bun run scripts/syncSandbox.ts)");
     }
     if (curGuard !== guardJs) {
-      throw new Error("sandbox/guard.js is out of sync with internal/pageguard/guard.js (run bun run scripts/syncSandbox.ts)");
+      throw new Error("sandbox/guard.js is out of sync with internal/pageguard/{guard,picker}.js (run bun run scripts/syncSandbox.ts)");
     }
     console.log("sandbox/_headers, sandbox/guard.js and sandbox/index.html match their sources");
   } else {

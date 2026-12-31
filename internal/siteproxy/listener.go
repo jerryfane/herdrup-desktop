@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jerryfane/herdrup-desktop/internal/pageguard"
 )
 
 const (
@@ -1731,21 +1732,7 @@ if(isNested){
 window.addEventListener("pagehide",function(){
  try{window.parent.postMessage({type:"herdrup-leaving",loadId:LOAD_ID},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
 });
-function buildSelector(el){
- if(!el||el.nodeType!==1)return "";
- if(el.id)return "#"+el.id.slice(0,60);
- const parts=[];
- let cur=el;
- while(cur&&cur.nodeType===1&&parts.length<5){
-  let s=cur.tagName.toLowerCase();
-  if(cur.classList&&cur.classList.length){
-   s+="."+Array.from(cur.classList).slice(0,2).join(".");
-  }
-  parts.unshift(s);
-  cur=cur.parentElement;
- }
- return parts.join(" > ").slice(0,200);
-}
+%s
 function ackNav(ev){
  try{window.parent.postMessage({type:"herdrup-nav-ack",loadId:LOAD_ID},ev.origin);}catch(_){}
 }
@@ -1774,22 +1761,7 @@ window.addEventListener("message",function(ev){
   return;
  }
  if(d.type!=="herdrup-pick-query"||typeof d.nonce!=="string")return;
- const el=document.elementFromPoint(Number(d.x)||0,Number(d.y)||0);
- const r=el?el.getBoundingClientRect():{left:0,top:0,width:0,height:0};
- const role=(el&&(el.getAttribute("role")||el.tagName.toLowerCase()))||"";
- const label=(el&&(el.getAttribute("aria-label")||el.getAttribute("alt")||el.textContent||""))||"";
- const text=(el&&(el.textContent||""))||"";
- window.parent.postMessage({
-  type:"herdrup-pick-result",
-  nonce:d.nonce,
-  url_path:location.pathname+location.search,
-  viewport:[window.innerWidth,window.innerHeight],
-  selector:buildSelector(el),
-  role:String(role).slice(0,40),
-  label:String(label).trim().slice(0,80),
-  text_excerpt:String(text).trim().slice(0,120),
-  rect:[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]
- },ev.origin);
+ window.parent.postMessage(__herdrupPickReply(d),ev.origin);
 });
 function reportNav(kind){
  try{
@@ -1813,15 +1785,7 @@ if(typeof origReplace==="function"){
 window.addEventListener("popstate",function(){reportNav("pop");});
 window.addEventListener("hashchange",function(){reportNav("hash");});
 reportNav("load");
-let scrollPending=false;
-window.addEventListener("scroll",function(){
- if(scrollPending)return;
- scrollPending=true;
- requestAnimationFrame(function(){
-  scrollPending=false;
-  try{window.parent.postMessage({type:"herdrup-page-scrolled"},APP_ORIGIN==="*"?"*":APP_ORIGIN);}catch(_){}
- });
-},{passive:true,capture:true});
-})();</script>`, scriptNonce, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON), loadID)
+__herdrupReportScroll(APP_ORIGIN);
+})();</script>`, scriptNonce, string(appOriginJSON), string(cookieTokenJSON), string(cookiePathJSON), string(cookieHdrJSON), loadID, pageguard.PickerJS)
 	return []byte(script)
 }

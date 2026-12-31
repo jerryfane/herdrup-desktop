@@ -8,3 +8,9 @@ import _ "embed"
 //
 //go:embed guard.js
 var GuardJS string
+
+// PickerJS answers which element a comment points at. It only declares
+// functions: the host script calls them.
+//
+//go:embed picker.js
+var PickerJS string

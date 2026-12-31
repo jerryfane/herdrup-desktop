@@ -220,8 +220,11 @@ func interactivePageContentRulesJSON() string {
 //     sendBeacon and guard child frames (SPEC-step3-4 section 9.1).
 //  2. Reports only bounded height, alive heartbeat, and error/crash signals via
 //     window.parent.postMessage (SPEC-step3-4 section 8.10).
+//  3. Answers which element a comment points at (internal/pageguard/picker.js).
 var pageHardeningScript = `<script>(function(){` +
 	pageguard.GuardJS +
+	pageguard.PickerJS +
+	`__herdrupInstallPicker();` +
 	`function send(m){try{if(window.parent&&window.parent!==window){window.parent.postMessage(m,"*");}}catch(_){}}` +
 	`var lastH=0;` +
 	`function reportH(){try{var d=document.documentElement;var b=document.body;var h=Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);if(h>0&&h!==lastH){lastH=h;send({__herdrupPage:1,type:"height",height:h});}}catch(_){}}` +

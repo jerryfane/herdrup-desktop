@@ -164,11 +164,60 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
 
   test("sandbox/_headers and sandbox/index.html stay in sync with sandbox/headers.json (Finding 10)", async () => {
     const { renderSandboxFiles } = await import("../scripts/syncSandbox");
-    const { headersFile, indexHtml } = renderSandboxFiles();
+    const { headersFile, indexHtml, guardJs } = renderSandboxFiles();
     const diskHeaders = await Bun.file(new URL("../sandbox/_headers", import.meta.url)).text();
     const diskIndex = await Bun.file(new URL("../sandbox/index.html", import.meta.url)).text();
     expect(diskHeaders).toBe(headersFile);
     expect(diskIndex).toBe(indexHtml);
+    expect(await Bun.file(new URL("../sandbox/guard.js", import.meta.url)).text()).toBe(guardJs);
+  });
+
+  test("a page answers which element was picked, and only to the window that holds it", async () => {
+    const src = await Bun.file(new URL("../internal/pageguard/picker.js", import.meta.url)).text();
+    const listeners: Record<string, (ev: unknown) => void> = {};
+    const sent: Array<Record<string, unknown>> = [];
+    const parent = { postMessage: (msg: Record<string, unknown>) => sent.push(msg) };
+    const win = {
+      parent, innerWidth: 400, innerHeight: 600,
+      addEventListener: (type: string, fn: (ev: unknown) => void) => { listeners[type] = fn; },
+    };
+    const body = { nodeType: 1, tagName: "BODY", id: "", classList: [], parentElement: null };
+    const button = {
+      nodeType: 1, tagName: "BUTTON", id: "", classList: ["buy", "big", "third"], parentElement: body,
+      textContent: "  Order now  ", getAttribute: () => null,
+      getBoundingClientRect: () => ({ left: 10.4, top: 20, width: 100, height: 40 }),
+    };
+    const liveLog = { contains: () => false };
+    const list = { contains: (el: unknown) => el === button };
+    const document = { elementFromPoint: (x: number, y: number) => (x === 30 && y === 40 ? button : null) };
+    new Function("window", "document", "location", "requestAnimationFrame", `${src};__herdrupInstallPicker();`)(
+      win, document, { pathname: "/index.html", search: "" }, (fn: () => void) => fn(),
+    );
+    const ask = (source: unknown, data: unknown) => listeners.message!({ source, data });
+    ask({}, { type: "herdrup-pick-query", nonce: "n1", x: 30, y: 40 });
+    ask(parent, { type: "other", nonce: "n1" });
+    ask(parent, { type: "herdrup-pick-query" });
+    expect(sent).toEqual([]);
+    ask(parent, { type: "herdrup-pick-query", nonce: "n1", x: 30, y: 40 });
+    expect(sent.pop()).toEqual({
+      type: "herdrup-pick-result", nonce: "n1", url_path: "/index.html", viewport: [400, 600],
+      selector: "body > button.buy.big", role: "button", label: "Order now", text_excerpt: "Order now",
+      rect: [10, 20, 100, 40],
+    });
+    ask(parent, { type: "herdrup-pick-query", nonce: "n2", x: 1, y: 1 });
+    expect(sent.pop()).toMatchObject({ nonce: "n2", selector: "", role: "", label: "", rect: [0, 0, 0, 0] });
+
+    // Only what moves the picked element is told: the page, or a list around it.
+    listeners.scroll!({ target: list });
+    expect(sent).toEqual([]);
+    ask(parent, { type: "herdrup-pick-query", nonce: "n3", x: 30, y: 40 });
+    sent.pop();
+    listeners.scroll!({ target: win });
+    listeners.scroll!({ target: liveLog });
+    expect(sent).toEqual([]);
+    listeners.scroll!({ target: list });
+    listeners.scroll!({ target: document });
+    expect(sent).toEqual([{ type: "herdrup-page-scrolled" }, { type: "herdrup-page-scrolled" }]);
   });
 
   test("the sandbox accepts every address the web app is served from", async () => {

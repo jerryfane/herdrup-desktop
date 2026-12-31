@@ -140,6 +140,7 @@ export function openInteractivePageViewer(
   const commentOverlay = new CommentOverlay({
     kind: "page",
     container: viewport,
+    filePath: file.path,
     getIframe: () => activeFrame,
     getExpectedOrigin: () => "null",
     captureCrop: captureNativeCommentCrop,
