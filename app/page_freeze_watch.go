@@ -11,15 +11,14 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// WebKit runs an agent's page and a site in the side panel in the app's own web
-// process, so an endless loop in one holds the whole window, its Stop button
+// WebKit and Android's web view run an agent's page and a site in the side panel
+// in the app's own web process, so an endless loop in one holds the whole window, its Stop button
 // included, and one that takes all memory ends it. Only this half still runs
 // then: it ends a web process that stopped answering, loads the app again after
 // any end, and keeps what was open from starting by itself, as the reopened
 // panel would freeze the app again.
 //
-// Windows isolates other origins in processes of their own, and Android's web
-// view can't be used again once its process has gone: neither is watched.
+// Windows isolates other origins in processes of their own and is not watched.
 
 const (
 	freezeWatchEvery = time.Second
@@ -207,7 +206,7 @@ func (w freezeWatch) run(ctx context.Context) {
 // watchPageFreezes keeps win usable whatever an agent's page does. stopVoice
 // ends a recording whose page has gone.
 func (d *Desk) watchPageFreezes(win *mygo.Window, stopVoice func()) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "android" {
 		return
 	}
 	win.Page().OnRenderProcessGone(func(reason string) {
