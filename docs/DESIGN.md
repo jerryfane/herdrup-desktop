@@ -265,7 +265,7 @@ share; owner, 2026-11-13: a device holding only shares could not otherwise reach
 the share's card in place of the machine's, opening GuestSettingsView's content ("Shared with
 you", the device key, Leave share); only the app-update suggestion; "YOUR OWN MACHINE" with
 Connect your own machine; Preferences, Help (no Typing latency) and About as the owner's,
-App updates included. Accounts, Shared access and Notifications need a machine of your own
+App updates included. Accounts, Shared and Notifications need a machine of your own
 and are left out. The update notification and the tray's update item open App updates there
 too. The browser guest page keeps GuestSettingsView alone (it has no app to update).
 Terminal, supported omp Chat and owner-enabled Gram go through authenticated relay
@@ -371,7 +371,7 @@ do not install a real daemon or establish Windows/macOS update UI acceptance.
 
 Under the machine card, Settings suggests what waits, as Swift does: a herdr update
 (amber count; same states as the Machines card) and exhausted accounts (red count),
-each opening its page. Accounts, Shared access, Notifications and Typing latency pages
+each opening its page. Accounts, Shared, Notifications and Typing latency pages
 show the native summary line under the title, amber when accounts are exhausted or
 alerts are on but this session cannot deliver them.
 
@@ -446,11 +446,14 @@ opened. Closing Settings or changing host/session invalidates its requests.
 Linux native-window checks exercised create, rejected code, identity-confirmed
 sign-in, pane cleanup, logout and remove against the isolated SSH fixture. They
 did not authenticate with a real provider or restart a live agent.
-Shared access combines people, pending invitations and activity from the home box
-and its federated peers. Gram-sharing switches serialize rapid changes and retain
-the latest choice. Revocation requires confirmation; cancelling an invitation
-expires it on its own machine. Unavailable stores and unreadable logs remain
-visible rather than appearing empty. The owner name is saved on this device.
+Shared lists people by name from the home box, its federated peers and the MCP
+gateway: how they use what is shared (chat, AI app), on which agents, when last,
+and links not opened yet. Stop sharing ends every entry under the name after a
+confirmation that lists them; Cancel link ends both parts of one link. AI app
+connections made on another computer are matched by name only. Gram-sharing
+switches serialize rapid changes and retain the latest choice. Unavailable stores
+and unreadable logs remain visible rather than appearing empty. The owner name is
+saved on this device.
 The `fakeherdr -guests` fixture provides independent local/peer guest stores with
 overlapping IDs, a retrying relay and an unavailable peer, without real relay
 credentials or grants. Native Linux checks exercised sharing on/off, rapid

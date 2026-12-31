@@ -6,6 +6,7 @@ import { errorText } from "./errors";
 import { formField } from "./formField";
 import { dialogShell, footerButton } from "./overlay";
 import { setBusy } from "./spinner";
+import { deskOffers } from "./shellModel";
 import { symbol } from "./symbol";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
@@ -51,7 +52,7 @@ interface ShareTarget {
 }
 
 /** The share dialog both targets use: their name (and yours, the first time), the fixed access folded
- *  into one row, Share Gram, Create invite; then the invite: QR beside the receipt, the link, Copy
+ *  into one row, Share Gram, Create link; then the invite: QR beside the receipt, the link, Copy
  *  link. Returns the shell and a setter for targets whose details arrive after it opens. */
 function shareDialog(target: ShareTarget) {
   const shell = dialogShell({ kind: "dialog", title: target.title, description: target.description, form: true, cls: "guest-share" });
@@ -91,7 +92,7 @@ function shareDialog(target: ShareTarget) {
   const access = el("div", "guest-share-section"); access.append(el("p", "form-field-label", "Access"), accessGroup);
 
   const create = el("button", "button-filled guest-create"); create.type = "submit";
-  const createLabel = el("span", "", "Create invite"); create.append(createLabel);
+  const createLabel = el("span", "", "Create link"); create.append(createLabel);
   shell.add(...(target.summary ? [target.summary] : []), names, hint, access, failure);
   shell.footer.append(footerButton("Cancel", "ghost", () => dialog.close()), create);
 
@@ -121,7 +122,7 @@ function shareDialog(target: ShareTarget) {
       const created: CreatedGuestInvite = JSON.parse(await target.create(submission.guest, submission.ownerName, requestedGram));
       if (!dialog.isConnected) return;
       showReady(created, requestedGram);
-    })().catch(report).finally(() => { creating = false; createLabel.textContent = "Create invite"; if (create.isConnected) validate(); });
+    })().catch(report).finally(() => { creating = false; createLabel.textContent = "Create link"; if (create.isConnected) validate(); });
   });
 
   const showReady = (created: CreatedGuestInvite, requestedGram: boolean) => {
@@ -136,15 +137,15 @@ function shareDialog(target: ShareTarget) {
     }
     const qr = el("canvas", "guest-invite-qr"); qr.setAttribute("role", "img"); qr.setAttribute("aria-label", `One-use invitation for ${invite.name}`);
     receipt.append(qr, facts);
-    const linkText = shareableInviteURL(created.web_url);
+    const linkText = created.share_url || shareableInviteURL(created.web_url);
     const link = el("input", "text-input text-input--machine guest-share-link"); link.readOnly = true; link.value = linkText;
     link.setAttribute("aria-label", "Invite link"); link.onfocus = () => link.select();
-    shell.add(receipt, link, failure);
+    shell.add(receipt, link, ...(created.share_reason ? [el("p", "form-field-hint", `Chat only. ${created.share_reason}`)] : []), failure);
     const copy = footerButton("Copy link", "primary", () => { void Desk.gramCopyText(linkText).then(() => { if (dialog.isConnected) copy.textContent = "Copied"; }).catch(report); });
     copy.id = "guest-copy-invite";
     shell.footer.replaceChildren(footerButton("Done", "ghost", () => dialog.close()), copy);
     copy.focus();
-    const code = qrcode(0, "M"); code.addData(created.url); code.make();
+    const code = qrcode(0, "M"); code.addData(created.share_url || created.url); code.make();
     const size = code.getModuleCount(); qr.width = qr.height = size + 8;
     const ctx = qr.getContext("2d"); if (!ctx) throw new Error("QR code drawing is unavailable. The invite link is ready to copy.");
     ctx.fillStyle = "white"; ctx.fillRect(0, 0, qr.width, qr.height); ctx.fillStyle = "black";
@@ -153,13 +154,18 @@ function shareDialog(target: ShareTarget) {
   return { shell, dialog, report, loaded: () => { loaded = true; validate(); } };
 }
 
+function shareWays(aiApps: boolean): string {
+  return aiApps ? "They can chat in the browser or use it in any AI app that takes an MCP address, like Orca, Claude or ChatGPT." : "They can chat in the browser.";
+}
+
 /** Share one agent with someone. */
 export function openGuestShare(token: string, agentName: string): HTMLDialogElement {
   let machineLabel = "";
+  const aiApps = deskOffers("createAgentShareLink");
   const share = shareDialog({
-    title: `Share ${agentName}`, description: "Only this agent. No SSH, no other agents.", access: GUEST_ACCESS,
+    title: `Share ${agentName}`, description: shareWays(aiApps), access: GUEST_ACCESS,
     gramDetail: "They also see what it sends you from now on, files included.", seenBy: () => `${agentName} sees`, loaded: false,
-    create: (guest, ownerName, gram) => Desk.createGuestInvite(token, guest, ownerName, gram),
+    create: (guest, ownerName, gram) => aiApps ? Desk.createAgentShareLink(token, guest, ownerName, gram) : Desk.createGuestInvite(token, guest, ownerName, gram),
     fact: () => ["Agent", agentName, true], machineLabel: () => machineLabel,
   });
   void Desk.guestShareDetails(token).then(details => {
@@ -167,7 +173,6 @@ export function openGuestShare(token: string, agentName: string): HTMLDialogElem
     machineLabel = details.machineLabel;
     agentName = details.agentName;
     share.shell.title.textContent = `Share ${agentName}`;
-    share.shell.description!.textContent = `Only this agent, on ${details.machineLabel || "this machine"}. No SSH, no other agents.`;
     share.loaded();
   }).catch(share.report);
   return share.dialog;
@@ -185,18 +190,19 @@ export function folderShareSummary(members: readonly string[]): string {
  *  follows the folder's membership on herdr. */
 export function openGuestFolderShare(folder: FolderShare): HTMLDialogElement {
   const folderName = folder.folderName || folder.folderID;
+  const aiApps = deskOffers("createFolderShareLink");
   const summary = el("div", "guest-share-group");
-  const line = el("div", "guest-share-row"); line.append(folderIcon(), rowText(folderShareSummary(folder.members ?? []), ""));
+  const line = el("div", "guest-share-row"); line.append(folderIcon(), rowText(folderShareSummary(folder.members ?? []), aiApps ? "Agents added later show up in the chat, not in AI apps." : ""));
   summary.append(line);
   const access = GUEST_ACCESS.map(a => a.verb === "watch" ? { ...a, label: "Watch live terminals in this folder", detail: "" } : a);
   return shareDialog({
-    title: `Share folder ${folderName}`,
-    description: "Live agents in this folder only; updates automatically.",
+    title: `Share ${folderName}`,
+    description: shareWays(aiApps),
     summary, access, loaded: true,
     gramDetail: `They also see what agents in ${folderName} send you from now on, files included.`,
     seenBy: () => `Agents in ${folderName} see`,
     // On the machine the menu was opened on (folder.machine), or refused: never one connected since.
-    create: (guest, ownerName, gram) => Desk.createGuestFolderInvite(folder.folderID, folder.machine, guest, ownerName, gram),
+    create: (guest, ownerName, gram) => (aiApps ? Desk.createFolderShareLink : Desk.createGuestFolderInvite)(folder.folderID, folder.machine, guest, ownerName, gram),
     fact: () => ["Folder", folderName, false], machineLabel: () => folder.machineLabel,
   }).dialog;
 }

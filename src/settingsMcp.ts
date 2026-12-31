@@ -136,6 +136,7 @@ export class McpSettings {
     this.connsSection.append(
       el("h2", "settings-section-label", "CONNECTED AI APPS"),
       this.connectionsBox,
+      el("p", "settings-mcp-howto", "Apps of people you share with are also under Shared."),
     );
 
     const signedOutRow = el("div", "settings-mcp-url-row");
@@ -438,7 +439,8 @@ export class McpSettings {
     try {
       const list = await this.api.mcpConnectionsList();
       if (seq !== this.refreshSeq) return;
-      this.connections = list;
+      // A share link nobody opened never was an AI app.
+      this.connections = list.filter(conn => conn.end_reason !== "expired_unredeemed" || conn.client_name);
       this.renderConnections();
       mcpAppNames.markRefreshNeeded();
       if (list.length > 0 && this.api.mcpConnectionGrantCounts) {

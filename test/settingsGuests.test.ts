@@ -1,4 +1,4 @@
-// Settings → Shared access (src/settingsGuests.ts), shared by the desktop and the web owner: a
+// Settings → Shared (src/settingsGuests.ts), shared by the desktop and the web owner: a
 // current herdr's guests by person (o1), a person's page (o2) and its Remove confirmation (o3),
 // and an older herdr's guests, which name no person, one row each. A minimal fake document stands
 // in for the DOM, and the Desk's guest methods are stubbed; both are installed for one case and
@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { GuestSettings, sharePeople, type Guest } from "../src/settingsGuests";
 import { decodeGuestList } from "../src/guestList";
-import { Desk } from "../src/mygo";
+import { Desk, type MCPConnectionMachine, type SharedLink } from "../src/mygo";
 
 class FakeElement {
   id = ""; className = ""; type = ""; disabled = false; hidden = false; checked = false; value = ""; placeholder = ""; autocomplete = "";
@@ -71,8 +71,8 @@ type Calls = { method: string; args: unknown[] }[];
  *  answers.settingsGuestList (default: at once; reads names them in order); every write is
  *  recorded, then answered as answers says (default: done). Put back afterwards. */
 type Answer = (...args: unknown[]) => Promise<void>;
-async function withPage(listing: { guests: Guest[]; entries?: unknown[]; error?: string; listed?: unknown }, run: (page: { card: GuestSettings; root: FakeElement; body: FakeElement; calls: Calls; reads: string[]; titles: (string | null)[]; summary: string[]; reported: unknown[] }) => Promise<void>, answers: Record<string, Answer> = {}) {
-  const names = ["settingsGuestMachine", "settingsGuestList", "revokeGuestPerson", "removeGuestDevice", "revokeGuestAccess", "setGuestGramSharing"] as const;
+async function withPage(listing: { guests: Guest[]; invites?: unknown[]; links?: SharedLink[]; entries?: unknown[]; error?: string; listed?: unknown }, run: (page: { card: GuestSettings; root: FakeElement; body: FakeElement; calls: Calls; reads: string[]; titles: (string | null)[]; summary: string[]; reported: unknown[] }) => Promise<void>, answers: Record<string, Answer> = {}) {
+  const names = ["settingsGuestMachine", "settingsGuestList", "revokeGuestPerson", "removeGuestDevice", "revokeGuestAccess", "setGuestGramSharing", "sharedLinks", "stopSharedLink", "mcpConnectionEditState"] as const;
   const saved = { document: Reflect.get(globalThis, "document"), localStorage: Reflect.get(globalThis, "localStorage"), innerWidth: Reflect.get(globalThis, "innerWidth"), innerHeight: Reflect.get(globalThis, "innerHeight"),
     addEventListener: Reflect.get(globalThis, "addEventListener"), removeEventListener: Reflect.get(globalThis, "removeEventListener"), HTMLElement: Reflect.get(globalThis, "HTMLElement"), desk: Object.fromEntries(names.map(n => [n, Desk[n]])) };
   const body = new FakeElement("body"), calls: Calls = [], reads: string[] = [];
@@ -89,7 +89,7 @@ async function withPage(listing: { guests: Guest[]; entries?: unknown[]; error?:
         await answers.settingsGuestMachine?.(token, machine);
         // A guest.list that failed comes as Go's SettingsGuestMachine says it: no listing, its error.
         if (machine === "" && listing.error) return JSON.stringify({ error: listing.error, entries: null });
-        return JSON.stringify(machine === "" ? { listing: { guests: listing.guests, invites: [] }, entries: listing.entries ?? [] } : { listing: { guests: [], invites: [] }, entries: [] });
+        return JSON.stringify(machine === "" ? { listing: { guests: listing.guests, invites: listing.invites ?? [] }, entries: listing.entries ?? [] } : { listing: { guests: [], invites: [] }, entries: [] });
       },
       // guest.list alone: one that failed throws; listed (when set) answers as its guests, whatever
       // their shape.
@@ -100,6 +100,7 @@ async function withPage(listing: { guests: Guest[]; entries?: unknown[]; error?:
         return JSON.stringify({ guests: machine !== "" ? [] : "listed" in listing ? listing.listed : listing.guests, invites: [] });
       },
       revokeGuestPerson: record("revokeGuestPerson"), removeGuestDevice: record("removeGuestDevice"), revokeGuestAccess: record("revokeGuestAccess"), setGuestGramSharing: record("setGuestGramSharing"),
+      sharedLinks: async () => { await answers.sharedLinks?.(); return listing.links ?? []; }, stopSharedLink: record("stopSharedLink"), mcpConnectionEditState: async () => [],
     });
     const titles: (string | null)[] = [], summary: string[] = [], reported: unknown[] = [];
     const glyph = (name: string) => { const g = new FakeElement("span"); g.className = "glyph"; g.dataset.symbol = name; return g as unknown as HTMLElement; };
@@ -127,12 +128,12 @@ const sam: Guest = { guest_id: "sam-1", name: "sam", grant: { terminal_id: "t-en
 const current = { guests: [nike("nike-1", "enyo", 800_000), nike("nike-2", "orgstudio", 700_000), sam], entries: [{ event: "device_added", guest_id: "nike-1", name: "Nike", pane: "t-enyo", ts_ms: now - 60_000, fingerprint: "SHA256:web", text: "Chrome on macOS" }] };
 const rowText = (row: FakeElement) => row.having("settings-row-lines")[0]!.children.map(c => c.textContent);
 
-test("a person is one row per machine, whatever their shares and devices; a plain share says only this device (o1)", async () => {
+test("a person is one row, whatever their shares and devices (o1)", async () => {
   await withPage(current, async ({ root, summary }) => {
     const rows = root.having("settings-guest-open");
     expect(rows.map(rowText)).toEqual([
-      ["Nike", "enyo, orgstudio on hetzner", "HerdrUp account · iPhone, MacBook, Chrome on macOS", "active now"],
-      ["sam", "enyo on hetzner", "Only this device · iPhone", "2 h ago"],
+      ["Nike", "enyo, orgstudio on hetzner", "Chat", "active now"],
+      ["sam", "enyo on hetzner", "Chat", "2 h ago"],
     ]);
     expect(summary.at(-1)).toBe("2 people");
     expect(root.having("settings-guest-log").map(r => r.textContent)).toEqual([expect.stringContaining("Nike added a device")]);
@@ -140,7 +141,7 @@ test("a person is one row per machine, whatever their shares and devices; a plai
   });
 });
 
-test("a person's page lists their agents and devices; Remove asks first, then revokes the person on that machine (o2, o3)", async () => {
+test("a person's page lists their agents and devices; Stop sharing asks first, then revokes the person (o2, o3)", async () => {
   await withPage(current, async ({ root, body, calls, titles }) => {
     click(root.having("settings-guest-open")[0]!);
     expect(titles.at(-1)).toBe("Nike");
@@ -148,12 +149,12 @@ test("a person's page lists their agents and devices; Remove asks first, then re
     expect(agents!.having("settings-row-label").map(e => e.textContent).filter(t => t !== "Share Gram")).toEqual(["enyo", "orgstudio"]);
     expect(devices!.having("settings-row-label").map(e => e.textContent)).toEqual(["iPhone", "MacBook", "Chrome on macOS"]);
     expect(devices!.having("settings-guest-more")).toHaveLength(3);
-    click(root.button("Remove Nike"));
+    click(root.button("Stop sharing"));
     const dialog = body.having("settings-guest-confirm")[0]!;
     expect(dialog.textContent).toContain("enyo, orgstudio");
     expect(dialog.textContent).toContain("iPhone, MacBook, Chrome on macOS");
     expect(calls).toEqual([]);
-    click(dialog.button("Remove Nike"));
+    click(dialog.button("Stop sharing"));
     await settle();
     expect(calls).toEqual([{ method: "revokeGuestPerson", args: ["tok", "", "acct-nike"] }]);
   });
@@ -173,7 +174,7 @@ test("removing a device takes it off every share of the person that has it; remo
     await settle();
     expect(calls).toEqual([{ method: "revokeGuestAccess", args: ["tok", "", "nike-2", false] }]);
     // Back to the list.
-    click(root.button("Back to Shared access"));
+    click(root.button("Back to Shared"));
   });
 });
 
@@ -431,9 +432,9 @@ test("a recheck that comes back changed after the page moved on asks nothing ove
   const ana: Guest = { ...nike("ana-1", "zeta", 500_000), name: "Ana", person: "acct-ana", last_seen_ms: now - 60_000, fingerprint: "SHA256:ana", device: "iPad", devices: [] };
   const openRow = (root: FakeElement, name: string) => click(root.having("settings-guest-open").find(row => row.getAttribute("aria-label")!.startsWith(name + ","))!);
   const moves: [string, (root: FakeElement) => void, string[]][] = [
-    ["Back, then Ana's Remove zeta", root => { click(root.button("Back to Shared access")); openRow(root, "Ana"); click(root.button("Remove zeta from Ana")); }, ["Remove zeta?"]],
+    ["Back, then Ana's Remove zeta", root => { click(root.button("Back to Shared")); openRow(root, "Ana"); click(root.button("Remove zeta from Ana")); }, ["Remove zeta?"]],
     ["Nike's Remove enyo", root => click(root.button("Remove enyo from Nike")), ["Remove enyo?"]],
-    ["Back, then Nike's page again", root => { click(root.button("Back to Shared access")); openRow(root, "Nike"); }, []],
+    ["Back, then Nike's page again", root => { click(root.button("Back to Shared")); openRow(root, "Nike"); }, []],
   ];
   for (const [move, act, dialogs] of moves) {
     const hold = listingHold(), listing = { guests: [...current.guests, ana] };
@@ -486,7 +487,7 @@ test("a superseded recheck leaves the page as it is: Ana's device menu stays ope
       hold.arm();
       click(dialog.button("Remove device"));
       await hold.started;
-      click(root.button("Back to Shared access"));
+      click(root.button("Back to Shared"));
       click(root.having("settings-guest-open").find(row => row.getAttribute("aria-label")!.startsWith("Ana,"))!);
       click(root.button("Manage iPad"));
       await settle();
@@ -495,7 +496,7 @@ test("a superseded recheck leaves the page as it is: Ana's device menu stays ope
       hold.release();
       await settle();
       expect([answer, removals(calls), menus(body).length, reads.slice(before), reported]).toEqual([answer, [], 1, [], []]);
-      click(root.button("Back to Shared access"));
+      click(root.button("Back to Shared"));
       click(root.having("settings-guest-open").find(row => row.getAttribute("aria-label")!.startsWith("Nike,"))!);
       expect([answer, root.button("Manage MacBook").disabled]).toEqual([answer, false]);
     }, { settingsGuestList: (token, machine) => hold.answer(token, machine) });
@@ -516,7 +517,7 @@ test("removals of one device from two people both go through: each holds that pe
     click(dialog.button("Remove device"));
     await checking[0]!.promise;
     expect(root.button("Manage MacBook").disabled).toBe(true); // Nike's, while its check is out
-    click(root.button("Back to Shared access"));
+    click(root.button("Back to Shared"));
     click(root.having("settings-guest-open").find(row => row.getAttribute("aria-label")!.startsWith("Ana,"))!);
     expect(root.button("Manage MacBook").disabled).toBe(false); // Ana's: another person's
     click(root.button("Manage MacBook"));
@@ -567,7 +568,7 @@ test("this page's device menu closes alone: another view's menu stays", async ()
     click(root.having("settings-guest-open")[0]!);
     click(root.button("Manage MacBook"));
     expect(menus(body)).toHaveLength(2);
-    click(root.button("Back to Shared access"));
+    click(root.button("Back to Shared"));
     expect(menus(body)).toEqual([accountMenu]);
   });
 });
@@ -627,4 +628,69 @@ test("a share's devices are read a bounded number of times each, however many it
     const { people } = sharePeople([{ ...nike("nike-1", "enyo", 800_000), devices }]);
     expect([n, people[0]!.devices.map(d => d.name), reads <= 3 * n]).toEqual([n, ["iPhone"], true]);
   }
+});
+
+const box: MCPConnectionMachine = { host_id: "h1", machine_label: "hetzner", grant_id: "g1", agent_count: 1 };
+const link = (id: string, name: string, extra: Partial<SharedLink> = {}): SharedLink => ({ id, name, open: false, known: true, agents: ["enyo"], machines: [box], createdMs: now - 60_000, ...extra });
+const expires = new Date(2099, 2, 5, 12).getTime();
+const invite = (id: string, name: string) => ({ invite_id: id, name, grant: { terminal_id: "t-enyo", agent_name: "enyo" }, created_ms: now - 60_000, expires_ms: expires });
+
+test("one row per name: chat and AI apps together, an unopened link once for its two parts", async () => {
+  const guests = [nike("nike-1", "enyo", 800_000)];
+  const links = [link("c1", "Nike", { clientName: "Claude" }), link("l1", "zoe", { open: true, guestInviteId: "i1", expiresMs: expires })];
+  await withPage({ guests, invites: [invite("i1", "zoe")], links }, async ({ root, calls }) => {
+    expect(root.having("settings-row-lines").map(lines => lines.children.map(c => c.textContent))).toEqual([
+      ["Nike", "enyo on hetzner", "Chat · AI app (Claude)", "active now"],
+      ["zoe", "enyo on hetzner", "Link not opened yet, expires 5 Mar"],
+    ]);
+    click(root.button("Cancel link for zoe"));
+    await settle();
+    expect(calls).toEqual([{ method: "stopSharedLink", args: ["l1", [box]] }, { method: "revokeGuestAccess", args: ["tok", "", "i1", true] }]);
+  });
+});
+
+test("an AI app connected elsewhere shows only under a name something is shared with", async () => {
+  const links = [link("own", "My laptop", { known: false }), link("far", "Nike", { known: false, clientName: "ChatGPT", agents: [] })];
+  await withPage({ guests: [nike("nike-1", "enyo", 800_000)], links }, async ({ root }) => {
+    expect(root.textContent).not.toContain("My laptop");
+    click(root.having("settings-guest-open")[0]!);
+    expect(root.textContent).toContain("AI app (ChatGPT)1 agent on hetzner");
+  });
+});
+
+test("a link used in one way only says which way is left", async () => {
+  const links = [link("l1", "Nike", { open: true, guestInviteId: "used", expiresMs: expires }), link("c2", "zoe", { clientName: "Orca", guestInviteId: "i2" })];
+  await withPage({ guests: [nike("nike-1", "enyo", 800_000)], invites: [invite("i2", "zoe")], links }, async ({ root }) => {
+    expect(root.textContent).toContain("Link not opened in an AI app yet, expires 5 Mar");
+    expect(root.textContent).toContain("Link not opened in the browser yet, expires 5 Mar");
+  });
+});
+
+test("Stop sharing lists every entry, ends each one even when one fails, and says which failed", async () => {
+  const links = [link("c1", "Nike", { clientName: "Claude" }), link("l1", "Nike", { open: true, guestInviteId: "i1", expiresMs: expires })];
+  await withPage({ guests: [nike("nike-1", "enyo", 800_000)], invites: [invite("i1", "Nike")], links }, async ({ root, body, calls, reported }) => {
+    click(root.having("settings-guest-open")[0]!);
+    click(root.button("Stop sharing"));
+    const dialog = body.having("settings-guest-confirm")[0]!;
+    expect(dialog.having("settings-row-label").map(e => e.textContent)).toEqual(["Chat", "AI app (Claude)", "Link not opened yet, expires 5 Mar"]);
+    expect(calls).toEqual([]);
+    click(dialog.button("Stop sharing"));
+    await settle(); await settle();
+    expect(calls.map(c => [c.method, c.args.at(c.method === "stopSharedLink" ? 0 : 2)])).toEqual([["stopSharedLink", "l1"], ["revokeGuestAccess", "i1"], ["stopSharedLink", "c1"], ["revokeGuestPerson", "acct-nike"]]);
+    expect(reported.map(e => (e as Error).message)).toEqual(["Couldn't stop AI app (Claude): box is offline"]);
+    expect(root.button("Remove AI app (Claude) from Nike").disabled).toBe(false);
+  }, { stopSharedLink: async id => { if (id === "c1") throw new Error("box is offline"); } });
+});
+
+test("until the AI app parts are known nothing can be stopped or cancelled halfway; a failed load says so", async () => {
+  const gate = Promise.withResolvers<void>();
+  await withPage({ guests: [nike("nike-1", "enyo", 800_000)], invites: [invite("i1", "zoe")] }, async ({ root }) => {
+    expect(root.button("Cancel link for zoe").disabled).toBe(true);
+    click(root.having("settings-guest-open")[0]!);
+    expect(root.button("Stop sharing").disabled).toBe(true);
+    gate.reject(new Error("gateway down"));
+    await settle();
+    expect(root.button("Stop sharing").disabled).toBe(false);
+    expect(root.textContent).toContain("Couldn't load who uses AI apps: gateway down");
+  }, { sharedLinks: () => gate.promise });
 });

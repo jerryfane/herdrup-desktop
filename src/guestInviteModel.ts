@@ -26,22 +26,26 @@ export interface CreatedGuestInvite {
   invite: { invite_id: string; name: string; machine_label?: string; created_ms?: number; expires_ms?: number; share_gram?: boolean };
   url: string;
   web_url: string;
+  /** The one link for chat and AI apps (Desk.CreateAgentShareLink), or why this share is chat only. */
+  share_url?: string;
+  share_reason?: string;
 }
 // The receipt names the machine as herdr created the invite with it; the
 // label the dialog opened with is only a preview.
 export function inviteMachineLabel(invite: CreatedGuestInvite["invite"], preview: string): string {
   return invite.machine_label?.trim() || preview;
 }
+export function expiryDate(ms: number): string {
+  return new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+}
 export function inviteValidity(invite: CreatedGuestInvite["invite"]): string {
-  if (invite.created_ms === undefined || invite.expires_ms === undefined || invite.expires_ms <= invite.created_ms) return "Works once";
-  const hours = Math.round((invite.expires_ms - invite.created_ms) / 3600000);
-  return hours >= 1 ? `Works once · expires in ${hours} h` : "Works once · expires within the hour";
+  return invite.expires_ms === undefined ? "Works once." : `Works once. Expires on ${expiryDate(invite.expires_ms)}.`;
 }
 
 export const GUEST_NAME_RULE = "Use up to 32 letters, digits, dots, dashes or underscores, starting with a letter or digit.";
 /** The share dialog's form: `savedOwner` set means the owner name is remembered and not asked. */
 export interface GuestShareForm { owner: string; name: string; savedOwner: string; loaded: boolean; creating: boolean }
-/** What Create invite sends: both names valid. */
+/** What Create link sends: both names valid. */
 export interface GuestShareSubmission { guest: string; ownerName: string }
 export interface GuestShareFormState {
   /** The name rule, once a typed name breaks it. */

@@ -2337,6 +2337,24 @@ export interface SessionPill {
   needsYou: number;
 }
 
+/**
+ * SharedLink is the AI app part of one share: a link nobody opened yet (Open),
+ * or the connection made from it. Known: made on this computer.
+ */
+export interface SharedLink {
+  id: string;
+  name: string;
+  open: boolean;
+  known: boolean;
+  clientName?: string;
+  agents: string[];
+  machines: MCPConnectionMachine[];
+  guestInviteId?: string;
+  createdMs: number;
+  expiresMs?: number;
+  lastUsedMs?: number;
+}
+
 /** SiteInfo describes one live loopback site owned by an agent pane. */
 export interface SiteInfo {
   id: string;
@@ -2954,6 +2972,17 @@ export const Desk = {
    * pane unlabelled.
    */
   createAgent: bind<[string, string, string, string, string], AgentCreationResult>("Desk.CreateAgent", (token: string, folder: string, kind: string, account: string, name: string) => [token, folder, kind, account, name]),
+  /**
+   * CreateAgentShareLink makes one link to chat with the open agent in the
+   * browser or to use it from an AI app. It returns CreateGuestInvite's JSON plus
+   * share_url, the joined link, or share_reason, why the link is for chat only.
+   */
+  createAgentShareLink: bind<[string, string, string, boolean], string>("Desk.CreateAgentShareLink", (token: string, name: string, ownerName: string, shareGram: boolean) => [token, name, ownerName, shareGram]),
+  /**
+   * CreateFolderShareLink is CreateAgentShareLink for a folder on machine
+   * (CreateGuestFolderInvite). An AI app gets the agents in the folder now.
+   */
+  createFolderShareLink: bind<[string, string, string, string, boolean], string>("Desk.CreateFolderShareLink", (folderID: string, machine: string, name: string, ownerName: string, shareGram: boolean) => [folderID, machine, name, ownerName, shareGram]),
   /**
    * CreateGuestFolderInvite creates a dynamic folder-share invitation for
    * folderID on machine, the one its dialog opened on (FolderShare.Machine), and
@@ -3774,6 +3803,13 @@ export const Desk = {
    * account (guest.Access.AccountShare).
    */
   sharedConnections: bind<[], Access[]>("Desk.SharedConnections", () => []),
+  /**
+   * SharedLinks lists the AI app part of every share: links nobody opened yet and
+   * live connections. A connection not made on this computer has Known false; the
+   * page can only tell it by its name. It also starts taking away what expired
+   * links left on the machines.
+   */
+  sharedLinks: bind<[], SharedLink[]>("Desk.SharedLinks", () => []),
   /** SiteBrowserBack navigates back in an embedded native browser tab. */
   siteBrowserBack: bind<[string], void>("Desk.SiteBrowserBack", (tabID: string) => [tabID]),
   /**
@@ -3863,6 +3899,13 @@ export const Desk = {
   startTerminal: bind<[string, string], void>("Desk.StartTerminal", (token: string, streamID: string) => [token, streamID]),
   /** State returns the current connection state. */
   state: bind<[], ConnState>("Desk.State", () => []),
+  /**
+   * StopSharedLink ends the AI app part of one share, opened or not: the link is
+   * withdrawn first so that nobody opens it meanwhile, then its grants are
+   * revoked and the connection made from it is removed. The entry stays listed
+   * when a machine cannot be reached, so it can be tried again.
+   */
+  stopSharedLink: bind<[string, MCPConnectionMachine[]], void>("Desk.StopSharedLink", (id: string, machines: MCPConnectionMachine[]) => [id, machines]),
   stopTerminal: bind<[string, string], void>("Desk.StopTerminal", (token: string, streamID: string) => [token, streamID]),
   submitAccountLogin: bind<[string, string, string], void>("Desk.SubmitAccountLogin", (token: string, loginID: string, code: string) => [token, loginID, code]),
   /**

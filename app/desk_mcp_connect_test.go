@@ -42,8 +42,9 @@ type fakeMCPTransport struct {
 	listErr         error
 	// inner routes mcp.grant.* calls carrying a non-empty `machine` param to
 	// the matching inner fake transport (modeling a hub forwarding to a peer).
-	inner  map[string]*fakeMCPTransport
-	onCall func(method string)
+	inner    map[string]*fakeMCPTransport
+	onCall   func(method string)
+	onRevoke func(p herdrapi.McpGrantRevokeParams)
 }
 
 func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, out any) error {
@@ -114,6 +115,9 @@ func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, 
 		raw, _ := json.Marshal(params)
 		var p herdrapi.McpGrantRevokeParams
 		_ = json.Unmarshal(raw, &p)
+		if f.onRevoke != nil {
+			f.onRevoke(p)
+		}
 		if !f.activeGrant[p.GrantID] {
 			return &bridge.APIError{Code: "mcp_grant_not_found", Message: "no MCP grant"}
 		}

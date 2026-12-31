@@ -71,7 +71,7 @@ func smokeGuestInvite(desk *Desk, win *mygo.Window, capture string) error {
   let sheet = await open();
   const owner = sheet.querySelector("#guest-invite-owner"), name = sheet.querySelector("#guest-invite-name"), create = sheet.querySelector(".guest-create");
   if (!shown(owner)) throw new Error("guest smoke: first share did not ask owner name");
-  if (!shown(name) || !shown(create)) throw new Error("guest smoke: name field or Create invite not visible");
+  if (!shown(name) || !shown(create)) throw new Error("guest smoke: name field or Create link not visible");
   fill(owner, "CI Owner");
   fill(name, "bad name");
   if (!create.disabled) throw new Error("guest smoke: invalid name enabled create");
