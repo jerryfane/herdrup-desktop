@@ -70,6 +70,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+ // A toast left up would time out under the next file's document.
+ for (const n of doc.body.all()) if (n.getAttribute("aria-label") === "Dismiss") n.click();
  Object.assign(G, saved);
  Desk.cancelChatFilePreview = origCancelPreview;
  Desk.releaseChatMedia = origReleaseMedia;
