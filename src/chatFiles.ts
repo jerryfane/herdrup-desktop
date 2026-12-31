@@ -325,6 +325,16 @@ function normalizeFilePath(raw: string, opts: { allowBare: boolean; fromLink: bo
  return normalized.length <= MAX_PATH_LEN ? normalized : null;
 }
 
+/** The path of a link normalizeFilePath does not take: of a type the app does not know, hidden, a folder. The app says
+ *  why it cannot show it. Null for an address, also one without a scheme (example.com/docs, localhost:3000, tel:123). */
+function otherLinkedPath(href: string): string | null {
+ const path = namedPath(href, true)?.path;
+ if (!path) return null;
+ const first = path.split(/[\\/]/, 1)[0]!;
+ if (looksLikeDomainSegment(first) || /^\d+(?:\.\d+){3}$/.test(first)) return null;
+ return SCHEME_RE.test(href.trim()) && !/[.\\/]/.test(path) ? null : path;
+}
+
 const DELIMITERS = new Set([
  ",", ";", "=", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`", "*", "~", "—", "–", "\u201c", "\u201d", "\u2018", "\u2019",
 ]);
@@ -489,9 +499,7 @@ function decorateAnchor(anchor: HTMLElement, open: OpenNamedFile): void {
  const href = anchor.getAttribute?.("href") ?? "";
  if (!href) return;
  const known = normalizeFilePath(href, { allowBare: true, fromLink: true });
- // Also a file normalizeFilePath does not take opens: of a type the app does not know, hidden, a folder. If it
- // cannot be shown, the app says why.
- const path = known ?? namedPath(href, true)?.path;
+ const path = known ?? otherLinkedPath(href);
  if (!path) return;
 
  if (known) {

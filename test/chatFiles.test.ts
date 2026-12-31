@@ -302,7 +302,8 @@ test("every link to a file of the agent's machine opens, also one the app cannot
  expect(click("main.c:10")).toEqual(opens("main.c"));
  expect(click("server.log:3:7")).toEqual(opens("server.log"));
  expect(click("/work/report.pdf")).toEqual(opens("/work/report.pdf", true));
- for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "a@example.com", "javascript:x", "#top"]) {
+ for (const href of ["https://example.com/model.bin", "//example.com/model.bin", "file://other-host/model.bin", "mailto:a@example.com", "a@example.com", "javascript:x", "#top",
+  "www.example.com", "example.com/docs", "example.com:8080", "localhost:3000", "127.0.0.1:8080", "tel:12345"]) {
   expect([href, click(href)]).toEqual([href, { opened: [], external: 1, card: false }]);
  }
 });
