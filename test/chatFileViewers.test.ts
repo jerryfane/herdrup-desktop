@@ -377,16 +377,43 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
     expect(v1.controls()).toEqual([]);
     v1.dispose();
 
-    const missing = chatFileFromPath("gone.pdf", { exists: false });
-    const v2 = openViewer(missing);
-    expect(textOf(v2.element)).toContain("no longer on the machine");
-    v2.dispose();
-
     const thumb = thumbnail(chatFileFromPath("report.pdf", { exists: false }));
     expect(thumb.className).toContain("cf-thumb");
     const strip = renderChatFileCards([other, other], () => {});
     expect(strip!.childNodes.length).toBe(1);
     expect(typeof sanitizeSVG).toBe("function");
+  });
+
+  test("a file the server once missed opens as soon as it is there", async () => {
+    for (const name of ["notes.md", "clip.mp4", "model.bin"]) {
+      let there = false;
+      setChatFileSource({
+        async stat() {
+          if (!there) throw new Error("File not found on the remote host.");
+          return { size: 3, mime: "", version: "v1" };
+        },
+        async readRange() { return { bytes: new Uint8Array([97, 98, 99]), size: 3, eof: true, version: "v1" }; },
+      });
+      const viewer = openViewer(chatFileFromPath(name, { exists: false }));
+      const root = viewer.element as unknown as FakeElement;
+      const missing = "not on the agent’s machine";
+      try {
+        await Bun.sleep(10);
+        expect(textOf(viewer.element)).toContain(missing);
+        there = true;
+        const again = root.all().find(n => n.tagName === "button" && n.textContent === "Try again") as unknown as { onclick(): void };
+        again.onclick();
+        await Bun.sleep(20);
+        expect(textOf(viewer.element)).not.toContain(missing);
+        viewer.dispose();
+        const later = openViewer(chatFileFromPath(name, { exists: false }));
+        await Bun.sleep(20);
+        if (name !== "model.bin") expect(textOf(later.element)).not.toContain(missing);
+        later.dispose();
+      } finally {
+        setChatFileSource(null);
+      }
+    }
   });
 
   test("page kind routes to the sandboxed interactive page viewer", () => {
@@ -1621,6 +1648,11 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
           (root.all().find(n => n.textContent === "Save" && n.tagName === "button") as unknown as { onclick(): void }).onclick();
           for (let i = 0; i < 200 && !saved.length; i++) await Bun.sleep(5);
           expect(saved.map(b => b.size)).toEqual([size]);
+          // What was read to be saved must not open past the limit for showing.
+          const again = openViewer(chatFileFromPath(path, { paneId: "p1", hostId: "h1" }));
+          await Bun.sleep(20);
+          expect(textOf(again.element)).toContain("too large to show here");
+          again.dispose();
         } finally {
           URL.createObjectURL = createObjectURL;
           URL.revokeObjectURL = revokeObjectURL;
@@ -1636,13 +1668,16 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
       try {
         for (const [path, source, unsafeVideo] of [
           ["huge.pdf", sourceOf(101 * MB), false],
+          ["huge.png", sourceOf(101 * MB), false],
           ["huge.mp4", sourceOf(101 * MB), false],
           ["huge.mp4", sourceOf(101 * MB), true],
           ["big.docx", sourceOf(26 * MB, false), false],
         ] as const) {
           g.herdrupInlineVideoUnsafe = unsafeVideo;
           const { viewer, buttons, message } = await open(path, source);
-          expect(message()).toMatch(/too large to show or save here|can’t be saved from here either/);
+          expect(message()).toBe(path === "big.docx"
+            ? "big.docx exceeds the 25.0 MB preview limit. It can’t be saved from here either."
+            : "This file (101.0 MB) is too large to show or save here. The limit for saving is 100.0 MB.");
           expect(message()).not.toContain("You can still save");
           expect(buttons()).toEqual([]);
           viewer.dispose();
@@ -1652,6 +1687,77 @@ describe("chatFileViewers seam, cards, links and parsers", () => {
         setChatFileSource(null);
       }
     });
+  });
+
+  const pressIn = (root: FakeElement, label: string) =>
+    (root.all().find(n => n.tagName === "button" && n.textContent === label) as unknown as { onclick(): void }).onclick();
+
+  test("Try again opens the file while a Save still runs: no progress line stays under it", async () => {
+    const zip = makeStoredZip({ "notes.txt": "invented" });
+    const slow = Promise.withResolvers<void>();
+    let stats = 0, reads = 0;
+    setChatFileSource({
+      async stat() {
+        if (++stats === 1) throw new Error("offline");
+        return { size: zip.length, mime: "application/zip", version: "v1" };
+      },
+      async readRange() {
+        if (++reads === 1) await slow.promise;
+        return { bytes: zip, size: zip.length, eof: true, version: "v1" };
+      },
+    });
+    const { createObjectURL, revokeObjectURL } = URL;
+    const saved: Blob[] = [];
+    URL.createObjectURL = ((blob: Blob) => { saved.push(blob); return "blob:saved"; }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = () => {};
+    const viewer = openViewer(chatFileFromPath("bundle.zip", { paneId: "p1", hostId: "h1" }));
+    const root = viewer.element as unknown as FakeElement;
+    try {
+      await Bun.sleep(20);
+      pressIn(root, "Save");
+      await Bun.sleep(5);
+      pressIn(root, "Try again");
+      await Bun.sleep(30);
+      expect(textOf(viewer.element)).toContain("notes.txt");
+      slow.resolve();
+      await Bun.sleep(30);
+      expect(saved.map(b => b.size)).toEqual([zip.length]);
+      expect(textOf(viewer.element)).not.toContain("Getting the file");
+    } finally {
+      URL.createObjectURL = createObjectURL;
+      URL.revokeObjectURL = revokeObjectURL;
+      viewer.dispose();
+      setChatFileSource(null);
+    }
+  });
+
+  test("a video that is not there yet can be tried again where videos cannot play", async () => {
+    const g = globalThis as { herdrupInlineVideoUnsafe?: boolean };
+    const prev = g.herdrupInlineVideoUnsafe;
+    let there = false;
+    setChatFileSource({
+      async stat() {
+        if (!there) throw new Error("File not found on the remote host.");
+        return { size: 72_000, mime: "video/mp4", version: "v1" };
+      },
+      async readRange() { throw new Error("not needed"); },
+    });
+    g.herdrupInlineVideoUnsafe = true;
+    const viewer = openViewer(chatFileFromPath("clip.mp4", { paneId: "p1", hostId: "h1" }));
+    const root = viewer.element as unknown as FakeElement;
+    const buttons = () => root.all().filter(n => n.tagName === "button").map(n => n.textContent);
+    try {
+      await Bun.sleep(10);
+      expect(buttons()).toEqual(["Try again"]);
+      there = true;
+      pressIn(root, "Try again");
+      await Bun.sleep(10);
+      expect(buttons()).toEqual(["Save", "Share"]);
+    } finally {
+      g.herdrupInlineVideoUnsafe = prev;
+      viewer.dispose();
+      setChatFileSource(null);
+    }
   });
 
   test("video viewer shows plain save fallback instead of mounting <video> when inline video is unsafe", async () => {

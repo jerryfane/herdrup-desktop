@@ -8,6 +8,7 @@ import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./ch
 import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
+  chatFileIsThere,
   FileSizeLimitError,
   formatFileSize,
   getActiveChatFileToken,
@@ -22,6 +23,7 @@ import {
   SAVE_SIZE_LIMIT,
   saveChatFile,
   shareChatFile,
+  thisFile,
   toBlobPart,
 } from "./chatFileReader";
 import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage, isOverPreviewLimit } from "./chatFilePolicy";
@@ -122,12 +124,15 @@ function makeFileActions(
   const run = async (action: typeof saveChatFile, failed: string) => {
     if (running) return;
     running = true;
-    // A large file takes a while to arrive; only an error view has a place to say so.
+    // A large file takes a while to arrive; only an error view has a place to say so. Its own line, as
+    // Try again can open the file meanwhile: nothing about the way there belongs under it.
     const note = container.querySelector<HTMLElement>(".cf-state-note");
     if (note) note.hidden = true;
     try {
       await action(file, getData(), (loaded, total) => {
-        if (note && total > 0) showStateNote(container, `Getting the file: ${Math.floor(loaded / total * 100)}%`);
+        if (!note || total <= 0) return;
+        note.textContent = `Getting the file: ${Math.floor(loaded / total * 100)}%`;
+        note.hidden = false;
       });
       if (note) note.hidden = true;
     } catch (err) {
@@ -160,12 +165,13 @@ export function renderViewerError(
   }
   // Trying again cannot help here, and Save and Share are offered only where they work.
   if (err instanceof FileSizeLimitError) {
-    const file = `This file${err.size === undefined ? "" : ` (${formatFileSize(err.size)})`}`;
-    if (err.size !== undefined && err.size <= SAVE_SIZE_LIMIT) {
-      renderMessageState(container, "", `${file} is too large to show here. The limit is ${formatFileSize(err.limit)}. You can still save it.`, actions.onSave, actions.onShare);
-    } else {
-      renderMessageState(container, "", `${file} is too large to show or save here. The limit is ${formatFileSize(err.limit)}.`);
+    if (err.size !== undefined && err.size > SAVE_SIZE_LIMIT) {
+      renderMessageState(container, "", `${thisFile(err.size)} is too large to show or save here. The limit for saving is ${formatFileSize(SAVE_SIZE_LIMIT)}.`);
+      return;
     }
+    const shown = `${thisFile(err.size)} is too large to show here. The limit is ${formatFileSize(err.limit)}.`;
+    if (err.size === undefined) renderMessageState(container, "", shown);
+    else renderMessageState(container, "", `${shown} You can still save it.`, actions.onSave, actions.onShare);
     return;
   }
   if (isOverPreviewLimit(reason)) {
@@ -768,7 +774,8 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
         if (!isRangeUnsupportedError(err)) reason = err;
       }
       if (disposed || seq !== loadSeq) return;
-      renderViewerError(root, "This video cannot be played in this window. You can still save it.", reason, { onSave, onShare });
+      const onRetry = reason ? () => { void loadMedia(); } : undefined;
+      renderViewerError(root, "This video cannot be played in this window. You can still save it.", reason, { onRetry, onSave, onShare });
       notify();
       return;
     }
@@ -1296,7 +1303,12 @@ function createFallbackViewer(file: ChatFile): ChatFileViewer {
   const msg = sizeStr
     ? `This file (${sizeStr}) can't be viewed here. Save or share it to open it in another app.`
     : "This file can't be viewed here. Save or share it to open it in another app.";
-  renderMessageState(root, file.title || "File", msg, onSave, onShare);
+  const showFile = () => renderMessageState(root, file.title || "File", msg, onSave, onShare);
+  const askAgain = () => {
+    chatFileIsThere(file).then(there => { if (there) showFile(); }, err => showStateNote(root, errorText(err)));
+  };
+  if (file.exists) showFile();
+  else renderMessageState(root, "", FILE_MISSING, undefined, undefined, askAgain);
 
   return {
     element: root,
@@ -1319,17 +1331,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
       dispose() { root.replaceChildren(); },
     };
   }
-  if (!file.exists) {
-    const root = el("div", "cf-viewer cf-viewer--missing");
-    renderMessageState(root, file.title || "File", "This file is no longer on the machine.");
-    return {
-      element: root,
-      controls: () => [],
-      onControlsChanged() {},
-      dispose() { root.replaceChildren(); },
-    };
-  }
-
+  // `exists` is what the server last saw: the agent may have written the file since, so each viewer asks.
   switch (file.kind) {
     case "image": return createImageViewer(file);
     case "pdf": return createPdfViewer(file, renderViewerError, makeFileActions);
