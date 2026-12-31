@@ -149,6 +149,8 @@ func mediaURLPrefix(goos, loopbackAddr, loopbackSecret string) string {
 		return "http://" + loopbackAddr + "/" + loopbackSecret + "/"
 	case "windows":
 		return "http://" + chatMediaScheme + ".localhost/"
+	case "android":
+		return "https://" + chatMediaScheme + ".localhost/"
 	default:
 		return chatMediaScheme + "://localhost/"
 	}

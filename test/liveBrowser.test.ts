@@ -473,10 +473,11 @@ describe("liveBrowser agent-requested URL consent (Finding #1)", () => {
     const notNowBtn = buttons.find((b) => b.textContent === "Not now");
     expect(notNowBtn).toBeDefined();
 
-    // Clicking Not now dismisses without opening.
+    // Clicking Not now dismisses without opening, and the refused address goes.
     notNowBtn!.onclick?.(undefined as never);
     await flushMicrotasks();
     expect(publicCalls).toEqual([]);
+    expect((root.querySelector(".lb-addr-input") as unknown as HTMLInputElement).value).toBe("");
     viewer.dispose();
   });
 

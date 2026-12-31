@@ -1424,6 +1424,52 @@ test("a running site's card shows that site again after another port was typed i
  tools.dispose();
 });
 
+test("A page an agent asks for takes the open one's place only when the user agrees", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ const closed: string[] = [];
+ const answer: Record<string, (open: boolean) => void> = {};
+ const tools = new ChatTools({
+  changed() {},
+  siteSupported: async () => true,
+  listSites: async () => [],
+  openSiteViewer: (_pane, _host, _siteId, opts) => {
+   const url = opts?.initialUrl ?? "";
+   answer[url] = open => opts?.onAgentAnswered?.(open);
+   if (url) opts?.onSiteChanged?.(new URL(url).host);
+   return { element: document.createElement("div"), controls: () => [], onControlsChanged() {}, dispose: () => { closed.push(url); } };
+  },
+  read: async () => ({ name: "a.txt", mime: "text/plain", size: 1, dataBase64: "" }),
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: document.createElement("div"), setVisible() {}, dispose() {}, selectedTerminalID: undefined, restoreTerminal() {} } as unknown as ChatToolTerminals,
+ }, { token: "t1", paneID: "p1", name: "agent", heading: "agent", guest: false, cwd: "/work" } as unknown as AgentView, root);
+ const ask = (url: string) => tools.openBrowser({ initialUrl: url, agentOpened: { agentName: "agent", url }, focus: false });
+ const titles = () => findAll(tools.element, ".panel-tab-label").map(n => n.textContent);
+ ask("https://a.example/");
+ answer["https://a.example/"]!(true);
+ // Refused: the open page is back, never closed. A second request replaces only the first one.
+ ask("https://b.example/");
+ ask("https://c.example/");
+ expect(closed).toEqual(["https://b.example/"]);
+ answer["https://c.example/"]!(false);
+ expect(closed).toEqual(["https://b.example/", "https://c.example/"]);
+ expect(titles()).toEqual(["a.example"]);
+ // Agreed: only now does the open page close.
+ ask("https://d.example/");
+ expect(closed).not.toContain("https://a.example/");
+ answer["https://d.example/"]!(true);
+ expect(closed).toContain("https://a.example/");
+ expect(titles()).toEqual(["d.example"]);
+ // Closing a request closes what it hides too.
+ ask("https://e.example/");
+ tools.dispose();
+ expect(closed.slice(-2).sort()).toEqual(["https://d.example/", "https://e.example/"]);
+});
+
 test("Running locally cards hide duplicate localhost:port second line when title already matches", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const root = document.createElement("div");

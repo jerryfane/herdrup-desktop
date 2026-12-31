@@ -91,12 +91,13 @@ let workerConfigured = false;
 
 async function loadPdfJs(): Promise<PdfJsModule> {
   if (!pdfjsPromise) {
-    pdfjsPromise = import("pdfjs-dist").then(mod => {
+    // The legacy build brings what older web views lack, as URL.parse on Android.
+    pdfjsPromise = import("pdfjs-dist/legacy/build/pdf.mjs").then(mod => {
       if (!workerConfigured && mod.GlobalWorkerOptions) {
         workerConfigured = true;
         try {
           mod.GlobalWorkerOptions.workerSrc = new URL(
-            "pdfjs-dist/build/pdf.worker.min.mjs",
+            "pdfjs-dist/legacy/build/pdf.worker.min.mjs",
             import.meta.url,
           ).toString();
         } catch {
