@@ -179,6 +179,7 @@ func main() {
 		}
 		// A web content process that dies is reported without a stack.
 		win.Page().OnRenderProcessGone(desk.crash.renderGone)
+		desk.watchPageFreezes(win, dictation.stopAll)
 		// Wire both OnWillNavigate and OnWillFrameNavigate (SPEC-step3-4 section 9.2:
 		// Linux WebKitGTK < 2.56 may route subframe navigations through OnWillNavigate).
 		appOrigin := appOriginFromPageURL(pageURL)

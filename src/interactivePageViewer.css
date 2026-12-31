@@ -88,5 +88,7 @@
   height: 100%;
   min-height: 200px;
   border: 0;
-  background: var(--color-surface);
+  /* A page that sets no background is made for a white one, as in a browser. */
+  color-scheme: light;
+  background: var(--color-on-accent);
 }

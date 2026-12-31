@@ -1,0 +1,211 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+// WebKit runs an agent's page and a site in the side panel in the app's own web
+// process, so an endless loop in one holds the whole window, its Stop button
+// included, and one that takes all memory ends it. Only this half still runs
+// then: it ends a web process that stopped answering, loads the app again after
+// any end, and keeps what was open from starting by itself, as the reopened
+// panel would freeze the app again.
+//
+// Windows isolates other origins in processes of their own, and Android's web
+// view can't be used again once its process has gone: neither is watched.
+
+const (
+	freezeWatchEvery = time.Second
+	// freezeWatchLimit is how many checks in a row go unanswered before the page
+	// counts as frozen. Checks, not time: a computer that slept missed them too.
+	freezeWatchLimit = 15
+	// freezeConfirmWithin is how long the page then still has to answer once the
+	// window's own thread is known to run.
+	freezeConfirmWithin = 2 * time.Second
+
+	// More recoveries than this within the window would only repeat.
+	maxPageRecoveries  = 3
+	pageRecoveryWindow = 5 * time.Minute
+)
+
+var errPageStopped = errors.New("herdrup stopped responding while this was open, so it was stopped.")
+
+// embeddedContent names a page or a local site across a reload of the app. The
+// zero value is content the app never opens by itself.
+type embeddedContent struct{ pane, page, site string }
+
+// embeddedGuard knows what runs inside the app's page: under its page token or
+// site tab, from its opening until the UI closes it. A page may run on after its
+// chat or its connection ended.
+type embeddedGuard struct {
+	mu         sync.Mutex
+	running    map[string]embeddedContent
+	stopped    map[embeddedContent]bool
+	recoveries []time.Time
+}
+
+func (g *embeddedGuard) started(id string, c embeddedContent) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running == nil {
+		g.running = make(map[string]embeddedContent)
+	}
+	g.running[id] = c
+}
+
+func (g *embeddedGuard) ended(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.running, id)
+}
+
+func (g *embeddedGuard) anyRunning() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.running) > 0
+}
+
+// refuse returns errPageStopped the first time c opens after it was stopped,
+// which is the reopened panel; the next open is the user's.
+func (g *embeddedGuard) refuse(c embeddedContent) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.stopped[c] {
+		return nil
+	}
+	delete(g.stopped, c)
+	return errPageStopped
+}
+
+// recover marks everything that ran as stopped and reports whether the app may
+// load again.
+func (g *embeddedGuard) recover(now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped == nil {
+		g.stopped = make(map[embeddedContent]bool)
+	}
+	for _, c := range g.running {
+		if c != (embeddedContent{}) {
+			g.stopped[c] = true
+		}
+	}
+	clear(g.running)
+	recent := g.recoveries[:0]
+	for _, t := range g.recoveries {
+		if now.Sub(t) < pageRecoveryWindow {
+			recent = append(recent, t)
+		}
+	}
+	g.recoveries = recent
+	if len(recent) >= maxPageRecoveries {
+		return false
+	}
+	g.recoveries = append(g.recoveries, now)
+	return true
+}
+
+// freezeWatch is the page as the watch sees it.
+type freezeWatch struct {
+	every, confirmWithin time.Duration
+	limit                int
+	// atRisk: something that could hold the page is open.
+	atRisk func() bool
+	// probe returns once the page ran a script, or can't run any more.
+	probe func(context.Context)
+	// ui returns once the window's thread ran: held, it answers for no page.
+	ui func()
+	// end ends the page's web process.
+	end func()
+}
+
+// run watches until ctx ends. At most one probe is out at a time.
+func (w freezeWatch) run(ctx context.Context) {
+	tick := time.NewTicker(w.every)
+	defer tick.Stop()
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer func() { cancel() }()
+	var pending chan struct{}
+	silent := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if pending != nil {
+			select {
+			case <-pending:
+				pending, silent = nil, 0
+			default:
+				silent++
+			}
+		}
+		if !w.atRisk() {
+			silent = 0
+			continue
+		}
+		if pending == nil {
+			answered, c := make(chan struct{}), probeCtx
+			pending = answered
+			go func() {
+				w.probe(c)
+				close(answered)
+			}()
+			continue
+		}
+		if silent < w.limit {
+			continue
+		}
+		w.ui()
+		select {
+		case <-pending:
+		case <-time.After(w.confirmWithin):
+			w.end()
+			cancel()
+			probeCtx, cancel = context.WithCancel(ctx)
+		}
+		pending, silent = nil, 0
+	}
+}
+
+// watchPageFreezes keeps win usable whatever an agent's page does. stopVoice
+// ends a recording whose page has gone.
+func (d *Desk) watchPageFreezes(win *mygo.Window, stopVoice func()) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return
+	}
+	win.Page().OnRenderProcessGone(func(reason string) {
+		if !d.embedded.recover(time.Now()) {
+			log.Printf("page: its web process ended again (%s); not loading it again", reason)
+			return
+		}
+		log.Printf("page: its web process ended (%s); loading the app again", reason)
+		go func() {
+			stopVoice()
+			d.closeSitesAndPages()
+			win.Page().Reload()
+		}()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	win.OnClose(func(*mygo.CloseEvent) { cancel() })
+	go freezeWatch{
+		every: freezeWatchEvery, confirmWithin: freezeConfirmWithin, limit: freezeWatchLimit,
+		atRisk: d.embedded.anyRunning,
+		probe:  func(ctx context.Context) { _, _ = win.Page().EvalContext(ctx, "1") },
+		ui:     func() { mygo.RunOnMain(func() {}) },
+		end: func() {
+			log.Printf("page: no answer for %s with an agent's page or site open; ending its web process", freezeWatchLimit*freezeWatchEvery)
+			if err := endWebProcess(win); err != nil {
+				log.Printf("page: can't end its web process: %v", err)
+			}
+		},
+	}.run(ctx)
+}

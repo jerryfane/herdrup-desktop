@@ -619,7 +619,11 @@ func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entry
 	if hasDotfileSegment(entryRel) || isSecretFilename(path.Base(entryRel)) {
 		return InteractivePageHandle{}, errors.New("This file can't open as an interactive page.")
 	}
+	content := embeddedContent{pane: paneID, page: path.Join(normalizePagePath(rootDir), entryRel)}
 	if token == "" {
+		if err := d.embedded.refuse(content); err != nil {
+			return InteractivePageHandle{}, err
+		}
 		var raw [pageTokenByteCount]byte
 		if _, err := rand.Read(raw[:]); err != nil {
 			return InteractivePageHandle{}, err
@@ -654,6 +658,7 @@ func (d *Desk) registerPageForView(token, viewToken, paneID, rootDir, cwd, entry
 		delete(d.pages.entries, evict)
 	}
 	d.pages.mu.Unlock()
+	d.embedded.started(token, content)
 	origin := interactivePageOriginForOS(runtime.GOOS, token)
 	return InteractivePageHandle{
 		Token:     token,
@@ -802,6 +807,7 @@ func (d *Desk) CloseInteractivePage(token string) {
 	if token == "" {
 		return
 	}
+	d.embedded.ended(token)
 	d.pages.mu.Lock()
 	delete(d.pages.entries, token)
 	if len(d.pages.order) > 0 {

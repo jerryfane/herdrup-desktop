@@ -250,7 +250,11 @@ func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string)
 		return siteproxy.TabHandle{}, err
 	}
 	defer cancel()
-	return d.siteState().mgr.OpenTab(b, siteproxy.TabOptions{
+	content := embeddedContent{pane: paneID, site: siteID}
+	if err := d.embedded.refuse(content); err != nil {
+		return siteproxy.TabHandle{}, err
+	}
+	handle, err := d.siteState().mgr.OpenTab(b, siteproxy.TabOptions{
 		PaneID:       paneID,
 		SiteID:       siteID,
 		AppOrigin:    appOrigin,
@@ -259,6 +263,10 @@ func (d *Desk) SiteOpenTab(ctx context.Context, token, siteID, appOrigin string)
 			broadcastSiteTabNavigated(SiteTabNavigation{TabID: tabID, Path: path, LoadID: loadID})
 		},
 	})
+	if err == nil {
+		d.embedded.started(handle.TabID, content)
+	}
+	return handle, err
 }
 
 // SiteNavigateTab issues a fresh one-time start address for nextPath on an
@@ -353,6 +361,7 @@ func (d *Desk) stopAllSiteWatchers() {
 // SiteCloseTab shuts down the per-tab loopback listener, drops active HTTP/WS
 // tunnels, and invokes site.close on herdr.
 func (d *Desk) SiteCloseTab(_ context.Context, tabID string) error {
+	d.embedded.ended(tabID)
 	return d.siteState().mgr.CloseTab(tabID)
 }
 
@@ -394,13 +403,18 @@ func (d *Desk) SiteOpenPublicTab(token, origin, appOrigin string) (siteproxy.Tab
 	if _, _, err := d.siteView(token); err != nil {
 		return siteproxy.TabHandle{}, err
 	}
-	return d.siteState().mgr.OpenPublicTab(origin, siteproxy.TabOptions{
+	handle, err := d.siteState().mgr.OpenPublicTab(origin, siteproxy.TabOptions{
 		PaneID:    token,
 		AppOrigin: appOrigin,
 		OnNavigate: func(tabID, path string, loadID uint64) {
 			broadcastSiteTabNavigated(SiteTabNavigation{TabID: tabID, Path: path, LoadID: loadID})
 		},
 	})
+	if err == nil {
+		// The app doesn't remember a public site, so it never opens one by itself.
+		d.embedded.started(handle.TabID, embeddedContent{})
+	}
+	return handle, err
 }
 
 // SiteOpenPublic opens a public http(s) website in its own clean untrusted
