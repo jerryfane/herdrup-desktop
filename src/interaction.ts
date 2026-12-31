@@ -37,7 +37,9 @@ import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideT
 import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
-import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
+import { isMcpGuestEntry, parseTranscriptPage, promptSender } from "./guestMessageModel";
+import { mcpAppNames, renderGuestMessage } from "./guestMessage";
 import { applyHostGridViewport, resetHostGridViewport, scrollHostGridCursorIntoView } from "./hostGridViewport";
 import { CHAT_POLL_IDLE_MS, CHAT_POLL_OWNER_MS, CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, isRelayRateLimited, outgoingReceipt, outgoingTextMatches, reconcileOutgoing, RELAY_RECONNECTING, selectChatPollDelay, sendShown, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
 import { connectionOfView, guestPausedPage, guestSendFailure, isGuestPaused, type GuestPausedPage } from "./guestPaused";
@@ -859,6 +861,7 @@ class Detail {
  openRows = new Set<string>();
  /** The Inbox's handovers its reader unfolded (chatRelay.ts), by entry id. */
  unfoldedRelays = new Set<string>();
+ private stopMcpAppNames: (() => void) | null = null;
  /** The line above the text box and the to-do, reviews, checks and helpers it opens. */
  chatStatus = new ChatStatus(visible => { this.body.classList.toggle("has-status", visible); });
  transcript = el("div", "chat-transcript");
@@ -1019,6 +1022,10 @@ class Detail {
   this.composerLines.append(this.unsentRow, this.olderRow);
   // Opening reads the pane's texts as stored now (another tab may have changed them).
   this.draft.attach(this.draftView);
+  this.stopMcpAppNames = mcpAppNames.subscribe(() => {
+   if (this.disposed || this.promptReader().guest) return;
+   if (this.entries.some(isMcpGuestEntry)) this.drawChat(false);
+  });
   this.input.value = this.draft.draft();
   this.drawUnsent();
   this.drawOlder();
@@ -2909,7 +2916,7 @@ class Detail {
   this.keyRow.hidden = true;
   this.setConnectionStatus(RELAY_RECONNECTING);
  }
- dispose() { this.disposed = true; this.paneSends.clear(); this.verifyingSends.clear(); this.earlyPromptOutcomes.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.terminalStatus = ""; this.terminalStatusKind = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
+ dispose() { this.disposed = true; this.stopMcpAppNames?.(); this.stopMcpAppNames = null; this.paneSends.clear(); this.verifyingSends.clear(); this.earlyPromptOutcomes.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.terminalStatus = ""; this.terminalStatusKind = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
  textSurface(): TextSurface {
   return this.mode === "terminal" || (this.tools?.docked && (this.terminalSurface.contains(document.activeElement) || !!this.toolTerminals?.containsActiveFocus())) ? "terminal" : "chat";
@@ -4360,7 +4367,7 @@ class Detail {
    const stale = () => this.disposed || generation !== this.generation || epoch !== this.chatEpoch || poll !== this.chatPoll;
    const held = this.chatRestart ? null : this.chat;
    const live = await readLive(held, () => ({ entries: this.entries, hasOlder: !!this.oldestCursor }), async after => {
-    const read: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, after, "", "", after ? this.oldestCursor ?? "" : ""));
+    const read: TranscriptPage = parseTranscriptPage(await Desk.chatTranscript(this.token, after, "", "", after ? this.oldestCursor ?? "" : ""));
     return stale() ? null : read;
    }, () => {
     if (this.disposed || generation !== this.generation || epoch !== this.chatEpoch) return false;
@@ -4739,7 +4746,7 @@ class Detail {
   if (this.renderEarlier()) this.showEarlierWhole();
   if (this.agentPromptHistoryDialog) this.paintAgentPromptHistory();
   try {
-   const page: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, "", this.oldestCursor!, "", ""));
+   const page: TranscriptPage = parseTranscriptPage(await Desk.chatTranscript(this.token, "", this.oldestCursor!, "", ""));
    if (!current() || page.session_id !== session) {
     if (epoch === this.chatEpoch) {
      this.olderLoad = "idle";
@@ -5019,11 +5026,13 @@ class Detail {
   const freeWorking = unshownWorking(drawn, live, this.chat?.working);
   const longer: [old: HTMLElement, now: HTMLElement][] = [];
   const hold = (opening: boolean) => this.holdChat(opening);
+  const viewer = this.promptReader();
   const nodes = drawn.map(row => {
    const old = existingById.get(row.id) ?? null;
    const rowLive = row.kind === "work" && row.live && live;
    const rowWorking = rowLive && !showDetails ? freeWorking : null;
    const signature = JSON.stringify(row.kind === "entry" && row.entry.kind === "ask" ? [row, ...this.questionKey(row.entry.id)]
+    : row.kind === "entry" && row.entry.kind === "user" ? [rowShown(row, now), viewer, !viewer.guest && isMcpGuestEntry(row.entry) ? mcpAppNames.lookup(row.entry.author_name ?? "") : null]
     : row.kind === "suggestion" ? [row, this.suggestionBusy === row.suggestion.id, this.suggestionProblem?.id === row.suggestion.id ? this.suggestionProblem.message : null, this.topicsAvailable()]
     : row.kind === "work" ? [rowShown(row, now), rowLive, showDetails, rowWorking ? [rowWorking.tool ?? "", rowWorking.intent ?? ""] : null]
     : isAgentRow(row) ? agentRowSignature(row, this.agentMessageView(this.unfoldedRelays, hold))
@@ -5162,6 +5171,7 @@ class Detail {
   this.drawnReplies = drawnReplies;
   if (notify && drewReply) this.shownChanged();
   this.fitPromptBubbles();
+  if (!viewer.guest && drawn.some(row => row.kind === "entry" && isMcpGuestEntry(row.entry))) mcpAppNames.ensureLoaded();
   // Rows above the reader's place that this draw grew or shrank (an earlier reply streamed, a
   // window revealed or paged above) leave it where it was (keepChatPlace).
   this.watchChatRows();
@@ -5944,7 +5954,7 @@ class Detail {
    busy = true; clearTimeout(timer);
    const session = page?.session_id;
    try {
-    const next: TranscriptPage = JSON.parse(await Desk.reviewTranscript(this.token, review.run_id, topic, older ? "" : page?.after ?? "", older ? before! : "", older ? "" : before ?? ""));
+    const next: TranscriptPage = parseTranscriptPage(await Desk.reviewTranscript(this.token, review.run_id, topic, older ? "" : page?.after ?? "", older ? before! : "", older ? "" : before ?? ""));
     // herdrup #1121: a review's page carries its run id as session_id; never show another session's.
     if (next.session_id !== review.run_id) throw new Error("This server can't show a review's conversation.");
     if (!open || this.disposed || (older && (next.session_id !== session || page?.session_id !== session))) return;
@@ -6033,7 +6043,7 @@ class Detail {
    busy = true; clearTimeout(timer);
    const session = page?.session_id;
    try {
-    const next: TranscriptPage = JSON.parse(await Desk.chatTranscript(this.token, older ? "" : page?.after ?? "", older ? before! : "", id, older ? "" : before ?? ""));
+    const next: TranscriptPage = parseTranscriptPage(await Desk.chatTranscript(this.token, older ? "" : page?.after ?? "", older ? before! : "", id, older ? "" : before ?? ""));
     if (!open || this.disposed || (older && (next.session_id !== session || page?.session_id !== session))) return;
     const fromSkeleton = !!messages.querySelector(".sk-region");
     const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 8, height = messages.scrollHeight;
@@ -6566,11 +6576,15 @@ class Detail {
   if (row.kind === "job") return renderJobTimeline(row, (entry, title) => this.openNote(entry, title, "Background job", entry.title ?? ""));
   if (row.kind === "team") return renderHelperTeam(row, this.agentMessageView(unfolded, hold), !imageScope?.subagent, old);
   if (row.kind !== "entry") return renderAgentMessages(row, this.agentMessageView(unfolded, hold), old);
-  return this.renderEntry(row.entry, unfolded, imageScope);
+  return this.renderEntry(row.entry, unfolded, imageScope, hold);
  }
  /** Who reads this chat (ChatView.swift ChatViewer). */
  private viewer(): Viewer {
   return this.view?.guest ? { guest: true, me: this.view.guestSelf ?? "", owner: this.view.guestOwner ?? "" } : { guest: false };
+ }
+ /** Whose prompts sit on the right: a web owner reads their own chat, though through a grant. */
+ private promptReader(): Viewer {
+  return this.ownerScope === undefined ? this.viewer() : { guest: false };
  }
  private replyImageLoader(scope?: { topic: string; subagent: string; review: string }): ReplyImageLoader {
   const token = this.token;
@@ -6593,7 +6607,7 @@ class Detail {
    },
   };
  }
- renderEntry(entry: Entry, unfolded = this.unfoldedRelays, imageScope?: { topic: string; subagent: string; review: string }): HTMLElement {
+ renderEntry(entry: Entry, unfolded = this.unfoldedRelays, imageScope?: { topic: string; subagent: string; review: string }, hold?: AgentMessageView["hold"]): HTMLElement {
   if (entry.kind === "ask") return this.renderQuestion(entry, undefined, false, false);
   if (entry.kind === "note") return this.renderNote(entry);
   // A topic's or subagent's chat shows a suggestion without Start and Not now.
@@ -6631,24 +6645,35 @@ class Detail {
    const article = el("article", `chat-message ${entry.kind}`);
    let copied = entry.text ?? "";
    if (entry.kind === "user") {
-    // ChatView.promptBubble: whose prompt it was, above the bubble, when not the reader's own.
-    const byline = promptByline(this.viewer(), entry.author, entry.author_name);
-    if (byline) { article.classList.add("has-byline"); article.append(el("span", "chat-byline", byline)); }
+    const viewer = this.promptReader();
+    const sender = promptSender(viewer, entry, viewer.guest ? undefined : label => mcpAppNames.lookup(label));
     // A prompt with Gram files (GramAttachmentPrompt): its caption, then the files folded
     // under it, never herdr's download instructions.
     const sent = parseAttachmentPrompt(entry.text ?? "");
     const caption = sent ? sent.caption : entry.text ?? "";
     const comment = caption ? parseCommentPrompt(caption) : null;
-    if (!sent || caption) {
-     if (comment) {
-      article.append(renderCommentBubble(comment));
-     } else {
-      const bubble = el("div", "chat-user-text");
-      bubble.append(el("span", "chat-user-content", caption)); article.append(bubble);
-      this.promptLayoutDirty = true;
+    if (sender) {
+     renderGuestMessage(article, {
+      entry,
+      sender,
+      caption,
+      commentBubble: comment ? renderCommentBubble(comment) : null,
+      attachments: sent ? this.renderSentAttachments(sent.files) : null,
+      unfolded,
+      hold,
+     });
+    } else {
+     if (!sent || caption) {
+      if (comment) {
+       article.append(renderCommentBubble(comment));
+      } else {
+       const bubble = el("div", "chat-user-text");
+       bubble.append(el("span", "chat-user-content", caption)); article.append(bubble);
+       this.promptLayoutDirty = true;
+      }
      }
+     if (sent) article.append(this.renderSentAttachments(sent.files));
     }
-    if (sent) article.append(this.renderSentAttachments(sent.files));
     if (comment) copied = comment.caption;
     else if (sent) copied = caption;
    }

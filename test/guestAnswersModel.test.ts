@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, promptByline, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "../src/guestAnswersModel";
+import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "../src/guestAnswersModel";
 
 // herdrup f2df68b ChatView.swift (ChatAskCard) and GuestPaneView.swift (noteRow, showsMenuKeys).
 const single = (answerable: boolean, options = ["Yes", "No"], multi = false) =>
@@ -78,22 +78,5 @@ describe("web owner terminal", () => {
     expect(opensAgentDetails(true, "chat", false)).toBe(true);
     expect(opensAgentDetails(true, undefined, false)).toBe(false);
     expect(opensAgentDetails(true, undefined, true)).toBe(true);
-  });
-});
-
-// Owner report 2026-11-03: Chat did not say when a shared user sent a prompt. ChatView.swift's
-// byline names a prompt that is not the reader's own; herdr reports author and author_name.
-describe("prompt byline", () => {
-  test("the owner sees who of the guests wrote a prompt", () => {
-    expect(promptByline({ guest: false }, "guest", "nike")).toBe("nike · guest");
-    expect(promptByline({ guest: false }, "guest", undefined)).toBe("Guest · guest");
-    expect(promptByline({ guest: false }, "owner", undefined)).toBeNull();
-  });
-  test("a guest sees the owner's and other guests' prompts named, never their own", () => {
-    expect(promptByline(guest, "owner", undefined)).toBe("Jerry");
-    expect(promptByline(guest, undefined, undefined)).toBe("Jerry");
-    expect(promptByline(guest, "guest", "nike")).toBeNull();
-    expect(promptByline(guest, "guest", "jerry-2")).toBe("jerry-2 · guest");
-    expect(promptByline({ ...guest, owner: "" }, "owner", undefined)).toBeNull();
   });
 });

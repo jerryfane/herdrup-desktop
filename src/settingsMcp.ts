@@ -9,6 +9,7 @@ import type {
   MCPMachineGrantEditState,
 } from "./mygo";
 import { errorText } from "./errors";
+import { mcpAppNames } from "./guestMessage";
 import { isAndroidApp } from "./platform";
 import { showMcpEditAgentsDialog } from "./mcpConnect";
 import {
@@ -439,6 +440,7 @@ export class McpSettings {
       if (seq !== this.refreshSeq) return;
       this.connections = list;
       this.renderConnections();
+      mcpAppNames.markRefreshNeeded();
       if (list.length > 0 && this.api.mcpConnectionGrantCounts) {
         void this.api.mcpConnectionGrantCounts().then(counts => {
           if (seq !== this.refreshSeq) return;

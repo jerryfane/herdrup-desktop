@@ -207,9 +207,11 @@
 .chat-day strong { font-weight: 600; }
 .chat-message { font-size: calc(16px * var(--chat-text-scale, 1)); }
 .chat-message.user { display: flex; justify-content: flex-end; padding-left: 40px; }
-/* ChatView.promptBubble's byline: a trailing VStack, 4 pt apart; 12 pt medium, textFaint, 6 pt in. */
-.chat-message.user.has-byline, .chat-message.user.chat-outgoing, .chat-message.user:has(.chat-attachments) { flex-direction: column; align-items: flex-end; gap: 4px; }
-.chat-byline { padding-right: 6px; color: var(--color-text-faint); font: 500 calc(12px * var(--chat-text-scale, 1))/var(--leading-app) var(--font-app); }
+.chat-message.user.chat-outgoing, .chat-message.user:has(.chat-attachments):not(.chat-guest-row) { flex-direction: column; align-items: flex-end; gap: 4px; }
+.chat-message.user.chat-guest-row { justify-content: flex-start; align-items: flex-end; gap: 8px; padding-left: 0; }
+.chat-message.user.chat-guest-row .chat-attachments { align-items: flex-start; }
+.chat-message.user.chat-guest-row .chat-attachments-strip { justify-content: flex-start; }
+.chat-message.user.chat-guest-row .chat-attachments-status { text-align: left; }
 /* A handover between the Inbox and a topic (chatRelay.ts, iOS ChatRelayView): the agent's text on
    the left, no card or colour, under "From Inbox" / "From topic …" (12 pt, textFaint, 4 pt
    above), its body folded at six of the markdown's paragraph lines, then Show all. */
@@ -256,12 +258,16 @@
 .chat-comment-details-list dd { margin: 0; color: var(--color-text-dim); font-family: var(--font-machine); font-size: calc(11.5px * var(--chat-text-scale, 1)); overflow-wrap: anywhere; }
 /* Prompt history's Open & Jump-to-previous-mine: the target prompt pulses with a brand ring
    after scroll lands; still under reduced motion, nothing. */
-.chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: chat-prompt-found 1.6s ease-out; }
+.chat-message.user.found > :is(.chat-user-text, .chat-attachments),
+.chat-message.user.found .chat-guest-bubble { animation: chat-prompt-found 1.6s ease-out; }
 @keyframes chat-prompt-found {
   0% { box-shadow: 0 0 0 2.5px var(--color-brand); }
   100% { box-shadow: 0 0 0 2.5px transparent; }
 }
-@media (prefers-reduced-motion: reduce) { .chat-message.user.found > :is(.chat-user-text, .chat-attachments) { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-message.user.found > :is(.chat-user-text, .chat-attachments),
+  .chat-message.user.found .chat-guest-bubble { animation: none; }
+}
 /* 7B: Right-aligned single-row attachment strip under user prompt bubbles, with +N overflow
    expanding into a wrapped grid. Neutral 1px hairline cards, no decorative colour. */
 .chat-attachments { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 100%; }
