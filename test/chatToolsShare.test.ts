@@ -357,7 +357,7 @@ test("top Share surfaces read/size failures as an alert without sharing raw path
  });
 
  setChatFileSource({
-  async stat() { return { size: 50 * 1024 * 1024, mime: "image/png", version: "v1" }; },
+  async stat() { return { size: 101 * 1024 * 1024, mime: "image/png", version: "v1" }; },
   async readRange() { throw new Error("should not read oversized file"); },
  });
 
@@ -386,7 +386,7 @@ test("top Share surfaces read/size failures as an alert without sharing raw path
    paneId: "p1",
    hostId: "h1",
    viewToken: "t1",
-   size: 50 * 1024 * 1024,
+   size: 101 * 1024 * 1024,
   });
   tools.openChatFile(oversized);
   findAll(tools.element, 'button[aria-label="Share"]')[0]!.click();
@@ -395,9 +395,9 @@ test("top Share surfaces read/size failures as an alert without sharing raw path
   expect(shareCalls).toHaveLength(0);
   expect(clipboardWrites).toHaveLength(0);
   const alerts = doc.body.all().filter(n => n.getAttribute("role") === "alert" && n.shown()).map(n => n.text());
-  expect(alerts.some(text => text.includes("larger than the 10.0 MB viewer limit"))).toBe(true);
+  expect(alerts.some(text => text.includes("too large to save or share here. The limit is 100.0 MB."))).toBe(true);
 
-  // Direct shareChatFile also enforces FILE_SIZE_LIMITS on pre-loaded bytes and secret titles.
+  // Direct shareChatFile also refuses secret titles.
   const secretTitleFile = chatFileFromPath("/workspace/out/safe.txt", { title: ".env" });
   await expect(shareChatFile(secretTitleFile, new Uint8Array([1, 2, 3]))).rejects.toThrow("Secret files cannot be shared.");
   tools.dispose();

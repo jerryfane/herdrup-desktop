@@ -8,7 +8,7 @@ import { captureNativeCommentCrop, getActiveCommentSender } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
   FILE_SIZE_LIMITS,
-  formatFileSize,
+  FileSizeLimitError,
   getChatFileSource,
   isRangeUnsupportedError,
   loadFileBytes,
@@ -296,7 +296,7 @@ export async function openPdfDocument(
   }
 
   if (canRange && statSize > maxBytes) {
-    throw new Error(`This file (${formatFileSize(statSize)}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+    throw new FileSizeLimitError(maxBytes, statSize);
   }
 
   if (canRange && statSize > 1024 * 1024 && typeof pdfjs.PDFDataRangeTransport === "function") {
@@ -345,7 +345,7 @@ export async function openPdfDocument(
     throw err;
   });
   if (loaded.bytes.length > maxBytes || loaded.size > maxBytes) {
-    throw new Error(`This file (${formatFileSize(Math.max(loaded.bytes.length, loaded.size))}) is larger than the ${formatFileSize(maxBytes)} viewer limit.`);
+    throw new FileSizeLimitError(maxBytes, Math.max(loaded.bytes.length, loaded.size));
   }
   const copy = new Uint8Array(loaded.bytes.length);
   copy.set(loaded.bytes);

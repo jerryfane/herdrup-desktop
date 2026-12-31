@@ -19,11 +19,12 @@ import {
   RANGE_CHUNK_BYTES,
   readFullViaRanges,
   readRangePrefix,
+  SAVE_SIZE_LIMIT,
   saveChatFile,
   shareChatFile,
   toBlobPart,
 } from "./chatFileReader";
-import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage } from "./chatFilePolicy";
+import { FILE_MISSING, FILE_NOT_FOUND, fileAccessMessage, isOverPreviewLimit } from "./chatFilePolicy";
 import { openInteractivePageViewer } from "./interactivePageViewer";
 import type { PageAssetFetcher } from "./web/pageSandbox";
 import { attachImageZoom } from "./imageZoom";
@@ -117,17 +118,27 @@ function makeFileActions(
   file: ChatFile,
   getData: () => Uint8Array | Blob | undefined,
 ): { onSave: () => void; onShare: () => void } {
+  let running = false;
+  const run = async (action: typeof saveChatFile, failed: string) => {
+    if (running) return;
+    running = true;
+    // A large file takes a while to arrive; only an error view has a place to say so.
+    const note = container.querySelector<HTMLElement>(".cf-state-note");
+    if (note) note.hidden = true;
+    try {
+      await action(file, getData(), (loaded, total) => {
+        if (note && total > 0) showStateNote(container, `Getting the file: ${Math.floor(loaded / total * 100)}%`);
+      });
+      if (note) note.hidden = true;
+    } catch (err) {
+      showStateNote(container, `${failed}: ${errorText(err)}`);
+    } finally {
+      running = false;
+    }
+  };
   return {
-    onSave: () => {
-      void saveChatFile(file, getData()).catch(err => {
-        showStateNote(container, `Save failed: ${errorText(err)}`);
-      });
-    },
-    onShare: () => {
-      void shareChatFile(file, getData()).catch(err => {
-        showStateNote(container, `Share failed: ${errorText(err)}`);
-      });
-    },
+    onSave: () => { void run(saveChatFile, "Save failed"); },
+    onShare: () => { void run(shareChatFile, "Share failed"); },
   };
 }
 
@@ -145,6 +156,20 @@ export function renderViewerError(
   }
   if (reason === FILE_NOT_FOUND) {
     renderMessageState(container, "", FILE_MISSING, undefined, undefined, actions.onRetry);
+    return;
+  }
+  // Trying again cannot help here, and Save and Share are offered only where they work.
+  if (err instanceof FileSizeLimitError) {
+    const file = `This file${err.size === undefined ? "" : ` (${formatFileSize(err.size)})`}`;
+    if (err.size !== undefined && err.size <= SAVE_SIZE_LIMIT) {
+      renderMessageState(container, "", `${file} is too large to show here. The limit is ${formatFileSize(err.limit)}. You can still save it.`, actions.onSave, actions.onShare);
+    } else {
+      renderMessageState(container, "", `${file} is too large to show or save here. The limit is ${formatFileSize(err.limit)}.`);
+    }
+    return;
+  }
+  if (isOverPreviewLimit(reason)) {
+    renderMessageState(container, "", `${reason} It can’t be saved from here either.`);
     return;
   }
   renderMessageState(
@@ -733,7 +758,17 @@ function createMediaViewer(file: ChatFile, isVideo: boolean): ChatFileViewer {
     broken = false;
     if (isVideo && Boolean((globalThis as { herdrupInlineVideoUnsafe?: unknown }).herdrupInlineVideoUnsafe)) {
       broken = true;
-      renderViewerError(root, "This video cannot be played in this window. You can still save it.", null, { onSave, onShare });
+      renderMessageState(root, "", "Loading video…");
+      notify();
+      let reason: unknown = null;
+      try {
+        const { size } = await getChatFileSource().stat(file, abort.signal);
+        if (size > SAVE_SIZE_LIMIT) reason = new FileSizeLimitError(SAVE_SIZE_LIMIT, size);
+      } catch (err) {
+        if (!isRangeUnsupportedError(err)) reason = err;
+      }
+      if (disposed || seq !== loadSeq) return;
+      renderViewerError(root, "This video cannot be played in this window. You can still save it.", reason, { onSave, onShare });
       notify();
       return;
     }
