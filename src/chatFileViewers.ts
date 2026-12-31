@@ -8,8 +8,8 @@ import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./ch
 import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
-  chatFileIsThere,
   FileSizeLimitError,
+  findChatFile,
   formatFileSize,
   getActiveChatFileToken,
   getCachedFileBytes,
@@ -1209,7 +1209,42 @@ function createTextViewer(file: ChatFile): ChatFileViewer {
 
 // ---- Archive & Unsupported fallback viewer ----
 
+/** For a file that can only be saved: whether it is there, and can be saved, is asked before anything is offered. */
+function createSaveOnlyViewer(file: ChatFile, cls: string, title: string, message: (size: number) => string): ChatFileViewer {
+  const root = el("div", `cf-viewer ${cls}`);
+  let disposed = false;
+  let loadSeq = 0;
+  const { onSave, onShare } = makeFileActions(root, file, () => getCachedFileBytes(file)?.bytes);
+
+  const load = async () => {
+    const seq = ++loadSeq;
+    renderMessageState(root, "", "Opening file…");
+    try {
+      const found = await findChatFile(file);
+      if (disposed || seq !== loadSeq) return;
+      if (found.size > SAVE_SIZE_LIMIT) throw new FileSizeLimitError(SAVE_SIZE_LIMIT, found.size);
+      renderMessageState(root, title, message(found.size), onSave, onShare);
+    } catch (err) {
+      if (disposed || seq !== loadSeq) return;
+      renderViewerError(root, "This file could not be opened. You can still save it.", err, { onRetry: () => { void load(); }, onSave, onShare });
+    }
+  };
+  void load();
+
+  return {
+    element: root,
+    controls: () => [],
+    onControlsChanged() {},
+    dispose() { disposed = true; root.replaceChildren(); },
+  };
+}
+
 function createArchiveViewer(file: ChatFile): ChatFileViewer {
+  if (!file.path.toLowerCase().endsWith(".zip") && file.mime !== "application/zip") {
+    return createSaveOnlyViewer(file, "cf-viewer--archive", file.title || "Archive",
+      () => "This archive cannot be previewed here. Save it to open it on your device.");
+  }
+
   const root = el("div", "cf-viewer cf-viewer--archive");
   const listeners = new Set<() => void>();
   const notify = () => { for (const cb of listeners) cb(); };
@@ -1220,22 +1255,6 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
   let loadedBytes: Uint8Array | undefined;
 
   const { onSave, onShare } = makeFileActions(root, file, () => loadedBytes);
-
-  if (!file.path.toLowerCase().endsWith(".zip") && file.mime !== "application/zip") {
-    renderMessageState(
-      root,
-      file.title || "Archive",
-      "This archive cannot be previewed here. Save it to open it on your device.",
-      onSave,
-      onShare,
-    );
-    return {
-      element: root,
-      controls: () => [],
-      onControlsChanged(cb) { listeners.add(cb); },
-      dispose() { listeners.clear(); root.replaceChildren(); },
-    };
-  }
 
   const loadArchive = async () => {
     if (disposed) return;
@@ -1295,27 +1314,8 @@ function createArchiveViewer(file: ChatFile): ChatFileViewer {
 }
 
 function createFallbackViewer(file: ChatFile): ChatFileViewer {
-  const root = el("div", "cf-viewer cf-viewer--other");
-  const listeners = new Set<() => void>();
-  const { onSave, onShare } = makeFileActions(root, file, () => undefined);
-
-  const sizeStr = formatFileSize(file.size);
-  const msg = sizeStr
-    ? `This file (${sizeStr}) can't be viewed here. Save or share it to open it in another app.`
-    : "This file can't be viewed here. Save or share it to open it in another app.";
-  const showFile = () => renderMessageState(root, file.title || "File", msg, onSave, onShare);
-  const askAgain = () => {
-    chatFileIsThere(file).then(there => { if (there) showFile(); }, err => showStateNote(root, errorText(err)));
-  };
-  if (file.exists) showFile();
-  else renderMessageState(root, "", FILE_MISSING, undefined, undefined, askAgain);
-
-  return {
-    element: root,
-    controls: () => [],
-    onControlsChanged(cb) { listeners.add(cb); },
-    dispose() { listeners.clear(); root.replaceChildren(); },
-  };
+  return createSaveOnlyViewer(file, "cf-viewer--other", file.title || "File",
+    size => `${thisFile(size)} can't be viewed here. Save or share it to open it in another app.`);
 }
 
 // ---- Public seam entry points ----

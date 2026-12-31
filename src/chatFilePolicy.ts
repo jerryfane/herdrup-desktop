@@ -12,6 +12,7 @@ const accessMessages = new Map([
   ["Sensitive or secret files cannot be previewed.", "HerdrUp can’t open, save or share sensitive files."],
   ["Symbolic link escapes the agent working directory.", "This link points outside the agent’s workspace. HerdrUp can’t open, save or share it."],
   ["Symbolic links cannot be previewed.", "HerdrUp can’t open, save or share symbolic links."],
+  ["This file type is not supported for preview.", "HerdrUp can’t open, save or share this type of file."],
 ]);
 
 export function fileAccessMessage(message: string): string | undefined {
