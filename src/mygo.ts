@@ -3350,7 +3350,8 @@ export const Desk = {
    * MCPConnectListAgents lists active agents grouped by owner saved machines and
    * machines reached through a saved hub. Saved machines that are offline or need
    * a herdr update, and inner machines with agents whose herdr is too old, are
-   * returned with an empty agent list and Unavailable set.
+   * returned with an empty agent list and Unavailable set. A machine reached in
+   * several ways is listed once, by a way that works, the direct one first.
    */
   mcpConnectListAgents: bind<[], MCPConnectMachineAgents[]>("Desk.MCPConnectListAgents", () => []),
   /**

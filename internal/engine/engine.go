@@ -472,21 +472,6 @@ func (c *Client) CachedMCPGrants() bool {
 	return c.probed && c.mcpGrants
 }
 
-// SupportsMCPGrants reports whether the server advertises
-// capabilities.mcp_grants, probing with Ping once if not yet probed.
-func (c *Client) SupportsMCPGrants(ctx context.Context) bool {
-	c.mu.Lock()
-	probed, ok := c.probed, c.mcpGrants
-	c.mu.Unlock()
-	if probed {
-		return ok
-	}
-	if _, err := c.Ping(ctx); err != nil {
-		return false
-	}
-	return c.CachedMCPGrants()
-}
-
 // CachedSiteProxy reports whether the last successful Ping advertised
 // capabilities.site_proxy (not yet in the pinned schema).
 func (c *Client) CachedSiteProxy() bool {

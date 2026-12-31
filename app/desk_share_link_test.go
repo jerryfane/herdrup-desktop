@@ -132,6 +132,7 @@ func setupShare(t *testing.T) *shareFixture {
 			return original(method, raw)
 		}
 	})
+	d.accountSync.background.Wait() // it reads d.account
 	f.desk = d
 	id := d.Board().MachineID
 	account, _ := setupMCPTestDesk(t, nil, map[string]*fakeMCPTransport{id: f.mcp}, f.gateway.ServeHTTP)

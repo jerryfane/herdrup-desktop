@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/account"
+	"github.com/jerryfane/herdrup-desktop/internal/engine"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
@@ -395,21 +396,17 @@ func (d *Desk) createMCPInvite(ctx context.Context, name, from string, target sh
 }
 
 func (d *Desk) createShareGrant(ctx context.Context, machine Machine, target shareLinkTarget, params herdrapi.McpGrantCreateParams) (herdrapi.ResponseResultMcpGrantCreated, error) {
-	var none herdrapi.ResponseResultMcpGrantCreated
-	ctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-	defer cancel()
-	client, done, err := d.mcpClient(ctx, machine)
-	if err != nil {
-		return none, err
-	}
-	defer done()
-	if !client.SupportsMCPGrants(ctx) {
+	var none, grant herdrapi.ResponseResultMcpGrantCreated
+	err := d.withMCPClient(ctx, machine, func(ctx context.Context, client *engine.Client) (err error) {
+		grant, err = client.MCPGrantCreate(ctx, params)
+		return err
+	})
+	if errors.Is(err, errMCPHerdrTooOld) {
 		if target.inner != "" {
 			return none, shareReasonUpdate(inviteLabel(machine))
 		}
 		return none, shareReasonOldHerdr
 	}
-	grant, err := client.MCPGrantCreate(ctx, params)
 	if target.inner != "" && herdrLacksMethod(err) {
 		return none, shareReasonUpdate(target.label)
 	}
