@@ -261,6 +261,10 @@ export class ChatTools {
  private readonly preview = part("section", "tool-pane");
  private readonly panels: Record<Exclude<ChatToolName, "browser">, HTMLElement>;
  private readonly floatBar = part("div", "panel-float-controls");
+ /** While its bar is pressed, a viewer's new controls wait: the press would meet nothing. */
+ private barPressed = false;
+ private barWaits = false;
+ private barRelease?: ReturnType<typeof setTimeout>;
  private readonly files: ChatToolFiles;
  private readonly prompts: ChatToolPrompts;
  private readonly removeDivider: () => void;
@@ -365,6 +369,8 @@ export class ChatTools {
   this.floatBar.setAttribute("role", "toolbar");
   this.floatBar.setAttribute("aria-label", "Item controls");
   this.floatBar.hidden = true;
+  this.floatBar.addEventListener("pointerdown", () => this.holdBar());
+  this.floatBar.addEventListener("click", () => this.releaseBar());
 
   this.panels.terminal.append(actions.terminalView.element);
   this.files = new ChatToolFiles(view, source => void this.read(source.name, source));
@@ -659,7 +665,8 @@ export class ChatTools {
     const hasTopShare = !!this.header.querySelector('button[aria-label="Share"]');
     const wantTopShare = viewer.controls().length > 0;
     if (hasTopShare !== wantTopShare) this.renderHeader();
-    this.renderFloatingControls();
+    if (this.barPressed) this.barWaits = true;
+    else this.renderFloatingControls();
    }
   });
  }
@@ -1744,7 +1751,28 @@ export class ChatTools {
   return b;
  }
 
+ private holdBar() {
+  clearTimeout(this.barRelease);
+  this.barPressed = true;
+  const up = () => {
+   document.removeEventListener("pointerup", up, true);
+   document.removeEventListener("pointercancel", up, true);
+   // The click follows a moment after the finger is up; a drag or scroll has none.
+   clearTimeout(this.barRelease);
+   this.barRelease = setTimeout(() => this.releaseBar(), 300);
+  };
+  document.addEventListener("pointerup", up, true);
+  document.addEventListener("pointercancel", up, true);
+ }
+
+ private releaseBar() {
+  clearTimeout(this.barRelease);
+  this.barPressed = false;
+  if (this.barWaits) this.renderFloatingControls();
+ }
+
  private renderFloatingControls() {
+  this.barWaits = false;
   const active = this.openTabs.find(t => t.id === this.activeId);
   if (!active) {
    this.floatBar.hidden = true;
@@ -1796,8 +1824,11 @@ export class ChatTools {
    this.floatBar.hidden = true;
    this.floatBar.replaceChildren();
   } else {
+   const at = document.activeElement as HTMLElement | null;
+   const focused = at && this.floatBar.contains(at) ? at.dataset.controlId : undefined;
    this.floatBar.replaceChildren(...items);
    this.floatBar.hidden = false;
+   if (focused) items.find(item => item.dataset.controlId === focused)?.focus({ preventScroll: true });
   }
  }
 
