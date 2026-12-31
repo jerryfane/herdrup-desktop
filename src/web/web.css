@@ -18,6 +18,9 @@
 .web-welcome:has(> .web-bind-choice) { overflow-y: auto; align-items: flex-start; }
 .web-bind-choice { align-items: stretch; width: 100%; margin: auto; box-sizing: border-box; }
 .web-bind-choice .guest-hero { margin: 0; font-size: 20px; }
+/* The welcome card is the card; the guest's details are its lines. */
+.web-bind-choice .guest-card { border: 0; background: none; }
+.web-bind-choice .guest-key-value { padding-inline: 0; }
 .web-welcome-card.web-bind-choice p.guest-note, .web-welcome-card.web-bind-choice p.guest-choice-label { font-size: 13px; }
 
 /* A phone (the invite's main use): one column, as the iPhone app's stack. The list fills the
