@@ -6088,6 +6088,16 @@ describe("sign-in", () => {
   expect(args("AgentSigninSubmit")).toHaveLength(1);
   expect(card().text()).toContain("GitHub Enterprise domain");
  });
+
+ test("another AI's text question is shown, and Continue works with an empty field", async () => {
+  const question = { id: "s5", provider: "cerebras", state: "waiting", input: { kind: "text", prompt: "Account ID" } };
+  await open({ "Desk.AgentSigninStatus": () => question, "Desk.AgentSigninSubmit": () => ({ ...question, state: "working", input: undefined }) });
+  expect(args("AgentSigninSubmit")).toEqual([]);
+  expect(card().text()).toContain("Account ID");
+  expect(card().all().find(n => n.tagName === "input")).toBeDefined();
+  await press("Continue");
+  expect(args("AgentSigninSubmit")).toEqual([["s5", ""]]);
+ });
 });
 
 // "/" in the chat (slashCommands.ts, herdr#1321), on the page that holds it.
