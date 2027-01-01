@@ -19,6 +19,10 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
+// mcpAddsWait bounds the wait for another add, or for the cleanup, which can
+// take minutes when machines are offline.
+const mcpAddsWait = 10 * time.Second
+
 var errMCPConnectionEnded = errors.New("This connection has ended. Connect the AI app again.")
 
 // mcpAddRecord is a machine whose grant for a connection may exist while the
@@ -30,6 +34,9 @@ type mcpAddRecord struct {
 	CID       string `json:"cid"`
 	DevicePub string `json:"devicePub"`
 	Machine   string `json:"machine"` // saved, or hub/inner
+	// GrantID is empty until the grant is known to exist. Once set, no other
+	// grant of the key is this add's: another device may have made that one.
+	GrantID string `json:"grantId,omitempty"`
 }
 
 func (d *Desk) mcpAddsPath() string { return filepath.Join(d.dir, "mcp-adds.json") }
@@ -56,6 +63,12 @@ func (d *Desk) writeMCPAdds(records []mcpAddRecord) error {
 		return err
 	}
 	return writeFileAtomic(d.mcpAddsPath(), raw)
+}
+
+func (d *Desk) lockMCPAdds(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, mcpAddsWait)
+	defer cancel()
+	return d.mcpAddsMu.LockCtx(ctx)
 }
 
 // MCPConnectionAddMachines shares agents of more machines with a connection its
@@ -85,7 +98,9 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 		return errors.New("Sign in to HerdrUp in Settings first.")
 	}
 
-	d.mcpAddsMu.Lock()
+	if !d.lockMCPAdds(ctx) {
+		return errors.New("An earlier change to your AI apps is still being finished. Try again in a moment.")
+	}
 	defer d.mcpAddsMu.Unlock()
 	conns, err := d.mcpConnections(ctx)
 	if err != nil {
@@ -127,7 +142,13 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 	if err := d.writeMCPAdds(records); err != nil {
 		return err
 	}
-	_, added, err := d.createMCPGrants(ctx, chosen, conn.Label, devicePub)
+	created, added, err := d.createMCPGrants(ctx, chosen, conn.Label, devicePub)
+	for i, c := range created {
+		records[before+i].GrantID = c.grantID
+	}
+	if err == nil {
+		err = d.writeMCPAdds(records)
+	}
 	if err == nil {
 		for i := range added {
 			if j := slices.IndexFunc(conn.Machines, func(m MCPConnectionMachine) bool { return m.HostID == added[i].HostID }); j >= 0 {
@@ -136,15 +157,18 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 		}
 		var answered bool
 		answered, err = d.postMCPMachines(ctx, cid, added)
-		if !answered {
-			// The gateway may have added them: only its list tells.
-			if conns, err = d.mcpConnections(ctx); err != nil {
-				return fmt.Errorf("%w. It is not known yet whether the machines were added. Open AI apps again to see", err)
-			}
-			err = errors.New("The gateway couldn't add the machines. Try again in a moment.")
-			if j := slices.IndexFunc(conns, func(c MCPConnection) bool { return c.CID == cid }); j >= 0 &&
-				slices.ContainsFunc(conns[j].Machines, func(m MCPConnectionMachine) bool { return m.GrantID == added[0].GrantID }) {
+		if !answered || err != nil {
+			// The gateway may have added them, also when it refused the second
+			// time: only its list tells.
+			conns, listErr := d.mcpConnections(ctx)
+			switch {
+			case listErr == nil && mcpGrantInUse(conns, added[0].GrantID):
 				err = nil
+			case answered: // refused
+			case listErr != nil:
+				return fmt.Errorf("%w. It is not known yet whether the machines were added. Open AI apps again to see", listErr)
+			default:
+				err = errors.New("The gateway couldn't add the machines. Try again in a moment.")
 			}
 		}
 	}
@@ -154,7 +178,7 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 		}
 		return nil
 	}
-	kept, undoErr := d.undoMCPAdds(context.WithoutCancel(ctx), records[before:], st.Machines, conns)
+	kept, undoErr := d.undoMCPAdds(context.WithoutCancel(ctx), records[before:], st.Machines)
 	if writeErr := d.writeMCPAdds(append(records[:before:before], kept...)); writeErr != nil {
 		log.Printf("mcp-connect: forget undone machines: %v", writeErr)
 	}
@@ -164,6 +188,11 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 // uses reports whether g is live and one of the connection's own.
 func (c MCPConnection) uses(g herdrapi.McpGrantInfo) bool {
 	return slices.ContainsFunc(c.Machines, func(m MCPConnectionMachine) bool { return m.GrantID == g.GrantID })
+}
+
+// mcpGrantInUse reports whether one of conns has the grant.
+func mcpGrantInUse(conns []MCPConnection, grantID string) bool {
+	return slices.ContainsFunc(conns, func(c MCPConnection) bool { return c.uses(herdrapi.McpGrantInfo{GrantID: grantID}) })
 }
 
 // mcpGrantsOf lists the live grants of one device key on a machine.
@@ -216,9 +245,9 @@ func mcpMachinesError(status int, raw []byte) error {
 	return mcpGatewayError(status, raw)
 }
 
-// undoMCPAdds revokes the grants of records that none of conns uses, and returns
-// the records whose machine could not be asked, with why.
-func (d *Desk) undoMCPAdds(ctx context.Context, records []mcpAddRecord, saved []Machine, conns []MCPConnection) (kept []mcpAddRecord, err error) {
+// undoMCPAdds revokes the grants of records that no connection uses, and returns
+// the records that could not be settled yet, with why.
+func (d *Desk) undoMCPAdds(ctx context.Context, records []mcpAddRecord, saved []Machine) (kept []mcpAddRecord, err error) {
 	var failed []string
 	for _, r := range records {
 		hubID, innerID, _ := parseMCPMachineID(r.Machine)
@@ -227,13 +256,21 @@ func (d *Desk) undoMCPAdds(ctx context.Context, records []mcpAddRecord, saved []
 			kept = append(kept, r) // until it is saved again
 			continue
 		}
-		conn := slices.IndexFunc(conns, func(c MCPConnection) bool { return c.CID == r.CID })
 		grants, err := d.mcpGrantsOf(ctx, saved[i], innerID, r.DevicePub)
-		for _, g := range grants {
-			if conn >= 0 && conns[conn].uses(g) {
-				continue
+		if r.GrantID != "" {
+			grants = slices.DeleteFunc(grants, func(g herdrapi.McpGrantInfo) bool { return g.GrantID != r.GrantID })
+		}
+		if err == nil && len(grants) > 0 {
+			// Listed after the grants: an older list may miss one in use by now.
+			var conns []MCPConnection
+			conns, err = d.mcpConnectionsOf(ctx, r.Account)
+			if err == nil {
+				for _, g := range grants {
+					if !mcpGrantInUse(conns, g.GrantID) {
+						err = errors.Join(err, d.revokeCreatedMCPGrants(ctx, []createdMCPGrant{{machine: saved[i], innerID: innerID, grantID: g.GrantID}}))
+					}
+				}
 			}
-			err = errors.Join(err, d.revokeCreatedMCPGrants(ctx, []createdMCPGrant{{machine: saved[i], innerID: innerID, grantID: g.GrantID}}))
 		}
 		if err != nil {
 			log.Printf("mcp-connect: undo adding %s: %v", r.Machine, err)
@@ -251,10 +288,23 @@ func (d *Desk) undoMCPAdds(ctx context.Context, records []mcpAddRecord, saved []
 	return kept, err
 }
 
+// mcpConnectionsOf lists the connections of account, and fails when another one
+// is signed in by now: its list says nothing about the grants of account.
+func (d *Desk) mcpConnectionsOf(ctx context.Context, account string) ([]MCPConnection, error) {
+	conns, err := d.mcpConnections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cur, err := d.account.Current(); err != nil || cur == nil || cur.AccountID != account {
+		return nil, errors.New("the account changed")
+	}
+	return conns, nil
+}
+
 // settleMCPAdds cleans up after adds this app did not finish.
 func (d *Desk) settleMCPAdds() {
-	if !d.mcpAddsMu.TryLock() {
-		return // an add is running
+	if !d.lockMCPAdds(context.Background()) {
+		return // an add or another cleanup is running
 	}
 	defer d.mcpAddsMu.Unlock()
 	records, err := d.readMCPAdds()
@@ -268,11 +318,6 @@ func (d *Desk) settleMCPAdds() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	// Listed anew: an add may have ended since the caller's list.
-	conns, err := d.mcpConnections(ctx)
-	if err != nil {
-		return
-	}
 	d.storeMu.Lock()
 	st, err := d.load()
 	d.storeMu.Unlock()
@@ -287,7 +332,7 @@ func (d *Desk) settleMCPAdds() {
 			others = append(others, r)
 		}
 	}
-	kept, _ := d.undoMCPAdds(ctx, mine, st.Machines, conns)
+	kept, _ := d.undoMCPAdds(ctx, mine, st.Machines)
 	if len(kept) == len(mine) {
 		return
 	}
