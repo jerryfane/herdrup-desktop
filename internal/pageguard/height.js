@@ -4,22 +4,23 @@
 //
 // `height` never drops below the frame, as apps up to 0.1.2-preview.115 expect.
 // Once the page has loaded, `content` is its real height, also in a taller frame.
-// `resized` marks a change that came right after the frame itself was resized,
-// so that the app does not chase a page that follows its frame.
+// Every new height of the frame is answered, also when the page stays as it is.
+// `resized` marks such an answer, and what else changes right after it.
 function __herdrupReportHeight(send) {
   var last = "";
   var frame = window.innerHeight;
   var resizedAt = -Infinity;
 
   // The lowest edge inside el, without what a closed fold holds. A fixed part
-  // needs room for itself only, wherever it stands.
+  // needs room for itself only, wherever it and what is in it stand.
   function lowest(el, low) {
     for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
       var style = getComputedStyle(c);
       if (style.display === "none") continue;
       var box = c.getBoundingClientRect();
-      low = Math.max(low, style.position === "fixed" ? box.height : box.bottom);
-      if (style.overflowY === "visible") low = lowest(c, low);
+      var fixed = style.position === "fixed";
+      low = Math.max(low, fixed ? box.height : box.bottom);
+      if (!fixed && style.overflowY === "visible") low = lowest(c, low);
     }
     return low;
   }
@@ -51,6 +52,11 @@ function __herdrupReportHeight(send) {
 
   function report() {
     try {
+      // Seen here, not at the `resize` event: a ResizeObserver can report before it.
+      if (window.innerHeight !== frame) {
+        frame = window.innerHeight;
+        resizedAt = performance.now();
+      }
       var root = document.documentElement;
       var body = document.body;
       var full = Math.max(root ? root.scrollHeight : 0, body ? body.scrollHeight : 0);
@@ -60,19 +66,14 @@ function __herdrupReportHeight(send) {
         message.content = contentHeight(root, body, full);
         message.resized = performance.now() - resizedAt < 100;
       }
-      var key = full + "/" + message.content;
+      var key = full + "/" + message.content + "/" + frame;
       if (key === last) return;
       last = key;
       send(message);
     } catch (_) {}
   }
 
-  window.addEventListener("resize", function () {
-    if (window.innerHeight === frame) return;
-    frame = window.innerHeight;
-    resizedAt = performance.now();
-    report();
-  });
+  window.addEventListener("resize", report);
   window.addEventListener("load", report);
   window.addEventListener("DOMContentLoaded", function () {
     report();
