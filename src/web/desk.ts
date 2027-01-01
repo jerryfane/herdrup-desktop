@@ -8,7 +8,7 @@ import topicsRetrySeconds from "../../app/topics_retry.json";
 import { DOCUMENT_SIZE_LIMITS, overPreviewLimit, READ_ERRORS } from "../chatFilePolicy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
- Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
+ Access as PageAccess, AgentFileItem, AgentFilesResult, AgentSignin, AgentSigninProvider, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, ResponseResultAgentCommandRun, ResponseResultAgentCommands, TabHandle,
  GuestShareDetails, PaneMenuOptions, PaneStreamFrame, SyncedShare, TerminalHistoryPage, TopicSendReply, TopicsUpdate,
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
@@ -781,6 +781,33 @@ export function createGuestDesk(env: DeskEnv) {
   return signal ? AbortSignal.any([v.life.signal, signal]) : v.life.signal;
  }
 
+ /** desk_agent_commands.go commandView: only the owner's view of the link's own agent takes commands. */
+ function commandView(token: string) {
+  const v = viewOf(token);
+  if (!v.active.owner || !v.shareDetails) throw new Error("Commands aren't available for this agent.");
+  return v;
+ }
+
+ /** desk_agent_signin.go signinView: as commandView, and only with terminal access. */
+ function signinView(token: string) {
+  const v = viewOf(token);
+  if (!v.active.owner || !v.shareDetails || v.active.transport.scope !== "terminal") throw new Error("You can't sign in to this agent here.");
+  return v;
+ }
+
+ /** A sign-in call; a start takes up to 20 s (desk_agent_signin.go agentSigninTimeout). */
+ function signinCall<T>(v: MountedView, method: string, params: object, tag: string): Promise<T> {
+  return v.active.client.call<T>(method, { target: viewTarget(v), ...params }, tag, "agent_signin", within(v, AbortSignal.timeout(30_000)));
+ }
+
+ async function signin(token: string, method: string, params: object): Promise<AgentSignin | null> {
+  const v = signinView(token);
+  const { signin } = await signinCall<{ signin?: AgentSignin }>(v, method, params, "agent_signin");
+  // The list says when the agent is ready again; its own turn is up to 15 s away.
+  if (signin?.state === "done") v.active.kick();
+  return signin ?? null;
+ }
+
  /** desk_interaction.go transcript: one agent.transcript page of the conversation (the Inbox's, a
   *  topic's, a subagent's or a gitmoot review's, the review's within the topic it was requested
   *  from) and its cursors; held_from goes with after (herdr #430). The
@@ -1500,6 +1527,7 @@ export function createGuestDesk(env: DeskEnv) {
    const view: AgentView = {
     token, paneID: agent.pane_id ?? "", name, harness, heading: parts.join(" · "), group: group.key, status: group.label,
     ...(agent.status_since_unix_ms != null ? { statusSinceUnixMs: agent.status_since_unix_ms } : {}),
+    ...(agent.setup_required ? { setupRequired: agent.setup_required.reason || "setup" } : {}),
     ...(hib.hibernated ? { hibernated: true, ...(hib.hibernatedSinceUnixMs !== undefined ? { hibernatedSinceUnixMs: hib.hibernatedSinceUnixMs } : {}) } : {}),
     guest: true, guestGram: l.transport.features.gram, ...(l.access.ownerName !== "" ? { guestOwner: l.access.ownerName } : {}),
     // desk_interaction.go AskForm: a guest's gate advertises no capabilities; form_answerable decides.
@@ -1578,6 +1606,9 @@ export function createGuestDesk(env: DeskEnv) {
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
     ...(v.active.owner && caps?.gitmoot_message_show === true ? { gitmootMessageShow: true } : {}),
+    // The pong describes the link's own herdr, not a federated peer's (shareDetails null).
+    ...(v.active.owner && v.shareDetails && caps?.agent_commands === true ? { agentCommands: true } : {}),
+    ...(v.active.owner && v.shareDetails && v.active.transport.scope === "terminal" && caps?.agent_signin === true ? { agentSignin: true } : {}),
     ...(caps?.pane_show_tool === true ? { paneShowTool: true } : {}),
     ...(caps?.guest_tools === true ? { guestTools: true } : {}),
    };
@@ -1846,6 +1877,31 @@ export function createGuestDesk(env: DeskEnv) {
     created_at: raw.created_at ?? "",
     kind: raw.kind ?? "message",
    };
+  },
+
+  async agentCommands(token: string) {
+   const v = commandView(token);
+   return v.active.client.call<ResponseResultAgentCommands>("agent.commands.list", { target: viewTarget(v) }, "agent_commands", "agent_commands", within(v));
+  },
+
+  // Not bound to the view: leaving the chat doesn't stop a command the agent already has.
+  async runAgentCommand(token: string, command: string) {
+   const v = commandView(token);
+   return v.active.client.call<ResponseResultAgentCommandRun>("agent.commands.run", { target: viewTarget(v), command }, "agent_command_run", "agent_commands");
+  },
+
+  async agentSigninOptions(token: string): Promise<AgentSigninProvider[]> {
+   return (await signinCall<{ providers?: AgentSigninProvider[] }>(signinView(token), "agent.signin.options", {}, "agent_signin_options")).providers ?? [];
+  },
+  agentSigninStart: (token: string, provider: string) => signin(token, "agent.signin.start", { provider }),
+  agentSigninSubmit: (token: string, signinID: string, value: string) => signin(token, "agent.signin.submit", { signin_id: signinID, value }),
+  agentSigninStatus: (token: string) => signin(token, "agent.signin.status", {}),
+  async agentSigninCancel(token: string, signinID: string): Promise<void> { await signin(token, "agent.signin.cancel", { signin_id: signinID }); },
+  // A browser can't take the page's return: the user pastes its address.
+  async openAgentSignin(token: string, _signinID: string, address: string): Promise<void> {
+   signinView(token);
+   if (!URL.canParse(address) || new URL(address).protocol !== "https:") throw new Error("HerdrUp opens only secure sign-in pages.");
+   (env.openWindow ?? ((url) => { window.open(url, "_blank", "noopener,noreferrer"); }))(address);
   },
 
   async reviewTranscript(token: string, review: string, topic: string, after: string, before: string, heldFrom: string): Promise<string> {

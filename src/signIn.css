@@ -1,0 +1,63 @@
+/* The sign-in of an omp agent (signIn.ts, herdr#1320): the card over the message box, the message
+   that waits for it and the line once it is done. */
+.signin-icon { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+/* As wide as the composer it stands on, 10 px over its border. A "/" list opens over it. */
+.signin-card { position: absolute; z-index: 2; left: 0; right: 0; bottom: calc(var(--slash-base, 68px) + 6px); box-sizing: border-box; width: min(calc(var(--gram-column, 720px) - 24px), calc(100% - 24px)); max-height: calc(100% - var(--slash-base, 68px) - 64px); margin: 0 auto; padding: 14px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--color-hairline); border-radius: var(--radius-group); background: var(--color-surface); color: var(--color-text); font: 400 15px/20px var(--font-app); cursor: default; }
+.signin-card[hidden] { display: none; }
+.signin-title { margin: 0; font: 600 15px/21px var(--font-app); }
+.signin-about, .signin-busy, .signin-problem, .signin-label { margin: 2px 0 0; color: var(--color-text-dim); font-size: 14px; line-height: 19px; }
+.signin-busy { margin-top: 10px; }
+.signin-problem { margin-top: 10px; color: var(--color-text); }
+.signin-label { margin: 14px 0 8px; white-space: pre-line; }
+.signin-label.spare { font-size: 13px; }
+
+.signin-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.agent-detail .signin-tile { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; height: auto; min-height: 0; padding: 12px; border: 0; border-radius: var(--radius-card); text-align: left; font: 400 13px/17px var(--font-app); }
+.signin-tile strong { margin-top: 10px; font-size: 15px; font-weight: 600; line-height: 20px; }
+.signin-tile > span:last-child { color: var(--color-text-dim); white-space: normal; }
+.signin-mark { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 8px; background: var(--color-hairline); color: var(--color-text); font: 600 15px/1 var(--font-app); }
+.signin-mark[data-look] { color: var(--color-on-accent); }
+.signin-mark[data-look="claude"] { background: var(--agent-gradient-claude); }
+.signin-mark[data-look="codex"] { background: var(--agent-gradient-codex); }
+.signin-mark[data-look="gemini"] { background: var(--agent-gradient-gemini); }
+
+.signin-search, .signin-field { box-sizing: border-box; height: 44px; border: 1px solid var(--color-hairline); border-radius: var(--radius-selection); background: var(--color-ground); }
+.signin-search { width: 100%; margin: 12px 0 0; padding: 0 12px; color: var(--color-text); font: 400 15px/20px var(--font-app); }
+.signin-search::placeholder, .signin-field input::placeholder { color: var(--color-text-faint); }
+.signin-list { max-height: min(264px, 34vh); margin: 6px -6px 0; overflow-y: auto; overscroll-behavior: contain; }
+.signin-list .signin-about { padding: 10px 8px; }
+.agent-detail .signin-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; height: auto; min-height: 40px; padding: 4px 8px; border: 0; border-radius: var(--radius-selection); background: none; text-align: left; font: 400 13px/17px var(--font-app); }
+.agent-detail .signin-row:hover, .agent-detail .signin-row:focus-visible { background: var(--color-surface-raised); }
+.signin-row strong { min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 500; line-height: 20px; white-space: normal; }
+.signin-row span { flex: none; color: var(--color-text-dim); }
+
+.agent-detail .signin-main { display: flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; width: 100%; height: auto; min-height: 44px; margin-top: 12px; padding: 0 16px; border: 0; border-radius: 22px; font: 600 15px/20px var(--font-app); }
+.signin-field { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; }
+.signin-field:focus-within { border-color: var(--color-text-faint); }
+.signin-field input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: none; color: var(--color-text); font: 400 15px/20px var(--font-app); }
+.signin-problem + .signin-field { margin-top: 10px; }
+.signin-about + .signin-field, .signin-main + .signin-field { margin-top: 12px; }
+.agent-detail .signin-pill { flex: none; height: 32px; min-height: 0; padding: 0 14px; border: 0; border-radius: var(--radius-group); font: 600 14px/32px var(--font-app); }
+.signin-code { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 6px 8px 12px; border: 1px solid var(--color-hairline); border-radius: var(--radius-selection); background: var(--color-ground); }
+.signin-code span { min-width: 0; overflow-wrap: anywhere; font: 600 22px/28px var(--font-machine); letter-spacing: .06em; user-select: text; }
+.signin-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; }
+.agent-detail .signin-plain, .agent-detail .signin-back, .agent-detail .signin-change { width: auto; height: auto; min-height: 32px; padding: 0; border: 0; background: none; color: var(--color-text-dim); font: 500 14px/32px var(--font-app); }
+.agent-detail :is(.signin-plain, .signin-back, .signin-change):hover { color: var(--color-text); }
+
+.chat-message.user.chat-outgoing.signin-waiting { display: grid; grid-template-columns: 1fr auto; justify-items: end; gap: 4px 12px; }
+.signin-waiting > :first-child { grid-column: 1 / -1; }
+.signin-waiting .chat-send-receipt { padding: 0; color: var(--color-text-dim); font-size: calc(13px * var(--chat-text-scale, 1)); }
+.agent-detail .signin-back { min-height: 0; white-space: nowrap; color: var(--color-text); font: 500 calc(13px * var(--chat-text-scale, 1))/20px var(--font-app); }
+.signin-note { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: min(100%, calc(var(--gram-column, 720px) - 32px)); margin: 0 auto 10px; color: var(--color-text-dim); font: 400 calc(14px * var(--chat-text-scale, 1))/calc(19px * var(--chat-text-scale, 1)) var(--font-app); }
+.signin-note .signin-icon { color: var(--status-done); }
+.signin-note span { flex: 1; min-width: 0; }
+.agent-detail .signin-change { min-height: 0; color: var(--color-text); font-weight: 600; line-height: 19px; }
+
+@media (max-width: 700px) {
+  .signin-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .agent-detail .signin-row { min-height: 44px; }
+  .agent-detail .signin-plain { min-height: 44px; margin-block: -6px; }
+  /* A phone zooms into a smaller field. */
+  .signin-search, .signin-field input { font-size: 16px; }
+}

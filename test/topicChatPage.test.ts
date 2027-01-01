@@ -3,7 +3,7 @@
 // conversation, its width handles, and the Inbox's own composer lent to the topic (the grow handle,
 // files pasted or dropped as chips, saved prompts and the mic); and a handover between the Inbox
 // and a topic (relay) as both chats draw it; and the chat's up arrow to the owner's previous prompt.
-import { afterAll, beforeAll, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, setSystemTime, test } from "bun:test";
 import { Terminal } from "@xterm/xterm";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { openStatus } from "./openStatus";
@@ -5872,5 +5872,343 @@ test("background prompt-send verification keeps neutral state until settled, sur
   send("goes out");
   await settle();
   expect(status().text()).toBe("");
+ });
+});
+
+// The sign-in of an omp agent (signIn.ts, herdr#1320), on the page that holds it.
+describe("sign-in", () => {
+ const OPTIONS = [
+  { id: "anthropic", name: "Anthropic", kind: "browser", suggested: true },
+  { id: "openai-codex-device", name: "ChatGPT", kind: "code", suggested: true },
+  { id: "openai-codex", name: "ChatGPT", kind: "browser", suggested: true },
+  { id: "github-copilot", name: "GitHub Copilot", kind: "code", suggested: true },
+  { id: "cerebras", name: "Cerebras", kind: "key" },
+ ];
+ const CLAUDE = { id: "s1", provider: "anthropic", state: "waiting", url: "https://claude.example/authorize", input: { kind: "code", prompt: "Paste" }, callback: { port: 54545, path: "/callback" } };
+ const KEY = { id: "s2", provider: "cerebras", state: "waiting", input: { kind: "key", prompt: "Key" } };
+ const box = () => doc.body.all().find(n => n.tagName === "textarea" && n.className.split(" ").includes("chat-input"))!;
+ const type = (text: string) => { box().value = text; box().dispatchEvent(new Event("input")); };
+ const send = async (text: string) => { type(text); doc.body.all().find(n => n.getAttribute("aria-label") === "Send reply")!.click(); await settle(); };
+ const card = () => withClass(doc.body, "signin-card")[0]!;
+ const press = async (text: string) => {
+  const found = doc.body.all().find(n => n.tagName === "button" && n.shown() && (n.text().startsWith(text) || n.children.some(c => c.tagName === "strong" && c.text() === text)));
+  if (!found) throw new Error(`no button "${text}" in: ${card()?.text()}`);
+  found.click(); await settle();
+ };
+ const args = (method: string) => calls.filter(c => c.method === `Desk.${method}`).map(c => c.args.slice(1));
+ const waiting = () => withClass(doc.body, "signin-waiting").map(n => withClass(n, "chat-user-content")[0]!.textContent);
+ const open = (role: Record<string, Answer> = {}, view: Record<string, unknown> = {}) => openPage("chat", "", topicPage(), { agentSignin: true, setupRequired: "sign_in", ...view }, {
+  "Desk.AgentSigninOptions": () => OPTIONS, "Desk.AgentSigninStatus": () => null, "Desk.AgentSigninStart": () => CLAUDE, "Desk.AgentSigninCancel": () => undefined,
+  "Desk.ChatPrompt": () => JSON.stringify({ delivery: "submitted" }), ...role,
+ });
+ const board = async (setupRequired?: string) => {
+  page.interactionBoard({ machineID: "m1", session: "", board: { sections: [{ key: "idle", label: "Idle", rows: [{ id: "p1", setupRequired }] }] } } as unknown as Parameters<typeof page.interactionBoard>[0]);
+  await settle();
+ };
+ /** The next look at how the sign-in stands, without its two seconds. */
+ const look = async () => { doc.dispatchEvent(new Event("visibilitychange")); await settle(); };
+
+ test("the card shows while omp needs a sign-in, whenever that is, and never for others", async () => {
+  await open();
+  expect(card().shown()).toBe(true);
+  expect(withClass(card(), "signin-tile").map(n => n.text())).toEqual(["CClaudePro or Max plan", "CChatGPTPlus or Pro plan", "A keyMany others"]);
+  await board();
+  expect(card().shown()).toBe(false);
+  await board("sign_in");
+  expect(card().shown()).toBe(true);
+  await board("setup");
+  expect(card().text()).toContain("Open the terminal");
+  expect(withClass(card(), "signin-tile")).toHaveLength(0);
+  page.closeInteraction(); calls = [];
+  await open({}, { agentSignin: undefined });
+  expect(card().text()).toContain("Open the terminal");
+  expect(args("AgentSigninOptions")).toEqual([]);
+  page.closeInteraction();
+  await open({}, { harness: "claude" });
+  expect(withClass(doc.body, "signin-card")).toHaveLength(0);
+  page.closeInteraction(); calls = [];
+  // On the web: who may only chat is asked nothing; who may type in the terminal signs in.
+  await openChat({ guest: true, setupRequired: "sign_in" }, { entries: [] }, { ownerScope: "chat", chat: { available: true } });
+  expect(card().shown()).toBe(false);
+  page.closeInteraction(); calls = [];
+  await openChat({ guest: true, setupRequired: "sign_in" }, { entries: [] }, { ownerScope: "terminal", chat: { available: true, agentSignin: true } });
+  expect(card().shown()).toBe(true);
+ });
+
+ test("a message sent meanwhile waits, and goes out once when omp is signed in", async () => {
+  let now: unknown = null;
+  await open({ "Desk.AgentSigninStatus": () => now });
+  await send("Plan the week");
+  expect(waiting()).toEqual(["Plan the week"]);
+  expect(withClass(doc.body, "chat-send-receipt")[0]!.textContent).toBe("Waits for the sign-in");
+  expect(box().value).toBe("");
+  await press("Claude");
+  expect(args("AgentSigninStart")).toEqual([["anthropic"]]);
+  await press("Open the Claude sign-in");
+  expect(args("OpenAgentSignin")).toEqual([["s1", CLAUDE.url, CLAUDE.callback]]);
+  now = { id: "s1", provider: "anthropic", state: "done" };
+  await look();
+  // Signed in, and omp still asks: not yet.
+  expect(card().text()).toContain("Signed in to Claude");
+  expect(args("ChatPrompt")).toEqual([]);
+  await board();
+  expect(args("ChatPrompt")).toEqual([["Plan the week"]]);
+  expect(waiting()).toEqual([]);
+  expect(withClass(doc.body, "signin-note")[0]!.text()).toContain("Signed in to Claude");
+  await board("sign_in"); await board(); await board();
+  expect(args("ChatPrompt")).toHaveLength(1);
+ });
+
+ test("in a new chat the Signed in line stands between the message that waited and its answer", async () => {
+  let now: unknown = null;
+  await open({ "Desk.AgentSigninStatus": () => now });
+  await send("Plan the week");
+  await press("Claude");
+  now = { id: "s1", provider: "anthropic", state: "done" };
+  await look(); await board();
+  answers["Desk.ChatTranscript"] = () => topicPage({ after: "a2", entries: [ownerPrompt("u1", "Plan the week"), reply("r1", "Here is the plan")] });
+  refreshButton().click(); await settle();
+  expect(withClass(doc.body, "chat-transcript")[0]!.text()).toMatch(/Plan the week.*Signed in to Claude.*Here is the plan/s);
+ });
+
+ test("omp's recap of the last turn does not stand under a message that waits", async () => {
+  await open({ "Desk.ChatTranscript": () => topicPage({ entries: [ownerPrompt("u1", "Plan the week"), reply("r1", "Here is the plan")], recap: { turn_id: "r1", text: "Planned the week" } }) });
+  expect(withClass(doc.body, "chat-recap")).toHaveLength(1);
+  await send("And the next one");
+  expect(withClass(doc.body, "chat-recap")).toHaveLength(0);
+  await press("Take back"); type("");
+  expect(withClass(doc.body, "chat-recap")).toHaveLength(1);
+ });
+
+ test("a message that waits is as wide as its text, while it still grows into place", async () => {
+  // Laid out 200 wide with 72 of text, and drawn at 96 % as it enters.
+  const scale = 0.96, saved = { rect: FakeElement.prototype.getBoundingClientRect, all: FakeElement.prototype.querySelectorAll, range: doc.createRange, style: globalThis.getComputedStyle };
+  FakeElement.prototype.querySelectorAll = function (this: FakeElement, selector: string) {
+   return selector.startsWith(".chat-user-text") ? withClass(this, "chat-user-text") : saved.all.call(this, selector);
+  };
+  FakeElement.prototype.getBoundingClientRect = function (this: FakeElement) {
+   return this.className.split(" ").includes("chat-user-text") ? { left: 0, top: 0, right: 200 * scale, bottom: 30, width: 200 * scale, height: 30 } : saved.rect.call(this);
+  };
+  doc.createRange = (() => ({ selectNodeContents() {}, getClientRects: () => [{ right: (14 + 72) * scale }] })) as unknown as typeof doc.createRange;
+  globalThis.getComputedStyle = (() => ({ paddingLeft: "14px", paddingRight: "14px", width: "200px", getPropertyValue: () => "" })) as unknown as typeof getComputedStyle;
+  try {
+   await open();
+   await send("hello");
+   const bubble = withClass(withClass(doc.body, "signin-waiting")[0]!, "chat-user-text")[0]!;
+   expect([bubble.style.width, bubble.children[0]!.style.width].map(width => Math.round(parseFloat(width!)))).toEqual([100, 72]);
+   await press("Take back"); type("");
+  } finally {
+   FakeElement.prototype.getBoundingClientRect = saved.rect; FakeElement.prototype.querySelectorAll = saved.all; doc.createRange = saved.range; globalThis.getComputedStyle = saved.style;
+  }
+ });
+
+ test("a waiting message is taken back, and survives leaving the chat", async () => {
+  await open();
+  await send("First"); await send("Second");
+  expect(waiting()).toEqual(["First\n\nSecond"]);
+  page.closeInteraction();
+  await open();
+  expect(waiting()).toEqual(["First\n\nSecond"]);
+  expect(box().value).toBe("");
+  await press("Take back");
+  expect(waiting()).toEqual([]);
+  expect(box().value).toBe("First\n\nSecond");
+  await board();
+  expect(args("ChatPrompt")).toEqual([]);
+ });
+
+ test("a message whose sending fails after the sign-in is back in the box", async () => {
+  await open({ "Desk.ChatPrompt": () => { throw new Error("herdr: agent_blocked: busy"); } });
+  await send("Plan the week");
+  await board();
+  expect(args("ChatPrompt")).toHaveLength(1);
+  expect(waiting()).toEqual([]);
+  expect(box().value).toBe("Plan the week");
+ });
+
+ test("a sign-in that runs already goes on when the chat opens", async () => {
+  await open({ "Desk.AgentSigninStatus": () => CLAUDE });
+  expect(card().text()).toContain("Open the Claude sign-in");
+  expect(args("AgentSigninStart")).toEqual([]);
+ });
+
+ test("a key shows nowhere and leaves its field as it is handed over", async () => {
+  const answer = Promise.withResolvers<unknown>();
+  await open({ "Desk.AgentSigninStart": () => KEY, "Desk.AgentSigninSubmit": () => answer.promise });
+  await press("A key"); await press("Cerebras");
+  const field = card().all().find(n => n.tagName === "input")!;
+  expect((field as unknown as { type: string }).type).toBe("password");
+  field.value = " key-123 ";
+  field.dispatchEvent(new Event("input"));
+  await press("Continue");
+  expect(args("AgentSigninSubmit")).toEqual([["s2", "key-123"]]);
+  expect(field.value).toBe("");
+  expect([...stored.values()].join()).not.toContain("key-123");
+  answer.resolve({ ...KEY, input: { ...KEY.input, retry: true } }); await settle();
+  expect(card().text()).toContain("did not take that key");
+  expect(card().all().find(n => n.tagName === "input")!.value).toBe("");
+ });
+
+ test("a failed sign-in offers another try, and ChatGPT its other way", async () => {
+  const failed = { id: "s3", provider: "openai-codex-device", state: "failed", error: { code: "expired" } };
+  await open({ "Desk.AgentSigninStart": (_token, provider) => provider === "openai-codex-device" ? failed : { ...CLAUDE, provider } });
+  await press("ChatGPT");
+  expect(card().text()).toContain("took too long");
+  await press("Try again");
+  await press("Use the browser instead");
+  expect(args("AgentSigninStart")).toEqual([["openai-codex-device"], ["openai-codex-device"], ["openai-codex"]]);
+  expect(card().text()).toContain("Open the ChatGPT sign-in");
+ });
+
+ test("Cancel and another AI end the sign-in that runs; a message goes on waiting", async () => {
+  await open();
+  await send("Plan the week");
+  await press("Claude"); await press("Choose another AI");
+  expect(args("AgentSigninCancel")).toEqual([["s1"]]);
+  expect(withClass(card(), "signin-tile").length).toBeGreaterThan(0);
+  await press("Claude"); await press("Cancel");
+  expect(args("AgentSigninCancel")).toEqual([["s1"], ["s1"]]);
+  expect(waiting()).toEqual(["Plan the week"]);
+  await press("Take back");
+  await press("Choose");
+  // Cancelled while it starts: ended as soon as its id is known.
+  const start = Promise.withResolvers<unknown>();
+  answers["Desk.AgentSigninStart"] = () => start.promise;
+  await press("Claude"); await press("Cancel");
+  start.resolve({ ...CLAUDE, id: "s9" }); await settle();
+  expect(args("AgentSigninCancel").at(-1)).toEqual(["s9"]);
+ });
+
+ test("GitHub's company question is answered by itself, once", async () => {
+  const question = { id: "s4", provider: "github-copilot", state: "waiting", input: { kind: "text", prompt: "GitHub Enterprise domain" } };
+  await open({ "Desk.AgentSigninStart": () => question, "Desk.AgentSigninStatus": () => question, "Desk.AgentSigninSubmit": () => question });
+  // The running one is resumed, and answered.
+  expect(args("AgentSigninSubmit")).toEqual([["s4", ""]]);
+  await look();
+  expect(args("AgentSigninSubmit")).toHaveLength(1);
+  expect(card().text()).toContain("GitHub Enterprise domain");
+ });
+});
+
+// "/" in the chat (slashCommands.ts, herdr#1321), on the page that holds it.
+describe("slash commands", () => {
+ const OPUS = "anthropic/claude-opus-5-6", SONNET = "anthropic/claude-sonnet-5-5";
+ const model = (id: string, name: string) => ({ id, name, provider: "anthropic", provider_name: "Claude", thinking: ["low", "high"] });
+ const list = (current: string) => ({ type: "agent_commands", signed_in: true, current: { model: current, thinking: "high" }, models: [model(OPUS, "Opus 5.6"), model(SONNET, "Sonnet 5.5")],
+  commands: [{ name: "model", kind: "models" }, { name: "compact", kind: "run", interrupts: true }, { name: "rename", hint: "[title]", kind: "run" }] });
+ const box = () => doc.body.all().find(n => n.tagName === "textarea" && n.className.split(" ").includes("chat-input"))!;
+ const type = (text: string) => { box().value = text; box().dispatchEvent(new Event("input")); };
+ const enter = () => { box().dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" })); };
+ const ran = () => calls.filter(c => c.method === "Desk.RunAgentCommand").map(c => c.args[1]);
+ const drawer = () => withClass(doc.body, "slash-drawer")[0]!;
+ const cards = () => withClass(doc.body, "slash-card").map(n => n.text());
+ const open = (role: Record<string, Answer>, view: Record<string, unknown> = {}) => openPage("chat", "", topicPage(), { agentCommands: true, ...view }, { "Desk.AgentCommands": () => list(OPUS), ...role });
+ /** Past a double press. */
+ const later = () => new Promise(resolve => setTimeout(resolve, 320));
+
+ test("the button shows only where the agent takes commands", async () => {
+  await open({}, { agentCommands: undefined });
+  expect(withClass(doc.body, "composer-slash")).toHaveLength(0);
+  page.closeInteraction();
+  await open({}, { harness: "claude" });
+  expect(withClass(doc.body, "composer-slash")).toHaveLength(0);
+  page.closeInteraction();
+  await open({});
+  expect(withClass(doc.body, "composer-slash")).toHaveLength(1);
+ });
+
+ test("a refused or failed command is back in the box, with the reason", async () => {
+  for (const error of ["herdr: agent_not_ready: a question is open", "connection lost"]) {
+   await open({ "Desk.RunAgentCommand": () => { throw new Error(error); } });
+   type("/rename Bakery website"); await settle();
+   enter();
+   expect(box().value).toBe("");
+   await settle();
+   expect(ran()).toEqual(["/rename Bakery website"]);
+   expect(box().value).toBe("/rename Bakery website");
+   expect(drawer().hidden).toBe(true);
+   expect(cards()[0]).toContain(error === "connection lost" ? "it may have run" : "Nothing was run");
+   page.closeInteraction(); calls = []; stored.clear();
+  }
+ });
+
+ test("text written meanwhile stays, the failed command on the unsent line", async () => {
+  let refuse!: (error: Error) => void;
+  await open({ "Desk.RunAgentCommand": () => new Promise((_, reject) => { refuse = reject; }) });
+  type("/rename Bakery website"); await settle(); enter(); await settle();
+  type("And the prices?");
+  refuse(new Error("herdr: agent_not_ready: a question is open")); await settle();
+  expect(box().value).toBe("And the prices?");
+  expect(doc.body.text()).toContain("Not sent: /rename Bakery website");
+ });
+
+ test("leaving the chat while a command runs keeps its text when it fails", async () => {
+  let refuse!: (error: Error) => void;
+  await open({ "Desk.RunAgentCommand": () => new Promise((_, reject) => { refuse = reject; }) });
+  type("/rename Bakery website"); await settle(); enter(); await settle();
+  page.closeInteraction();
+  refuse(new Error("herdr: agent_not_ready: a question is open")); await settle();
+  await open({});
+  expect(box().value).toBe("/rename Bakery website");
+  expect(drawer().hidden).toBe(true);
+ });
+
+ test("a double press neither picks a model nor answers the question before an interruption", async () => {
+  await open({ "Desk.RunAgentCommand": () => ({ type: "agent_command_run", status: "done", current: { model: SONNET } }) });
+  type("/model"); await settle();
+  enter(); enter(); await settle();
+  expect(box().value).toBe("/model ");
+  expect(ran()).toEqual([]);
+  await later();
+  type("/model son"); enter(); enter(); await settle();
+  expect(ran()).toEqual([`/model ${SONNET}`]);
+  expect(cards()[0]).toContain("Sonnet 5.5");
+  page.closeInteraction(); calls = []; stored.clear();
+  await openPage("chat", "", topicPage({ working: { since_ms: Date.now() } }), { agentCommands: true, group: "working", status: "Working" }, { "Desk.AgentCommands": () => list(OPUS), "Desk.RunAgentCommand": () => ({ type: "agent_command_run", status: "done", current: {} }) });
+  await later();
+  type("/compact"); await settle();
+  enter(); enter(); await settle();
+  expect(drawer().text()).toContain("This stops the answer");
+  expect(ran()).toEqual([]);
+  await later();
+  enter(); await settle();
+  expect(ran()).toEqual(["/compact"]);
+ });
+
+ test("a list read before a switch doesn't bring the old model back", async () => {
+  await open({ "Desk.RunAgentCommand": () => ({ type: "agent_command_run", status: "done", current: { model: SONNET, thinking: "high" } }) });
+  await later();
+  type("/"); await settle(); type("");
+  let answer!: (value: unknown) => void;
+  answers["Desk.AgentCommands"] = () => new Promise(resolve => { answer = resolve; });
+  type("/model son"); await settle(); enter(); await settle();
+  expect(ran()).toEqual([`/model ${SONNET}`]);
+  answer(list(OPUS)); await settle();
+  answers["Desk.AgentCommands"] = () => new Promise(() => {});
+  type("/"); await settle();
+  expect(withClass(drawer(), "slash-value")[0]!.textContent).toBe("Sonnet 5.5");
+ });
+
+ test("a model that isn't in the list is not run", async () => {
+  await open({});
+  type("/model zzz"); await settle(); enter(); await settle();
+  expect(ran()).toEqual([]);
+  expect(calls.some(c => c.method === "Desk.ChatPrompt")).toBe(false);
+  expect(box().value).toBe("/model zzz");
+ });
+
+ test("a list that lands after the chat was left stays with its agent", async () => {
+  let answer!: (value: unknown) => void;
+  await open({ "Desk.AgentCommands": () => new Promise(resolve => { answer = resolve; }) });
+  // An agent whose list was never read: the command waits for it.
+  await page.selectInteraction({ ...target, paneID: "p3" } as AgentTarget); await settle();
+  type("/rename Bakery"); await settle(); enter(); await settle();
+  expect(drawer().text()).toContain("Loading the commands");
+  await page.selectInteraction({ ...target, paneID: "p2" } as AgentTarget); await settle();
+  type("Hello");
+  answer(list(OPUS)); await settle();
+  expect(box().value).toBe("Hello");
+  expect(ran()).toEqual([]);
+  expect(calls.some(c => c.method === "Desk.ChatPrompt")).toBe(false);
  });
 });

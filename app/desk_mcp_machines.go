@@ -19,8 +19,8 @@ import (
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
 )
 
-// mcpAddsWait bounds the wait for another add, or for the cleanup, which can
-// take minutes when machines are offline.
+// mcpAddsWait bounds an add's wait for another one, or for the cleanup, which
+// can take minutes when machines are offline.
 const mcpAddsWait = 10 * time.Second
 
 var errMCPConnectionEnded = errors.New("This connection has ended. Connect the AI app again.")
@@ -65,12 +65,6 @@ func (d *Desk) writeMCPAdds(records []mcpAddRecord) error {
 	return writeFileAtomic(d.mcpAddsPath(), raw)
 }
 
-func (d *Desk) lockMCPAdds(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, mcpAddsWait)
-	defer cancel()
-	return d.mcpAddsMu.LockCtx(ctx)
-}
-
 // MCPConnectionAddMachines shares agents of more machines with a connection its
 // AI app already uses. The grants are created first and then told to the gateway,
 // all of them or none: when it refuses, they are revoked again. devicePub, from
@@ -98,7 +92,9 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 		return errors.New("Sign in to HerdrUp in Settings first.")
 	}
 
-	if !d.lockMCPAdds(ctx) {
+	wait, cancel := context.WithTimeout(ctx, mcpAddsWait)
+	defer cancel()
+	if !d.mcpAddsMu.LockCtx(wait) {
 		return errors.New("An earlier change to your AI apps is still being finished. Try again in a moment.")
 	}
 	defer d.mcpAddsMu.Unlock()
@@ -126,7 +122,7 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 		if err != nil {
 			return fmt.Errorf("couldn't reach %s: %w", ch.label, err)
 		}
-		if slices.ContainsFunc(grants, conn.uses) {
+		if slices.ContainsFunc(grants, func(g herdrapi.McpGrantInfo) bool { return conn.uses(g.GrantID) }) {
 			return fmt.Errorf("%s is already part of this connection. Close this window and open it again.", ch.label)
 		}
 	}
@@ -185,14 +181,14 @@ func (d *Desk) MCPConnectionAddMachines(ctx context.Context, cid, devicePub stri
 	return wrapMCPRollbackErr(err, undoErr)
 }
 
-// uses reports whether g is live and one of the connection's own.
-func (c MCPConnection) uses(g herdrapi.McpGrantInfo) bool {
-	return slices.ContainsFunc(c.Machines, func(m MCPConnectionMachine) bool { return m.GrantID == g.GrantID })
+// uses reports whether the grant is one of the connection's own.
+func (c MCPConnection) uses(grantID string) bool {
+	return slices.ContainsFunc(c.Machines, func(m MCPConnectionMachine) bool { return m.GrantID == grantID })
 }
 
 // mcpGrantInUse reports whether one of conns has the grant.
 func mcpGrantInUse(conns []MCPConnection, grantID string) bool {
-	return slices.ContainsFunc(conns, func(c MCPConnection) bool { return c.uses(herdrapi.McpGrantInfo{GrantID: grantID}) })
+	return slices.ContainsFunc(conns, func(c MCPConnection) bool { return c.uses(grantID) })
 }
 
 // mcpGrantsOf lists the live grants of one device key on a machine.
@@ -237,6 +233,8 @@ func mcpMachinesError(status int, raw []byte) error {
 		return errMCPConnectionEnded
 	case "duplicate_host":
 		return errors.New("This machine was just added from another device. Close this window and open it again.")
+	case "duplicate_grant":
+		return errors.New("This machine could not be added. Close this window and open it again.")
 	case "too_many_machines":
 		return fmt.Errorf("An AI app can use at most %d machines.", mcpMaxMachines)
 	case "last_machine":
@@ -303,7 +301,7 @@ func (d *Desk) mcpConnectionsOf(ctx context.Context, account string) ([]MCPConne
 
 // settleMCPAdds cleans up after adds this app did not finish.
 func (d *Desk) settleMCPAdds() {
-	if !d.lockMCPAdds(context.Background()) {
+	if !d.mcpAddsMu.TryLock() {
 		return // an add or another cleanup is running
 	}
 	defer d.mcpAddsMu.Unlock()

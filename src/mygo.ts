@@ -227,6 +227,30 @@ export interface AgentBackgroundWork {
   ci_checks: number;
 }
 
+/** AgentCommand is one "/" command the agent offers. */
+export interface AgentCommand {
+  name: string;
+  description?: string;
+  hint?: string;
+  options?: AgentCommandOption[];
+  /** Kind is "run", "window", "models" or "thinking". */
+  kind: string;
+  /** Interrupts: running it stops the turn in progress. */
+  interrupts?: boolean;
+}
+
+/** AgentCommandOption is one choice a command takes after its name. */
+export interface AgentCommandOption {
+  name: string;
+  description?: string;
+}
+
+/** AgentCommandsCurrent is what the agent runs on now. */
+export interface AgentCommandsCurrent {
+  model?: string;
+  thinking?: string;
+}
+
 export interface AgentCreationResult {
   phase: string;
   paneID: string;
@@ -268,6 +292,15 @@ export interface AgentFilesResult {
   before?: string;
 }
 
+/** AgentModel is one model the agent can switch to. */
+export interface AgentModel {
+  id: string;
+  name: string;
+  provider: string;
+  provider_name: string;
+  thinking: string[];
+}
+
 /**
  * AgentScopeDirsUpdate delivers updated terminal-toolbar scope directories for
  * the currently open agent view when the folder document or agent list changes.
@@ -275,6 +308,50 @@ export interface AgentFilesResult {
 export interface AgentScopeDirsUpdate {
   token: string;
   scopeDirs?: string[];
+}
+
+/** AgentSignin is a sign-in as it stands. Its fields say what to show. */
+export interface AgentSignin {
+  id: string;
+  provider: string;
+  /** State is "waiting", "working", "done" or "failed". */
+  state: string;
+  url?: string;
+  user_code?: string;
+  input?: AgentSigninInput;
+  callback?: AgentSigninCallback;
+  error?: AgentSigninError;
+}
+
+/** AgentSigninCallback is the loopback address the sign-in page ends on. */
+export interface AgentSigninCallback {
+  port: number;
+  path: string;
+}
+
+/** AgentSigninError is why a sign-in failed. */
+export interface AgentSigninError {
+  /** Code is "rejected", "cancelled", "expired" or "failed". */
+  code: string;
+  detail?: string;
+}
+
+/** AgentSigninInput is the one value a sign-in waits for. */
+export interface AgentSigninInput {
+  /** Kind is "code", "key" or "text"; only "text" takes an empty value. */
+  kind: string;
+  prompt: string;
+  /** Retry: the last value was refused. */
+  retry?: boolean;
+}
+
+/** AgentSigninProvider is one AI service the agent can sign in to. */
+export interface AgentSigninProvider {
+  id: string;
+  name: string;
+  /** Kind is "browser", "code" or "key". */
+  kind: string;
+  suggested?: boolean;
 }
 
 /**
@@ -415,6 +492,23 @@ export interface AgentView {
    * (capabilities.gitmoot_message_show, herdr#943). Never true for guests.
    */
   gitmootMessageShow?: boolean;
+  /**
+   * AgentCommands: the host serves `agent.commands.list` and `agent.commands.run`
+   * (capabilities.agent_commands, herdr#1321) for this agent. Never true for guests, nor for
+   * a federated peer's pane, which the host's ping does not describe.
+   */
+  agentCommands?: boolean;
+  /**
+   * SetupRequired is why the agent takes no message (herdr.Row); never set
+   * for guests.
+   */
+  setupRequired?: string;
+  /**
+   * AgentSignin: the host serves `agent.signin.*` (capabilities.agent_signin,
+   * herdr#1320) for this agent. Never true for guests, nor for a federated
+   * peer's pane, which herdr refuses.
+   */
+  agentSignin?: boolean;
   /**
    * TopicSessions: the topics the agent's session file already holds
    * (topic_sessions, read from disk): the page offers Topics before or
@@ -1144,6 +1238,8 @@ export interface GuestChat {
   transcriptOwnerOrigin?: boolean;
   transcriptImages?: boolean;
   gitmootMessageShow?: boolean;
+  agentCommands?: boolean;
+  agentSignin?: boolean;
   paneShowTool?: boolean;
   guestTools?: boolean;
 }
@@ -2075,6 +2171,33 @@ export interface PushStillRegistered {
 }
 
 /**
+ * ResponseResultAgentCommandRun is `agent.commands.run`'s result
+ * (`type: "agent_command_run"`).
+ */
+export interface ResponseResultAgentCommandRun {
+  type: string;
+  /**
+   * Status is "done", "window" (it opened one only the terminal shows) or
+   * "sent" (no answer arrived in time).
+   */
+  status: string;
+  output?: string;
+  current: AgentCommandsCurrent;
+}
+
+/**
+ * ResponseResultAgentCommands is `agent.commands.list`'s result
+ * (`type: "agent_commands"`).
+ */
+export interface ResponseResultAgentCommands {
+  type: string;
+  commands: AgentCommand[];
+  models: AgentModel[];
+  current: AgentCommandsCurrent;
+  signed_in: boolean;
+}
+
+/**
  * ResponseResultPaneHistory is the "pane_history" variant of ResponseResult.
  *
  * Rows directly above a `pane.history` cursor's row, oldest first, as
@@ -2183,6 +2306,11 @@ export interface Row {
   hibernatedSinceUnixMs?: number;
   /** WakeError is the last pane.wake_failed error while sleeping. */
   wakeError?: string;
+  /**
+   * SetupRequired is why the agent takes no message: "sign_in", "setup" or
+   * a reason this app doesn't know; omitted when it takes them.
+   */
+  setupRequired?: string;
 }
 
 /** SavedFile is a saved copy's attachment metadata; the bytes are never kept. */
@@ -2863,12 +2991,30 @@ export const Desk = {
    */
   activateAgent: bind<[AgentTarget], void>("Desk.ActivateAgent", (target: AgentTarget) => [target]),
   /**
+   * AgentCommands lists the agent's "/" commands, its models and what it runs on
+   * now. The first list of an agent may take herdr ten seconds.
+   */
+  agentCommands: bind<[string], ResponseResultAgentCommands | null>("Desk.AgentCommands", (token: string) => [token]),
+  /**
    * AgentMenu shows an agent row's context menu (right-click); it reports
    * whether there was one. The owner's live agents have one.
    */
   agentMenu: bind<[string], boolean>("Desk.AgentMenu", (paneID: string) => [paneID]),
   /** AgentOpened acknowledges only the activation the page actually displayed. */
   agentOpened: bind<[AgentTarget], void>("Desk.AgentOpened", (target: AgentTarget) => [target]),
+  /** AgentSigninCancel ends the sign-in. */
+  agentSigninCancel: bind<[string, string], void>("Desk.AgentSigninCancel", (token: string, signinID: string) => [token, signinID]),
+  /** AgentSigninOptions lists the AI services the agent can sign in to. */
+  agentSigninOptions: bind<[string], AgentSigninProvider[]>("Desk.AgentSigninOptions", (token: string) => [token]),
+  /**
+   * AgentSigninStart starts a sign-in, which ends the one that ran on the server
+   * before.
+   */
+  agentSigninStart: bind<[string, string], AgentSignin | null>("Desk.AgentSigninStart", (token: string, provider: string) => [token, provider]),
+  /** AgentSigninStatus is the agent's sign-in as it stands, nil when there is none. */
+  agentSigninStatus: bind<[string], AgentSignin | null>("Desk.AgentSigninStatus", (token: string) => [token]),
+  /** AgentSigninSubmit hands over what the sign-in asked for. */
+  agentSigninSubmit: bind<[string, string, string], AgentSignin | null>("Desk.AgentSigninSubmit", (token: string, signinID: string, value: string) => [token, signinID, value]),
   /**
    * AlertAgentFailure shows an agent action that failed as a native warning:
    * herdrup's "couldn't <verb> <title>: <error>" (perform,
@@ -3463,6 +3609,13 @@ export const Desk = {
    * the page says so when it opens the way to do it, finished or not.
    */
   noteConnectTried: bind<[], void>("Desk.NoteConnectTried", () => []),
+  /**
+   * OpenAgentSignin opens a sign-in's page in the system browser. A page that
+   * ends on a loopback address (callback) is awaited there first, so the address
+   * reaches herdr by itself; where the port is taken, omp may run on this very
+   * computer and take it, and the field in the page stays.
+   */
+  openAgentSignin: bind<[string, string, string, AgentSigninCallback | null], void>("Desk.OpenAgentSignin", (token: string, signinID: string, address: string, callback: AgentSigninCallback | null) => [token, signinID, address, callback]),
   openAgentView: bind<[AgentTarget, string], AgentView>("Desk.OpenAgentView", (target: AgentTarget, token: string) => [target, token]),
   openCreation: bind<[string, string, string], void>("Desk.OpenCreation", (machineID: string, session: string, token: string) => [machineID, session, token]),
   /** OpenExternalURL deliberately excludes executable/file URLs from model output. */
@@ -3718,6 +3871,11 @@ export const Desk = {
    * all write only to the agent whose menu opened the confirmation.
    */
   runAgentAction: bind<[string, AgentActionOrigin | null, AgentActionCommand], string>("Desk.RunAgentAction", (paneID: string, origin: AgentActionOrigin | null, command: AgentActionCommand) => [paneID, origin, command]),
+  /**
+   * RunAgentCommand runs one "/" command, a line the agent's list names. Leaving
+   * the chat doesn't end the wait for its answer: the agent already has it.
+   */
+  runAgentCommand: bind<[string, string], ResponseResultAgentCommandRun | null>("Desk.RunAgentCommand", (token: string, command: string) => [token, command]),
   /**
    * SaveMachine updates the saved profile without opening a connection. A running
    * connection keeps its existing credentials until the user reconnects.

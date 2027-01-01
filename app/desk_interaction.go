@@ -85,6 +85,17 @@ type AgentView struct {
 	// GitmootMessageShow: the host serves `gitmoot.message.show`
 	// (capabilities.gitmoot_message_show, herdr#943). Never true for guests.
 	GitmootMessageShow bool `json:"gitmootMessageShow,omitempty"`
+	// AgentCommands: the host serves `agent.commands.list` and `agent.commands.run`
+	// (capabilities.agent_commands, herdr#1321) for this agent. Never true for guests, nor for
+	// a federated peer's pane, which the host's ping does not describe.
+	AgentCommands bool `json:"agentCommands,omitempty"`
+	// SetupRequired is why the agent takes no message (herdr.Row); never set
+	// for guests.
+	SetupRequired string `json:"setupRequired,omitempty"`
+	// AgentSignin: the host serves `agent.signin.*` (capabilities.agent_signin,
+	// herdr#1320) for this agent. Never true for guests, nor for a federated
+	// peer's pane, which herdr refuses.
+	AgentSignin bool `json:"agentSignin,omitempty"`
 	// TopicSessions: the topics the agent's session file already holds
 	// (topic_sessions, read from disk): the page offers Topics before or
 	// without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -365,6 +376,9 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
 			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,
 			GitmootMessageShow:         l.guest == nil && l.gitmootMessageShow,
+			AgentCommands:              share.own && l.agentCommands,
+			SetupRequired:              l.setupRequired[agent.PaneID],
+			AgentSignin:                share.own && l.agentSignin,
 			TopicSessions:              topicSessions(agent.TopicSessions),
 			Cwd: func() string {
 				if l.guest != nil || agent.Cwd == nil {

@@ -28,6 +28,8 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			GuestFolderShare    bool `json:"guest_folder_share"`
 			TranscriptImages    bool `json:"transcript_images"`
 			GitmootMessageShow  bool `json:"gitmoot_message_show"`
+			AgentCommands       bool `json:"agent_commands"`
+			AgentSignin         bool `json:"agent_signin"`
 			PaneShowTool        bool `json:"pane_show_tool"`
 			GuestTools          bool `json:"guest_tools"`
 			FsReadFile          bool `json:"fs_read_file"`
@@ -49,6 +51,8 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.guestFolderShare = extra.Capabilities.GuestFolderShare
 	c.transcriptImages = extra.Capabilities.TranscriptImages
 	c.gitmootMessageShow = extra.Capabilities.GitmootMessageShow
+	c.agentCommands = extra.Capabilities.AgentCommands
+	c.agentSignin = extra.Capabilities.AgentSignin
 	c.paneShowTool = extra.Capabilities.PaneShowTool
 	c.guestTools = extra.Capabilities.GuestTools
 	c.fsReadFile = extra.Capabilities.FsReadFile
@@ -121,21 +125,24 @@ func (c *Client) AgentListWithBackgroundWork(ctx context.Context, p herdrapi.Age
 	return list, bgWork, nil
 }
 
-// AgentListWithExtras is agent.list plus background_work counts and pane
-// hibernation state (read from raw JSON until the pinned herdr schema carries them).
+// AgentListWithExtras is agent.list plus background_work counts, pane
+// hibernation state and what agents need before they take a message
+// (AgentSetupRequired.Need), read from raw JSON until the pinned herdr schema
+// carries them.
 func (c *Client) AgentListWithExtras(ctx context.Context, p herdrapi.AgentListParams) (
 	list herdrapi.ResponseResultAgentList,
 	bgWork map[string]herdrapi.AgentBackgroundWork,
 	hibernation map[string]herdrapi.PaneHibernation,
+	setup map[string]string,
 	err error,
 ) {
 	v, raw, err := c.doRaw(ctx, "agent.list", p)
 	if err != nil {
-		return list, nil, nil, err
+		return list, nil, nil, nil, err
 	}
 	list, ok := v.(herdrapi.ResponseResultAgentList)
 	if !ok {
-		return list, nil, nil, fmt.Errorf("engine: agent.list result decoded as %T, want %T", v, list)
+		return list, nil, nil, nil, fmt.Errorf("engine: agent.list result decoded as %T, want %T", v, list)
 	}
 	var extra struct {
 		Agents []struct {
@@ -143,10 +150,11 @@ func (c *Client) AgentListWithExtras(ctx context.Context, p herdrapi.AgentListPa
 			BackgroundWork    *herdrapi.AgentBackgroundWork `json:"background_work"`
 			Hibernated        bool                          `json:"hibernated"`
 			HibernatedSinceMs *uint64                       `json:"hibernated_since_unix_ms"`
+			SetupRequired     *herdrapi.AgentSetupRequired  `json:"setup_required"`
 		} `json:"agents"`
 	}
 	if err := json.Unmarshal(raw, &extra); err != nil {
-		return list, nil, nil, err
+		return list, nil, nil, nil, err
 	}
 	for _, a := range extra.Agents {
 		if a.PaneID == "" {
@@ -167,8 +175,14 @@ func (c *Client) AgentListWithExtras(ctx context.Context, p herdrapi.AgentListPa
 				HibernatedSinceMs: a.HibernatedSinceMs,
 			}
 		}
+		if need := a.SetupRequired.Need(); need != "" {
+			if setup == nil {
+				setup = make(map[string]string)
+			}
+			setup[a.PaneID] = need
+		}
 	}
-	return list, bgWork, hibernation, nil
+	return list, bgWork, hibernation, setup, nil
 }
 
 // GuestAgentListWithExtras is GuestAgentListWithFolder plus per-pane hibernation state.
@@ -761,6 +775,79 @@ func (c *Client) AgentTranscriptImageChunk(ctx context.Context, p herdrapi.Agent
 		return zero, fmt.Errorf("engine: agent.transcript.image unexpected result type %q", out.Type)
 	}
 	return out, nil
+}
+
+// AgentCommandsList calls `agent.commands.list` (herdr#1321, capability
+// `agent_commands`): the "/" commands and models the agent offers.
+func (c *Client) AgentCommandsList(ctx context.Context, p herdrapi.AgentCommandsListParams) (herdrapi.ResponseResultAgentCommands, error) {
+	var zero, out herdrapi.ResponseResultAgentCommands
+	if err := c.t.Call(ctx, "agent.commands.list", p, &out); err != nil {
+		return zero, c.mapError("agent.commands.list", err)
+	}
+	if out.Type != "agent_commands" {
+		return zero, fmt.Errorf("engine: agent.commands.list unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// AgentCommandRun calls `agent.commands.run`: one "/" command, run by the agent
+// itself and not recorded as a prompt.
+func (c *Client) AgentCommandRun(ctx context.Context, p herdrapi.AgentCommandRunParams) (herdrapi.ResponseResultAgentCommandRun, error) {
+	var zero, out herdrapi.ResponseResultAgentCommandRun
+	if err := c.t.Call(ctx, "agent.commands.run", p, &out); err != nil {
+		return zero, c.mapError("agent.commands.run", err)
+	}
+	if out.Type != "agent_command_run" {
+		return zero, fmt.Errorf("engine: agent.commands.run unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// AgentSigninOptions calls `agent.signin.options` (herdr#1320, capability
+// `agent_signin`): the AI services the agent can sign in to.
+func (c *Client) AgentSigninOptions(ctx context.Context, p herdrapi.AgentSigninTarget) (herdrapi.ResponseResultAgentSigninOptions, error) {
+	var zero, out herdrapi.ResponseResultAgentSigninOptions
+	if err := c.t.Call(ctx, "agent.signin.options", p, &out); err != nil {
+		return zero, c.mapError("agent.signin.options", err)
+	}
+	if out.Type != "agent_signin_options" {
+		return zero, fmt.Errorf("engine: agent.signin.options unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// AgentSigninStart calls `agent.signin.start`, which ends the sign-in that ran
+// on the server before.
+func (c *Client) AgentSigninStart(ctx context.Context, p herdrapi.AgentSigninStartParams) (*herdrapi.AgentSignin, error) {
+	return c.agentSigninCall(ctx, "agent.signin.start", p)
+}
+
+// AgentSigninSubmit calls `agent.signin.submit` with the value the sign-in
+// asked for.
+func (c *Client) AgentSigninSubmit(ctx context.Context, p herdrapi.AgentSigninSubmitParams) (*herdrapi.AgentSignin, error) {
+	return c.agentSigninCall(ctx, "agent.signin.submit", p)
+}
+
+// AgentSigninStatus calls `agent.signin.status`: the agent's sign-in, nil when
+// there is none.
+func (c *Client) AgentSigninStatus(ctx context.Context, p herdrapi.AgentSigninTarget) (*herdrapi.AgentSignin, error) {
+	return c.agentSigninCall(ctx, "agent.signin.status", p)
+}
+
+// AgentSigninCancel calls `agent.signin.cancel`.
+func (c *Client) AgentSigninCancel(ctx context.Context, p herdrapi.AgentSigninCancelParams) (*herdrapi.AgentSignin, error) {
+	return c.agentSigninCall(ctx, "agent.signin.cancel", p)
+}
+
+func (c *Client) agentSigninCall(ctx context.Context, method string, p any) (*herdrapi.AgentSignin, error) {
+	var out herdrapi.ResponseResultAgentSignin
+	if err := c.t.Call(ctx, method, p, &out); err != nil {
+		return nil, c.mapError(method, err)
+	}
+	if out.Type != "agent_signin" {
+		return nil, fmt.Errorf("engine: %s unexpected result type %q", method, out.Type)
+	}
+	return out.Signin, nil
 }
 
 // GitmootMessageShow calls `gitmoot.message.show` (`herdr#943`, capability

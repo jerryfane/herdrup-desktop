@@ -176,3 +176,36 @@ func TestUnlistedReloadsOncePerPaneUntilALaterListPublishes(t *testing.T) {
 		t.Fatal("a later list did not clear the request")
 	}
 }
+
+// What an agent needs before it takes a message comes with its status, goes
+// with the next one that lacks it, and an older list doesn't undo either.
+func TestSetupRequiredFollowsTheStatus(t *testing.T) {
+	decode := func(event, data string) Change {
+		c, _ := Decode(line(event, data))
+		if c == nil {
+			t.Fatalf("%s %s: no change", event, data)
+		}
+		return *c
+	}
+	blocked := decode("pane.agent_status_changed", `{"pane_id":"p1","workspace_id":"w","agent_status":"blocked","agent":"omp","setup_required":{"reason":"sign_in"}}`)
+	other := decode("pane.agent_status_changed", `{"pane_id":"p1","workspace_id":"w","agent_status":"blocked","agent":"omp","setup_required":{}}`)
+	idle := decode("pane.agent_status_changed", `{"pane_id":"p1","workspace_id":"w","agent_status":"idle","agent":"omp"}`)
+	if blocked.Setup != "sign_in" || other.Setup != "setup" || idle.Setup != "" {
+		t.Fatalf("setup = %q, %q, %q", blocked.Setup, other.Setup, idle.Setup)
+	}
+	agents := []herdrapi.AgentInfo{info(t, `{"pane_id":"p1","agent_status":"idle"}`)}
+	var l ledger
+	mark := l.mark()
+	l.record(blocked, time.Now())
+	if got := l.replaySetup(nil, agents, mark); got["p1"] != "sign_in" {
+		t.Fatalf("after the sign-out = %v", got)
+	}
+	l.record(decode("pane.woke", `{"pane_id":"p1"}`), time.Now())
+	if got := l.replaySetup(nil, agents, mark); got["p1"] != "sign_in" {
+		t.Fatalf("an event without a status cleared it: %v", got)
+	}
+	l.record(idle, time.Now())
+	if got := l.replaySetup(map[string]string{"p1": "sign_in"}, agents, mark); got["p1"] != "" {
+		t.Fatalf("after the sign-in = %v", got)
+	}
+}

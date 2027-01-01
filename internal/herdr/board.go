@@ -136,6 +136,9 @@ type Row struct {
 	HibernatedSinceMs *uint64 `json:"hibernatedSinceUnixMs,omitempty"`
 	// WakeError is the last pane.wake_failed error while sleeping.
 	WakeError string `json:"wakeError,omitempty"`
+	// SetupRequired is why the agent takes no message: "sign_in", "setup" or
+	// a reason this app doesn't know; omitted when it takes them.
+	SetupRequired string `json:"setupRequired,omitempty"`
 }
 
 // Section is one group of rows.
@@ -187,6 +190,8 @@ type View struct {
 	Hibernation map[string]herdrapi.PaneHibernation
 	// WakeFailed maps pane id to the last pane.wake_failed error while sleeping.
 	WakeFailed map[string]string
+	// SetupRequired maps pane id to why the agent takes no message.
+	SetupRequired map[string]string
 }
 
 // Matches is the sidebar search's test (herdrup visibleSections): the
@@ -271,6 +276,7 @@ func BuildBoard(agents []herdrapi.AgentInfo, v View) Board {
 				r.WakeError = msg
 			}
 		}
+		r.SetupRequired = v.SetupRequired[e.info.PaneID]
 		if !Matches(r.Match, v.Query) {
 			continue
 		}

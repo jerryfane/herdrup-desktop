@@ -44,6 +44,8 @@ type fake struct {
 	// bgLate leaves it out of the first list.
 	bg     atomic.Int32
 	bgLate atomic.Bool
+	// setup makes the one agent wait for a sign-in in agent.list.
+	setup atomic.Bool
 }
 
 func newFake(t *testing.T, eventsV2 bool) (*fake, *bridge.Client) {
@@ -80,6 +82,9 @@ func newFakeWith(t *testing.T, eventsV2 bool, extra map[string]bool) (*fake, *br
 				a := map[string]any{"pane_id": "w1:p1", "agent_status": status}
 				if n := f.bg.Load(); n > 0 && !(first && f.bgLate.Load()) {
 					a["background_work"] = map[string]any{"subagents": n, "reviews": 0, "ci_checks": 0}
+				}
+				if f.setup.Load() {
+					a["setup_required"] = map[string]any{"reason": "sign_in"}
 				}
 				return map[string]any{"type": "agent_list", "agents": []any{a}}, nil
 			}
@@ -624,5 +629,21 @@ func TestDecodeToolRequestedValidation(t *testing.T) {
 	got := live.DecodeToolRequested(herdrapi.SubscriptionStreamEvent{Event: "pane.tool_requested", Data: json.RawMessage(`{"pane_id":"w1:p1","tool":"browser","url":" http://localhost:5173/shop ","path":"/etc/passwd","requested_at_ms":4}`)})
 	if want := (live.PaneToolRequested{PaneID: "w1:p1", Tool: "browser", URL: "http://localhost:5173/shop", RequestedAtMs: 4}); got == nil || *got != want {
 		t.Errorf("browser request = %+v, want %+v", got, want)
+	}
+}
+
+// The list and the status event both say that an agent waits for a sign-in,
+// also on a host that advertises nothing about it.
+func TestSetupRequiredReachesTheUpdates(t *testing.T) {
+	f, c := newFake(t, true)
+	f.setup.Store(true)
+	updates, _ := watch(t, c)
+	if u := next(t, updates); u.SetupRequired["w1:p1"] != "sign_in" || u.AgentSignin {
+		t.Fatalf("listed = %v, %v", u.SetupRequired, u.AgentSignin)
+	}
+	waitStreams(t, f, 1)
+	f.events <- `{"event":"pane.agent_status_changed","data":{"pane_id":"w1:p1","workspace_id":"w1","agent_status":"idle","agent":"omp"}}`
+	if u := next(t, updates); len(u.SetupRequired) != 0 {
+		t.Fatalf("after the sign-in = %v", u.SetupRequired)
 	}
 }

@@ -102,6 +102,8 @@ type Client struct {
 	guestFolderShare    bool // capabilities.guest_folder_share, until the herdr schema pin carries it
 	transcriptImages    bool // capabilities.transcript_images, until the herdr schema pin carries it
 	gitmootMessageShow  bool // capabilities.gitmoot_message_show, until the herdr schema pin carries it
+	agentCommands       bool // capabilities.agent_commands, until the herdr schema pin carries it
+	agentSignin         bool // capabilities.agent_signin, until the herdr schema pin carries it
 	paneShowTool        bool // capabilities.pane_show_tool, until the herdr schema pin carries it
 	guestTools          bool // capabilities.guest_tools, until the herdr schema pin carries it
 	fsReadFile          bool // capabilities.fs_read_file, until the herdr schema pin carries it
@@ -439,6 +441,22 @@ func (c *Client) SupportsTranscriptImages(ctx context.Context) bool {
 		return false
 	}
 	return c.CachedTranscriptImages()
+}
+
+// CachedAgentCommands reports whether the last successful Ping advertised
+// capabilities.agent_commands (herdr#1321, not yet in the pinned schema).
+func (c *Client) CachedAgentCommands() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.agentCommands
+}
+
+// CachedAgentSignin reports whether the last successful Ping advertised
+// capabilities.agent_signin (herdr#1320, not yet in the pinned schema).
+func (c *Client) CachedAgentSignin() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.agentSignin
 }
 
 // CachedGitmootMessageShow reports whether the last successful Ping advertised

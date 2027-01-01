@@ -1013,16 +1013,18 @@ describe("inline agent page in reply", () => {
     vi.useFakeTimers();
 
     /** Runs a page whose height is `content(frame)`. It reports again whenever its frame changed, and does
-     *  not know why: in a browser its ResizeObserver can run before the resize event. */
-    const run = async (content: (frame: number) => number, late = 0) => {
+     *  not know why: in a browser its ResizeObserver can run before the resize event. With `marks` it says so
+     *  for 100 ms, as the page guard does. */
+    const run = async (content: (frame: number) => number, late = 0, marks = false) => {
       const heights: number[] = [];
+      let resizedAt = -Infinity;
       const win = {};
       const viewer = openInteractivePageViewer(chatFileFromPath("/work/a.html", { paneId: "p1" }), {
         inline: true,
         viewToken: "view-1",
         runawayTimeoutMs: 0,
         maxInlineHeight: () => 420,
-        onHeightChange: (h) => { heights.push(h); if (heights.length < 50) setTimeout(() => report(), late); },
+        onHeightChange: (h) => { heights.push(h); resizedAt = performance.now(); if (heights.length < 50) setTimeout(() => report(), late); },
         desktopBridge: {
           async openInteractivePage() {
             return { token: "tok", url: "herdrup-page://tok/index.html", origin: "herdrup-page://tok", entryPath: "index.html", version: "v1" };
@@ -1038,8 +1040,8 @@ describe("inline agent page in reply", () => {
       const now = () => parseInt(frame.style.height);
       let last = "";
       const report = () => {
-        const data = { __herdrupPage: 1, type: "height", height: Math.max(now(), content(now())), content: content(now()), resized: false };
-        const key = `${data.height}/${data.content}`;
+        const data = { __herdrupPage: 1, type: "height", height: Math.max(now(), content(now())), content: content(now()), resized: marks && performance.now() - resizedAt < 100 };
+        const key = `${data.height}/${data.content}/${now()}`;
         if (key === last) return;
         last = key;
         doc.defaultView.dispatchEvent(Object.assign(new Event("message"), { source: win, origin: "null", data }));
@@ -1067,13 +1069,13 @@ describe("inline agent page in reply", () => {
         "another layout in a low frame, late": await rest((frame) => (frame < 160 ? 180 : 110), 450),
       }).toEqual({
         "100vh": [200],
-        "100vh and a margin": [200, 216, 232, 248, 264],
+        "100vh and a margin": [200, 216, 232, 248, 264, 272],
         "50vh": [200, 100, 200],
         "50vh and a heading": [200, 150, 200],
         "another layout in a low frame": [200, 110, 200],
-        "100vh and a margin, late": [200, 216, 232, 248, 264],
+        "100vh and a margin, late": [200, 216, 232, 248, 264, 272],
         "50vh, late": [200, 100, 50, 40, 200],
-        "another layout in a low frame, late": [200, 110, 180, 110, 180],
+        "another layout in a low frame, late": [200, 110, 180, 110, 180, 110, 180],
       });
 
       // One that never stops changing is not followed for long.
@@ -1120,6 +1122,43 @@ describe("inline agent page in reply", () => {
       vi.advanceTimersByTime(3_000);
       expect(folded.now()).toBe(100);
       folded.dispose();
+
+      // What looks like a page that follows its frame for a while still gets its last height.
+      const settled = async (from: number, changes: [after: number, height: number][], marks = false) => {
+        const moved = await run(() => from, 0, marks);
+        vi.advanceTimersByTime(3_000);
+        for (const [after, height] of changes) {
+          vi.advanceTimersByTime(after);
+          moved.change(() => height);
+        }
+        vi.advanceTimersByTime(10_000);
+        moved.dispose();
+        return moved.now();
+      };
+      const toggled = (every: number) => [120, 304, 120, 304, 120].map((height): [number, number] => [every, height]);
+      expect({
+        "a fold toggled every 900 ms": await settled(304, toggled(900)),
+        "a fold toggled every 700 ms": await settled(304, toggled(700)),
+        "three folds closed within a second": await settled(304, [[0, 220], [250, 140], [450, 60]], true),
+      }).toEqual({
+        "a fold toggled every 900 ms": 120,
+        "a fold toggled every 700 ms": 120,
+        "three folds closed within a second": 60,
+      });
+
+      // So do equal rows that each load soon after the frame got taller.
+      const list = await run(() => 150);
+      let shown = 0;
+      for (let passed = 0; passed < 60_000; passed += 100) {
+        vi.advanceTimersByTime(100);
+        if (list.heights.length === shown) continue;
+        shown = list.heights.length;
+        vi.advanceTimersByTime(400);
+        const height = 150 + 30 * Math.min(6, shown - 1);
+        list.change(() => height);
+      }
+      expect(list.now()).toBe(330);
+      list.dispose();
 
       const page = await run(() => 64);
       expect(page.now()).toBe(200); // not at once: a page that still loads would jump

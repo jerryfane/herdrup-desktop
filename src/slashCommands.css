@@ -1,0 +1,52 @@
+/* "/" in the chat (slashCommands.ts, herdr#1321): its button, the list over the message box and the
+   cards with what a command answered. */
+.slash-icon { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.slash-icon.slash { width: 20px; height: 20px; }
+.slash-icon.back { width: 16px; height: 16px; }
+.slash-icon.terminal { stroke-width: 1.6; }
+.agent-detail .chat-composer > .composer-slash { align-self: center; padding: 0; background: none; color: var(--color-text); }
+.agent-detail .chat-composer > .composer-slash::before { background: none; }
+.agent-detail .chat-composer > .composer-slash[hidden] { display: none; }
+
+/* As wide as the composer it stands on, 8 px over its border. */
+.slash-drawer { position: absolute; z-index: 3; left: 0; right: 0; bottom: calc(var(--slash-base, 68px) + 4px); box-sizing: border-box; width: min(calc(var(--gram-column, 720px) - 24px), calc(100% - 24px)); margin: 0 auto; padding: var(--space-stack-small); border: 1px solid var(--color-hairline); border-radius: var(--radius-group); background: var(--color-surface); color: var(--color-text); font: 400 15px/20px var(--font-app); cursor: default; }
+.slash-drawer[hidden] { display: none; }
+.slash-list { max-height: min(290px, 42vh); overflow-y: auto; overscroll-behavior: contain; }
+.slash-row { display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-height: 36px; padding: 0 10px; border-radius: var(--radius-selection); }
+.slash-row strong { flex: none; font-weight: 500; }
+.slash-about { flex: 1; min-width: 0; overflow: hidden; color: var(--color-text-dim); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
+.slash-value { flex: none; max-width: 45%; overflow: hidden; color: var(--color-text-dim); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
+.slash-row[aria-selected="true"] { background: var(--color-surface-raised); }
+.slash-model { min-height: 40px; padding-block: 4px; justify-content: space-between; }
+.slash-model-name { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+.slash-model-name strong { min-width: 0; flex: 0 1 auto; overflow-wrap: anywhere; }
+.slash-model-name span { flex: none; color: var(--color-text-dim); font-size: 13px; line-height: 16px; }
+.slash-crumb { display: flex; align-items: center; gap: 6px; padding: 2px 10px 6px 0; }
+.slash-crumb strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.slash-crumb > span { min-width: 0; overflow: hidden; color: var(--color-text-dim); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
+.agent-detail .slash-back { display: flex; flex: none; align-items: center; justify-content: center; width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--color-text); }
+.slash-levels { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 10px 8px; }
+.slash-level { padding: 0 14px; border-radius: 17px; background: var(--color-surface-raised); font-size: 14px; line-height: 34px; }
+.slash-level[data-current="true"] { background: var(--color-text); color: var(--color-ground); font-weight: 500; }
+.slash-level[aria-selected="true"]:not([data-current="true"]) { outline: var(--size-focus-ring) solid var(--color-text-dim); outline-offset: 2px; }
+.slash-line { margin: 0; padding: 8px 10px; color: var(--color-text-dim); }
+.slash-answers { display: flex; gap: 8px; padding: 2px 10px 8px; }
+.agent-detail .slash-button { display: inline-flex; align-items: center; gap: 7px; height: auto; min-height: 0; padding: 0 13px; border: 0; border-radius: 17px; background: var(--color-surface-raised); color: var(--color-text); font: 500 14px/34px var(--font-app); }
+.agent-detail .slash-answers .slash-button[aria-selected="true"] { outline: var(--size-focus-ring) solid var(--color-text-dim); outline-offset: 2px; }
+
+.slash-card { box-sizing: border-box; width: min(100%, calc(var(--gram-column, 720px) - 32px)); margin: 0 auto 10px; color: var(--color-text); font: 400 calc(15px * var(--chat-text-scale, 1))/calc(21px * var(--chat-text-scale, 1)) var(--font-app); }
+.slash-result { padding: 10px 12px; border: 1px solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-surface); }
+.slash-output { max-height: 320px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.slash-result small { display: block; margin-top: 3px; color: var(--color-text-dim); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.slash-result .slash-button { margin-top: 9px; }
+.slash-note { display: flex; align-items: center; gap: 8px; color: var(--color-text-dim); font-size: 14px; line-height: 19px; }
+.slash-note b { color: var(--color-text); font-weight: 500; }
+
+@media (max-width: 700px) {
+  .slash-row { min-height: 44px; }
+  .slash-model { min-height: 48px; }
+  .slash-model-name { flex-direction: column; align-items: flex-start; gap: 0; }
+  .slash-computer { display: none; }
+  .agent-detail .slash-back { width: 44px; height: 44px; margin: -6px; }
+  .slash-crumb { padding: 6px 10px 8px 6px; }
+}
