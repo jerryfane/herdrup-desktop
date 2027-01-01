@@ -9,7 +9,7 @@
 .signin-about, .signin-busy, .signin-problem, .signin-label { margin: 2px 0 0; color: var(--color-text-dim); font-size: 14px; line-height: 19px; }
 .signin-busy { margin-top: 10px; }
 .signin-problem { margin-top: 10px; color: var(--color-text); }
-.signin-label { margin: 14px 0 8px; }
+.signin-label { margin: 14px 0 8px; white-space: pre-line; }
 .signin-label.spare { font-size: 13px; }
 
 .signin-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
