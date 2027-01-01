@@ -27,7 +27,7 @@ import {
   toBlobPart,
 } from "./chatFileReader";
 import { FILE_MISSING, fileAccessMessage, isOverPreviewLimit, READ_ERRORS } from "./chatFilePolicy";
-import { openInteractivePageViewer } from "./interactivePageViewer";
+import { openInteractivePageViewer, type InteractivePageViewerOptions } from "./interactivePageViewer";
 import type { PageAssetFetcher } from "./web/pageSandbox";
 import { attachImageZoom } from "./imageZoom";
 import { accessibilityLabel, sanitizeSVG, svgVariables } from "./svgDiagram";
@@ -1319,6 +1319,44 @@ function createFallbackViewer(file: ChatFile): ChatFileViewer {
     size => `${thisFile(size)} can't be viewed here. Save or share it to open it in another app.`);
 }
 
+function createWebPageFetcher(): (page: ChatFile) => PageAssetFetcher {
+  return (page: ChatFile): PageAssetFetcher => ({
+    async readFile(fullPath, maxBytes) {
+      if (fullPath === page.path) return loadFileBytes(page);
+      const target = chatFileFromPath(fullPath, {
+        hostId: page.hostId, paneId: page.paneId, viewToken: page.viewToken,
+      });
+      const source = getChatFileSource();
+      return source.readAll
+        ? source.readAll(target, maxBytes)
+        : readFullViaRanges(source, target, maxBytes);
+    },
+  });
+}
+
+export function openInlinePageViewer(
+  file: ChatFile,
+  options: Omit<InteractivePageViewerOptions, "inline"> = {},
+): ChatFileViewer {
+  if (isSecretFilePath(file.path)) {
+    const root = el("div", "cf-viewer cf-viewer--missing");
+    renderMessageState(root, file.title || "File", "This file cannot be opened here.");
+    return {
+      element: root,
+      controls: () => [],
+      onControlsChanged() {},
+      dispose() { root.replaceChildren(); },
+    };
+  }
+  const webFetcher = options.webFetcher ?? (isMyGo() ? undefined : createWebPageFetcher());
+  return openInteractivePageViewer(file, {
+    ...options,
+    inline: true,
+    viewToken: options.viewToken || file.viewToken || getActiveChatFileToken() || file.paneId,
+    webFetcher,
+  });
+}
+
 // ---- Public seam entry points ----
 
 export function openViewer(file: ChatFile): ChatFileViewer {
@@ -1342,20 +1380,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
     case "page": {
-      const webFetcher = isMyGo()
-        ? undefined
-        : (page: ChatFile): PageAssetFetcher => ({
-            async readFile(fullPath, maxBytes) {
-              if (fullPath === page.path) return loadFileBytes(page);
-              const target = chatFileFromPath(fullPath, {
-                hostId: page.hostId, paneId: page.paneId, viewToken: page.viewToken,
-              });
-              const source = getChatFileSource();
-              return source.readAll
-                ? source.readAll(target, maxBytes)
-                : readFullViaRanges(source, target, maxBytes);
-            },
-          });
+      const webFetcher = isMyGo() ? undefined : createWebPageFetcher();
       return openInteractivePageViewer(file, {
         viewToken: file.viewToken || getActiveChatFileToken() || file.paneId,
         webFetcher,

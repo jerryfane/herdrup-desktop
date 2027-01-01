@@ -1,10 +1,115 @@
 /** Reply file cards: one neutral card per unique file named in a reply, with a miniature
  *  thumbnail, title, type + size/detail subtitle, and an open arrow (matching v2-A.png). */
 
-import type { ChatFile, ChatFileKind } from "./chatFiles";
+import type { ChatFile, ChatFileKind, ChatFileViewer } from "./chatFiles";
 import { isSecretFilePath } from "./chatFilePolicy";
 import { formatFileSize } from "./chatFileReader";
 import { thumbnail, thumbnailWaits } from "./chatFileViewers";
+
+export interface InlinePageController {
+  /** Whether a file card should show the 'Show here' inline action. */
+  canShow(file: ChatFile): boolean;
+  /** Toggle inline display for a page card. */
+  toggle(
+    file: ChatFile,
+    item: HTMLElement,
+    host: HTMLElement,
+    button: HTMLButtonElement,
+    replyContainer?: HTMLElement,
+  ): void;
+  /** Returns the active inline card item if it lives inside `container`. */
+  activeItemIn(container: HTMLElement): { item: HTMLElement; path: string } | null;
+  /** Returns the reply container currently holding the active inline page, if any. */
+  activeContainer(): HTMLElement | null;
+  /** Stops and disposes the active inline page if its card left the document. */
+  pruneDisconnected(): void;
+  /** Hides and disposes any currently running inline page. */
+  hide(): void;
+  /** Disposes the controller and any running inline page. */
+  dispose(): void;
+}
+
+export interface InlinePageControllerOptions {
+  /** Additional access gate (e.g. guest permissions); always requires kind === "page" and non-secret path. */
+  canShow?: (file: ChatFile) => boolean;
+  /** Opens the isolated interactive page viewer for `file`. */
+  openViewer: (file: ChatFile) => ChatFileViewer;
+  /** Called after an inline page opens or closes so the chat can keep scroll place. */
+  onChange?: () => void;
+}
+
+interface ActiveInlinePage {
+  path: string;
+  item: HTMLElement;
+  host: HTMLElement;
+  button: HTMLButtonElement;
+  viewer: ChatFileViewer;
+  replyContainer: HTMLElement | null;
+}
+
+/** Manages at most one running inline agent page per chat. */
+export function createInlinePageController(options: InlinePageControllerOptions): InlinePageController {
+  let active: ActiveInlinePage | null = null;
+
+  function hide() {
+    const current = active;
+    if (!current) return;
+    active = null;
+    current.viewer.dispose();
+    current.host.replaceChildren();
+    current.host.hidden = true;
+    current.item.classList?.remove?.("is-inline-open");
+    current.button.textContent = "Show here";
+    current.button.setAttribute("aria-expanded", "false");
+    options.onChange?.();
+  }
+
+  return {
+    canShow(file: ChatFile): boolean {
+      if (file.kind !== "page" || isSecretFilePath(file.path)) return false;
+      return options.canShow ? options.canShow(file) : true;
+    },
+    toggle(file, item, host, button, replyContainer) {
+      if (active && active.item === item) {
+        hide();
+        return;
+      }
+      if (active) hide();
+      if (file.kind !== "page" || isSecretFilePath(file.path)) return;
+      if (options.canShow && !options.canShow(file)) return;
+      const viewer = options.openViewer(file);
+      host.replaceChildren(viewer.element);
+      host.hidden = false;
+      item.classList?.add?.("is-inline-open");
+      button.textContent = "Hide";
+      button.setAttribute("aria-expanded", "true");
+      active = {
+        path: file.path,
+        item,
+        host,
+        button,
+        viewer,
+        replyContainer: replyContainer ?? null,
+      };
+      options.onChange?.();
+    },
+    activeItemIn(container: HTMLElement) {
+      if (!active) return null;
+      if (active.replyContainer === container || container.contains(active.item)) {
+        return { item: active.item, path: active.path };
+      }
+      return null;
+    },
+    activeContainer() {
+      return active?.replyContainer ?? null;
+    },
+    pruneDisconnected() {
+      if (active && !active.item.isConnected) hide();
+    },
+    hide,
+    dispose: hide,
+  };
+}
 
 export function kindLabel(kind: ChatFileKind): string {
   switch (kind) {
@@ -39,7 +144,9 @@ function fileBaseName(path: string): string {
 
 /** Whether the miniature of this card, as built below, waits until it is known at which of its two paths the file is. */
 export function cardPreviewWaits(card: HTMLElement): boolean {
-  return thumbnailWaits(card.firstElementChild?.firstElementChild ?? null);
+  const isCard = card.className.split(/\s+/).includes("cf-card");
+  const button = isCard ? card : card.querySelector<HTMLElement>(".cf-card");
+  return thumbnailWaits(button?.firstElementChild?.firstElementChild ?? null);
 }
 
 /** Build one neutral clickable file card matching the approved design (v2-A.png). */
@@ -47,7 +154,9 @@ export function buildChatFileCard(
   file: ChatFile,
   onOpen: (file: ChatFile) => void,
   detail?: string,
-): HTMLButtonElement {
+  inline?: InlinePageController,
+  replyContainer?: HTMLElement,
+): HTMLElement {
   const card = document.createElement("button");
   card.type = "button";
   card.className = "cf-card";
@@ -81,13 +190,43 @@ export function buildChatFileCard(
     e.stopPropagation();
     onOpen(file);
   });
-  return card;
+
+  if (!inline || !inline.canShow(file)) return card;
+
+  const item = document.createElement("div");
+  item.className = "cf-card-item";
+  item.dataset.filePath = file.path;
+
+  const row = document.createElement("div");
+  row.className = "cf-card-row";
+
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "cf-btn cf-inline-toggle";
+  toggle.textContent = "Show here";
+  toggle.setAttribute("aria-expanded", "false");
+
+  const host = document.createElement("div");
+  host.className = "cf-card-inline-host";
+  host.hidden = true;
+
+  toggle.addEventListener("click", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    inline.toggle(file, item, host, toggle, replyContainer);
+  });
+
+  row.append(card, toggle);
+  item.append(row, host);
+  return item;
 }
 
 /** Render a deduplicated list of file cards for a reply (one card per unique path). */
 export function renderChatFileCards(
   files: readonly ChatFile[],
   onOpen: (file: ChatFile) => void,
+  inline?: InlinePageController,
+  replyContainer?: HTMLElement,
 ): HTMLElement | null {
   const seen = new Set<string>();
   const unique: ChatFile[] = [];
@@ -102,7 +241,7 @@ export function renderChatFileCards(
   const list = document.createElement("div");
   list.className = "cf-card-list";
   for (const f of unique) {
-    list.append(buildChatFileCard(f, onOpen));
+    list.append(buildChatFileCard(f, onOpen, undefined, inline, replyContainer));
   }
   return list;
 }

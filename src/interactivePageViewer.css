@@ -16,6 +16,16 @@
   border: var(--size-hairline) solid var(--color-hairline);
   border-radius: var(--radius-card);
   overflow: hidden;
+  touch-action: pan-y;
+}
+
+.ipv-root--inline .ipv-stage {
+  overflow: hidden;
+}
+
+.ipv-root--inline .ipv-frame {
+  min-height: 120px;
+  overscroll-behavior: auto;
 }
 
 .ipv-banner {

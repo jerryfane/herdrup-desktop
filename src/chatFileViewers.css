@@ -91,6 +91,66 @@
   color: var(--color-text);
 }
 
+.cf-card-item {
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-selection);
+  background: var(--color-surface);
+  overflow: hidden;
+  transition: border-color 140ms ease;
+}
+
+.cf-card-item:hover {
+  border-color: var(--color-highlight);
+}
+
+.cf-card-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-stack-medium);
+  padding-right: var(--space-stack-large);
+  min-width: 0;
+}
+
+.cf-card-row > .cf-card {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding-right: var(--space-stack-small);
+}
+
+.cf-card-row > .cf-card:hover {
+  background: var(--color-surface-raised);
+  border-color: transparent;
+}
+
+.cf-card-row > .cf-card:focus-visible {
+  outline-offset: -2px;
+}
+
+.cf-btn.cf-inline-toggle {
+  flex: none;
+  height: 30px;
+  padding: 0 var(--space-stack-large);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cf-card-inline-host {
+  border-top: var(--size-hairline) solid var(--color-hairline);
+}
+
+.cf-card-inline-host[hidden] {
+  display: none;
+}
+
+.cf-card-inline-host > .ipv-root--inline {
+  border: 0;
+  border-radius: 0;
+}
+
 /* ---- Shared thumbnail surface (used in cards and start-page 2-col grid) ---- */
 
 .cf-thumb {
