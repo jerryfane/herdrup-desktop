@@ -54,6 +54,10 @@ export interface InteractivePageViewerOptions {
   sandboxUrl?: string;
   /** Render compact inline mode inside a chat reply with bounded auto-height. */
   inline?: boolean;
+  /** Maximum height in pixels for inline mode (e.g. ~60% of the chat viewport height). */
+  maxInlineHeight?: () => number;
+  /** Called whenever inline mode updates its rendered height so the chat can keep scroll place. */
+  onHeightChange?: (height: number) => void;
   /** Heartbeat silence threshold in ms before surfacing the unresponsive banner (0 disables). */
   runawayTimeoutMs?: number;
   /** Callback for validated page-to-app messages. */
@@ -61,6 +65,9 @@ export interface InteractivePageViewerOptions {
 }
 
 const DEFAULT_RUNAWAY_TIMEOUT_MS = 12_000;
+const INLINE_MIN_HEIGHT_PX = 120;
+const INLINE_DEFAULT_HEIGHT_PX = 200;
+const INLINE_FALLBACK_MAX_HEIGHT_PX = 540;
 
 /**
  * Implements the ChatFileViewer seam (SPEC-step2 section 3) for interactive agent
@@ -132,6 +139,8 @@ export function openInteractivePageViewer(
   let activeFrame: HTMLIFrameElement | null = null;
   let staticFallbackEl: HTMLElement | null = null;
   let hasReportedAlive = false;
+  let lastReportedHeight: number | null = null;
+  let appliedInlineHeight = 0;
   let lastBundle: SandboxBundle | null = null;
   let webDispose: (() => void) | null = null;
   let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
@@ -153,6 +162,26 @@ export function openInteractivePageViewer(
   const useWebSandbox = Boolean(options.webFetcher) || (!options.desktopBridge && (webGuest || !isMyGo()));
   const bridge = options.desktopBridge ?? defaultDesktopBridge();
   const runawayTimeoutMs = options.runawayTimeoutMs ?? DEFAULT_RUNAWAY_TIMEOUT_MS;
+
+  function resolveMaxInlineHeight(): number {
+    const custom = options.maxInlineHeight?.();
+    if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) {
+      return Math.max(INLINE_MIN_HEIGHT_PX, Math.round(custom));
+    }
+    const winH = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 0;
+    if (winH > 0) return Math.max(INLINE_MIN_HEIGHT_PX, Math.round(winH * 0.6));
+    return INLINE_FALLBACK_MAX_HEIGHT_PX;
+  }
+
+  function applyInlineHeight(rawHeight: number) {
+    if (!options.inline || !activeFrame) return;
+    const clamped = Math.max(INLINE_MIN_HEIGHT_PX, Math.min(resolveMaxInlineHeight(), Math.round(rawHeight)));
+    const px = `${clamped}px`;
+    if (clamped === appliedInlineHeight && activeFrame.style.height === px) return;
+    appliedInlineHeight = clamped;
+    activeFrame.style.height = px;
+    options.onHeightChange?.(clamped);
+  }
 
   function clearRunawayTimer() {
     if (runawayTimer !== null) {
@@ -206,6 +235,8 @@ export function openInteractivePageViewer(
 
   function teardownFrame() {
     clearRunawayTimer();
+    lastReportedHeight = null;
+    appliedInlineHeight = 0;
     if (webDispose) {
       webDispose();
       webDispose = null;
@@ -240,10 +271,8 @@ export function openInteractivePageViewer(
     } else if (msg.type === "height") {
       hasReportedAlive = true;
       armRunawayTimer();
-      if (options.inline && activeFrame) {
-        const clamped = Math.max(120, Math.min(960, msg.height));
-        activeFrame.style.height = `${clamped}px`;
-      }
+      lastReportedHeight = msg.height;
+      applyInlineHeight(msg.height);
     } else if (msg.type === "crashed") {
       clearRunawayTimer();
       failed = true;
@@ -284,6 +313,7 @@ export function openInteractivePageViewer(
         });
         activeFrame = mounted.iframe;
         webDispose = mounted.dispose;
+        applyInlineHeight(INLINE_DEFAULT_HEIGHT_PX);
         viewport.append(activeFrame);
         armRunawayTimer();
       } else {
@@ -312,6 +342,7 @@ export function openInteractivePageViewer(
 
         iframe.src = handle.url;
         activeFrame = iframe;
+        applyInlineHeight(INLINE_DEFAULT_HEIGHT_PX);
         viewport.append(iframe);
         armRunawayTimer();
       }
@@ -397,6 +428,9 @@ export function openInteractivePageViewer(
 
   const syncNarrowPanel = () => {
     if (disposed) return;
+    if (options.inline && activeFrame) {
+      applyInlineHeight(lastReportedHeight ?? INLINE_DEFAULT_HEIGHT_PX);
+    }
     const next = measureNarrowPanel();
     if (next === narrowPanel) return;
     narrowPanel = next;
@@ -417,7 +451,7 @@ export function openInteractivePageViewer(
     window.addEventListener("resize", onWindowResize);
   }
 
-  void loadPage();
+  void loadPage(Boolean(options.inline));
 
   return {
     element: root,

@@ -91,14 +91,18 @@ import { ChatTools, discardPanel, hadKeyboardInput, type KeptPanel } from "./cha
 import { defaultToolMemory as toolMemory, onToolMemoryForgotten, removeToolMemoryMachine } from "./chatToolsMemory";
 import { agentToolKey, ChatToolRouter, type PaneToolRequest } from "./chatToolsModel";
 import { ChatToolTerminals } from "./chatToolTerminals";
+import { isMyGo } from "mygo-runtime";
 import {
  attachReplyFileCards,
  classifyChatFileKind,
+ createInlinePageController,
  linkChatFiles,
  namedChatFile,
+ openInlinePageViewer,
  setActiveChatFileToken,
  type ChatFile,
  type ChatFileKind,
+ type InlinePageController,
 } from "./chatFiles";
 import { deskOffers, promptLogOffered, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
@@ -1817,6 +1821,24 @@ class Detail {
  }
  /** Whether the server advertised `capabilities.guest_tools` for this guest view. */
  private guestTools = false;
+ private canShowInlinePage(): boolean {
+  if (this.disposed || this.plainTerminal || !this.view || !this.toolsToggle) return false;
+  if ((this.view.guest || webGuest) && !this.guestTools) return false;
+  if (isMyGo() && !this.view.guest && this.view.paneID.includes("/")) return false;
+  return true;
+ }
+ private readonly inlinePages: InlinePageController = createInlinePageController({
+  canShow: () => this.canShowInlinePage(),
+  openViewer: file => {
+   setActiveChatFileToken(this.token);
+   return openInlinePageViewer(file, {
+    viewToken: this.token,
+    maxInlineHeight: () => Math.max(120, Math.round((this.chatScroll.clientHeight || window.innerHeight || 600) * 0.6)),
+    onHeightChange: () => { this.keepChatPlace(); this.followChat(); this.noteChatPlace(); },
+   });
+  },
+  onChange: () => { this.keepChatPlace(); this.followChat(); this.noteChatPlace(); },
+ });
  /** Whether this view opens per-agent details (prompt history, subagent / review / CI sheets):
   *  owners always, and guests when the server advertises `guest_tools`. */
  private opensAgentDetails(): boolean {
@@ -2836,6 +2858,7 @@ class Detail {
   }
   const kept = this.tools?.dispose();
   if (kept) { if (this.toolsKey) keepPanel(this.toolsKey, kept); else discardPanel(kept); }
+  this.inlinePages.dispose();
   this.toolTerminals?.dispose(); this.toolTerminals = undefined;
   closeWriter(); this.generation++; this.beginChatNav(); this.promptSeek.cancel();
   clearInterval(this.statusTimer);
@@ -2888,6 +2911,7 @@ class Detail {
   this.askRecovery.clear();
   this.dictation.stop();
   this.listenPlayer?.dispose(); this.listenPlayer = null;
+  this.inlinePages.dispose();
   this.toolTerminals?.dispose(); this.toolTerminals = undefined;
   this.topics?.dispose();
   clearTimeout(this.refreshTimer); this.refreshTimer = undefined; this.refreshTimerDelay = 0;
@@ -5064,7 +5088,17 @@ class Detail {
     const resolveFile = (path: string) => this.tools?.findChatFile(path);
     linkChatFiles(node, (path, otherPath) => openFile(namedChatFile(path, otherPath, { paneId, hostId, viewToken: this.token, resolveFile })), this.view?.cwd);
     if (row.kind === "entry" && row.entry.kind === "reply") {
-     attachReplyFileCards(node, { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile }, openFile);
+     const meta = { paneId, hostId, viewToken: this.token, namedAt: row.entry.ts_ms, resolveFile };
+     if (old && old === this.inlinePages.activeContainer()) {
+      const strip = ([...old.children] as HTMLElement[]).find(c => c.className?.split(/\s+/).includes("cf-card-list")) ?? null;
+      while (old.firstChild && old.firstChild !== strip) old.firstChild.remove();
+      while (node.firstChild) old.insertBefore(node.firstChild, strip);
+      attachReplyFileCards(old, meta, openFile, undefined, this.inlinePages);
+      old.dataset.signature = signature;
+      for (const [key, d] of disclosures(old, row.id)) d.open = opened.has(key);
+      return old;
+     }
+     attachReplyFileCards(node, meta, openFile, undefined, this.inlinePages);
     }
    }
    node.dataset.id = row.id; node.dataset.signature = signature;
@@ -5135,7 +5169,8 @@ class Detail {
   if (model) nodes.push(model);
   const fromSkeleton = [...this.transcript.children].some(n => n.classList.contains("sk-region"));
   // Keep unchanged rows attached: detaching them on each poll loses keyboard focus.
-  placeRows(this.transcript, nodes);
+  placeRows(this.transcript, nodes, this.inlinePages.activeContainer());
+  this.inlinePages.pruneDisconnected();
   let latestReply: HTMLElement | null = null;
   for (const node of nodes) {
    if (node.classList.contains("chat-message") && node.classList.contains("reply")) {

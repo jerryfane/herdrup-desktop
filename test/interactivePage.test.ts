@@ -635,3 +635,258 @@ describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
     }
   });
 });
+
+describe("inline agent page in reply", () => {
+  function setupFakeDom() {
+    const G = globalThis as { document?: unknown; window?: unknown; HTMLElement?: unknown };
+    const saved = { document: G.document, window: G.window, HTMLElement: G.HTMLElement };
+    return { G, saved };
+  }
+
+  test("not started before click, normal tap opens side panel, height clamps to chat cap, and coexists with side panel", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { attachReplyFileCards, createInlinePageController, linkChatFiles } = await import("../src/chatFiles");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const { G, saved } = setupFakeDom();
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+
+    const openedDesktop: { viewToken: string; path: string; asked: boolean; token: string }[] = [];
+    const closedTokens: string[] = [];
+    let nextTok = 0;
+    const bridge = {
+      async openInteractivePage(viewToken: string, filePath: string, asked: boolean) {
+        const token = `tok-${++nextTok}`;
+        openedDesktop.push({ viewToken, path: filePath, asked, token });
+        return { token, url: `herdrup-page://${token}/index.html`, origin: `herdrup-page://${token}`, entryPath: "index.html", version: "v1" };
+      },
+      async resumeInteractivePage() { throw new Error("unused"); },
+      async closeInteractivePage(token: string) { closedTokens.push(token); },
+    };
+
+    try {
+      const reply = doc.createElement("div");
+      const p = doc.createElement("p");
+      p.append(doc.createTextNode("Built /work/calc.html and /work/notes.pdf."));
+      reply.append(p);
+      doc.body.append(reply);
+
+      const openedPanel: import("../src/chatFiles").ChatFile[] = [];
+      const heightChanges: number[] = [];
+      let chatCap = 420;
+      const inline = createInlinePageController({
+        openViewer: (file) => openInteractivePageViewer(file, {
+          inline: true,
+          viewToken: "view-1",
+          desktopBridge: bridge,
+          maxInlineHeight: () => chatCap,
+          onHeightChange: (h) => heightChanges.push(h),
+          runawayTimeoutMs: 0,
+        }),
+      });
+
+      linkChatFiles(reply as unknown as HTMLElement, () => {});
+      attachReplyFileCards(reply as unknown as HTMLElement, { paneId: "p1", viewToken: "view-1" }, (f) => openedPanel.push(f), undefined, inline);
+
+      // Nothing runs before the user clicks Show here.
+      expect(openedDesktop.length).toBe(0);
+      expect(reply.querySelector("iframe")).toBeNull();
+
+      // Only the page card gets a Show here button, not the PDF.
+      const toggles = reply.all().filter((n) => n.classList.contains("cf-inline-toggle"));
+      expect(toggles.length).toBe(1);
+      expect(toggles[0]!.textContent).toBe("Show here");
+      expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false");
+
+      // Normal tap on the card opens the side panel without starting inline.
+      const pageCardBtn = reply.all().find((n) => n.tagName === "button" && n.className === "cf-card" && n.dataset.filePath === "/work/calc.html")!;
+      pageCardBtn.click();
+      expect(openedPanel.map((f) => f.path)).toEqual(["/work/calc.html"]);
+      expect(openedDesktop.length).toBe(0);
+
+      // Open the same page in the side panel simultaneously.
+      const panelViewer = openInteractivePageViewer(openedPanel[0]!, {
+        viewToken: "view-1",
+        desktopBridge: bridge,
+        runawayTimeoutMs: 0,
+      });
+      await Bun.sleep(0);
+      expect(openedDesktop.length).toBe(1);
+      expect(openedDesktop[0]!.asked).toBe(false);
+
+      // Now click Show here to run inline alongside the panel viewer.
+      toggles[0]!.click();
+      await Bun.sleep(0);
+      expect(openedDesktop.length).toBe(2);
+      expect(openedDesktop[1]!.asked).toBe(true);
+      expect(openedDesktop[1]!.token).not.toBe(openedDesktop[0]!.token);
+      expect(toggles[0]!.textContent).toBe("Hide");
+      expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true");
+
+      const inlineFrame = reply.querySelector("iframe") as FakeElement & { contentWindow?: unknown; style: { height?: string } };
+      expect(inlineFrame).not.toBeNull();
+      expect(inlineFrame.getAttribute("sandbox")).toBe("allow-scripts");
+      expect(inlineFrame.style.height).toBe("200px");
+
+      // Height messages clamp to [120, chatCap] and notify onHeightChange.
+      const fakeWin = {};
+      inlineFrame.contentWindow = fakeWin;
+      const sendHeight = (h: number) => doc.defaultView.dispatchEvent(
+        Object.assign(new Event("message"), { source: fakeWin, origin: "null", data: { __herdrupPage: 1, type: "height", height: h } }),
+      );
+      sendHeight(800);
+      expect(inlineFrame.style.height).toBe("420px");
+      expect(heightChanges.at(-1)).toBe(420);
+
+      // Hiding inline closes only the inline token; the panel viewer stays open.
+      toggles[0]!.click();
+      expect(closedTokens).toEqual([openedDesktop[1]!.token]);
+      expect(toggles[0]!.textContent).toBe("Show here");
+      expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false");
+      expect(reply.querySelector("iframe")).toBeNull();
+
+      panelViewer.dispose();
+      expect(closedTokens).toEqual([openedDesktop[1]!.token, openedDesktop[0]!.token]);
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
+
+  test("second page hides the first, re-render keeps the same running frame, and chat close / transcript exit dispose it", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { attachReplyFileCards, createInlinePageController, linkChatFiles } = await import("../src/chatFiles");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const { G, saved } = setupFakeDom();
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+
+    const closedTokens: string[] = [];
+    let openCount = 0;
+    const bridge = {
+      async openInteractivePage(_viewToken: string, filePath: string) {
+        const token = `tok-${++openCount}-${filePath}`;
+        return { token, url: `herdrup-page://${token}/index.html`, origin: `herdrup-page://${token}`, entryPath: "index.html", version: "v1" };
+      },
+      async resumeInteractivePage() { throw new Error("unused"); },
+      async closeInteractivePage(token: string) { closedTokens.push(token); },
+    };
+
+    try {
+      const reply1 = doc.createElement("div");
+      const p1 = doc.createElement("p");
+      p1.append(doc.createTextNode("First /work/one.html"));
+      reply1.append(p1);
+      const reply2 = doc.createElement("div");
+      const p2 = doc.createElement("p");
+      p2.append(doc.createTextNode("Second /work/two.html"));
+      reply2.append(p2);
+      doc.body.append(reply1, reply2);
+
+      const inline = createInlinePageController({
+        openViewer: (file) => openInteractivePageViewer(file, {
+          inline: true,
+          viewToken: "view-2",
+          desktopBridge: bridge,
+          runawayTimeoutMs: 0,
+        }),
+      });
+
+      linkChatFiles(reply1 as unknown as HTMLElement, () => {});
+      linkChatFiles(reply2 as unknown as HTMLElement, () => {});
+      attachReplyFileCards(reply1 as unknown as HTMLElement, { paneId: "p1", viewToken: "view-2" }, () => {}, undefined, inline);
+      attachReplyFileCards(reply2 as unknown as HTMLElement, { paneId: "p1", viewToken: "view-2" }, () => {}, undefined, inline);
+
+      const btn1 = reply1.querySelector(".cf-inline-toggle")!;
+      const btn2 = reply2.querySelector(".cf-inline-toggle")!;
+
+      // Start first page.
+      btn1.click();
+      await Bun.sleep(0);
+      expect(openCount).toBe(1);
+      const frame1 = reply1.querySelector("iframe")!;
+      expect(frame1).not.toBeNull();
+
+      // Re-rendering reply1 (e.g. streaming text adding another file) keeps the EXACT same running iframe without restarting.
+      const extra = doc.createElement("p");
+      extra.append(doc.createTextNode("Also /work/report.pdf"));
+      reply1.insertBefore(extra, reply1.querySelector(".cf-card-list"));
+      linkChatFiles(extra as unknown as HTMLElement, () => {});
+      attachReplyFileCards(reply1 as unknown as HTMLElement, { paneId: "p1", viewToken: "view-2" }, () => {}, undefined, inline);
+      expect(openCount).toBe(1);
+      expect(reply1.querySelector("iframe")).toBe(frame1);
+      expect(closedTokens).toEqual([]);
+
+      // Starting second page hides and disposes the first.
+      btn2.click();
+      await Bun.sleep(0);
+      expect(openCount).toBe(2);
+      expect(closedTokens).toEqual(["tok-1-/work/one.html"]);
+      expect(btn1.textContent).toBe("Show here");
+      expect(reply1.querySelector("iframe")).toBeNull();
+      expect(btn2.textContent).toBe("Hide");
+      expect(reply2.querySelector("iframe")).not.toBeNull();
+
+      // Reply leaving the transcript disposes the running inline page.
+      reply2.remove();
+      inline.pruneDisconnected();
+      expect(closedTokens).toEqual(["tok-1-/work/one.html", "tok-2-/work/two.html"]);
+
+      // Re-open on reply1, then dispose controller (chat close / agent switch).
+      btn1.click();
+      await Bun.sleep(0);
+      expect(openCount).toBe(3);
+      inline.dispose();
+      expect(closedTokens).toEqual(["tok-1-/work/one.html", "tok-2-/work/two.html", "tok-3-/work/one.html"]);
+      expect(reply1.querySelector("iframe")).toBeNull();
+      expect(btn1.textContent).toBe("Show here");
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
+
+  test("no Show here button appears when access is denied (e.g. guest without guestTools)", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { attachReplyFileCards, createInlinePageController, linkChatFiles } = await import("../src/chatFiles");
+    const { G, saved } = setupFakeDom();
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+
+    try {
+      const reply = doc.createElement("div");
+      const p = doc.createElement("p");
+      p.append(doc.createTextNode("See /work/dashboard.html"));
+      reply.append(p);
+      doc.body.append(reply);
+
+      let opened = 0;
+      const inline = createInlinePageController({
+        canShow: () => false,
+        openViewer: () => {
+          opened++;
+          throw new Error("must not open");
+        },
+      });
+
+      linkChatFiles(reply as unknown as HTMLElement, () => {});
+      attachReplyFileCards(reply as unknown as HTMLElement, { paneId: "p1", viewToken: "view-guest" }, () => {}, undefined, inline);
+
+      expect(reply.querySelector(".cf-inline-toggle")).toBeNull();
+      expect(reply.querySelector(".cf-card")).not.toBeNull();
+      expect(opened).toBe(0);
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
+});
