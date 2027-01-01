@@ -9,17 +9,16 @@ export type CommandList = ResponseResultAgentCommands;
 const MAX_COMMAND = 4000;
 
 /** The useful commands, first when nothing is typed, with our own short texts. */
-const USEFUL: readonly (readonly [name: string, text: string])[] = [
-  ["model", "Change the model"],
-  ["effort", "How long it thinks"],
-  ["plan", "Plan first, then build"],
-  ["compact", "Make room, keep a summary"],
-  ["usage", "How much of your plan is used"],
-  ["rename", "Rename this chat"],
-  ["review", "Check the changes"],
-];
-const USEFUL_TEXT = new Map(USEFUL);
-const USEFUL_RANK = new Map(USEFUL.map(([name], rank) => [name, rank]));
+const USEFUL_TEXT = new Map(Object.entries({
+  model: "Change the model",
+  effort: "How long it thinks",
+  plan: "Plan first, then build",
+  compact: "Make room, keep a summary",
+  usage: "How much of your plan is used",
+  rename: "Rename this chat",
+  review: "Check the changes",
+}));
+const USEFUL_RANK = new Map([...USEFUL_TEXT.keys()].map((name, rank) => [name, rank]));
 
 /** The message as a command in the writing: its name, and after a space what follows it (null
  *  while the name is still being typed). Null when it isn't one: no leading "/", a path (a second
@@ -68,7 +67,7 @@ function search<T>(items: readonly T[], typed: string, names: (item: T) => strin
 
 /** The useful ones in their order, then the rest A to Z; filtered by the typed name. */
 export function findCommands(list: CommandList, typed: string): AgentCommand[] {
-  const rank = (command: AgentCommand) => USEFUL_RANK.get(command.name) ?? USEFUL.length;
+  const rank = (command: AgentCommand) => USEFUL_RANK.get(command.name) ?? USEFUL_RANK.size;
   const ordered = [...list.commands].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   return search(ordered, typed, command => [command.name], command => `${command.name} ${commandText(command)}`);
 }

@@ -65,6 +65,7 @@ export class FakeDocument extends Listened {
  readonly documentElement: FakeElement;
  constructor() { super(); this.body = new FakeElement("body", this); this.documentElement = new FakeElement("html", this); }
  createElement(tag: string) { return new FakeElement(tag, this); }
+ createElementNS(_space: string, tag: string) { return this.createElement(tag); }
  /** A text node: an element of tag "#text" holding the text. */
  createTextNode(text: string) { const node = new FakeElement("#text", this); node.textContent = text; return node; }
  getElementById(id: string) { return this.body.all().find(n => n.id === id) ?? null; }
@@ -154,6 +155,7 @@ export class FakeElement extends Listened {
   return node;
  }
  /** nodes right after this one in its parent, in order, moved from where they were. */
+ before(...nodes: FakeElement[]) { for (const n of nodes) this.parent?.insertBefore(n, this); }
  after(...nodes: FakeElement[]) {
   const parent = this.parent;
   if (parent === null) return;

@@ -1,7 +1,7 @@
 // "/" in the chat (src/slashModel.ts, herdr#1321): when the list opens, its order and filter, and
 // the steps that ask for a model, a level or an option.
 import { expect, test } from "bun:test";
-import { chooseCommand, currentValue, findCommands, findModels, knownCommand, parseSlash, slashStep, thinkingLevels, type CommandList } from "../src/slashModel";
+import { canRun, chooseCommand, currentValue, findCommands, findModels, knownCommand, parseSlash, slashStep, thinkingLevels, type CommandList } from "../src/slashModel";
 
 const list: CommandList = {
   type: "agent_commands",
@@ -53,6 +53,23 @@ test("models filter by name, provider and id, in omp's order", () => {
   expect(slashStep("/model sonnet 5", list)).toMatchObject({ kind: "models", models: [{ id: "anthropic/claude-sonnet-5-5" }] });
   // No match stays open, to say so.
   expect(slashStep("/model zzz", list)).toMatchObject({ kind: "models", models: [] });
+});
+
+test("a name or id typed out in full comes before those it starts", () => {
+  const model = (id: string, name: string) => ({ id, name, provider: "anthropic", provider_name: "Claude", thinking: [] });
+  const more = { ...list, models: [model("anthropic/claude-opus-5-6", "Opus 5.6"), model("anthropic/claude-opus-5", "Opus 5")], commands: [...list.commands, { name: "mode", kind: "run" }] };
+  expect(names(findModels(more, "anthropic/claude-opus-5"))).toEqual(["Opus 5", "Opus 5.6"]);
+  expect(names(findModels(more, "opus 5"))).toEqual(["Opus 5", "Opus 5.6"]);
+  expect(names(findCommands(more, "mode"))).toEqual(["mode", "model"]);
+});
+
+test("a command waits for what it can't go without", () => {
+  for (const text of ["/model", "/model zzz", "/model claude-sonnet-5-5"]) expect(canRun(text, command("model"), list)).toBe(false);
+  expect(canRun("/model anthropic/claude-sonnet-5-5 ", command("model"), list)).toBe(true);
+  expect(canRun("/effort", command("effort"), list)).toBe(false);
+  expect(canRun("/add-dir ", command("add-dir"), list)).toBe(false);
+  expect(canRun("/add-dir ~/work", command("add-dir"), list)).toBe(true);
+  expect(canRun("/compact", command("compact"), list)).toBe(true);
 });
 
 test("levels are the ones the current model takes, with off and auto", () => {

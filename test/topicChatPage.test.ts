@@ -3,7 +3,7 @@
 // conversation, its width handles, and the Inbox's own composer lent to the topic (the grow handle,
 // files pasted or dropped as chips, saved prompts and the mic); and a handover between the Inbox
 // and a topic (relay) as both chats draw it; and the chat's up arrow to the owner's previous prompt.
-import { afterAll, beforeAll, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, setSystemTime, test } from "bun:test";
 import { Terminal } from "@xterm/xterm";
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { openStatus } from "./openStatus";
@@ -5872,5 +5872,128 @@ test("background prompt-send verification keeps neutral state until settled, sur
   send("goes out");
   await settle();
   expect(status().text()).toBe("");
+ });
+});
+
+// "/" in the chat (slashCommands.ts, herdr#1321), on the page that holds it.
+describe("slash commands", () => {
+ const OPUS = "anthropic/claude-opus-5-6", SONNET = "anthropic/claude-sonnet-5-5";
+ const model = (id: string, name: string) => ({ id, name, provider: "anthropic", provider_name: "Claude", thinking: ["low", "high"] });
+ const list = (current: string) => ({ type: "agent_commands", signed_in: true, current: { model: current, thinking: "high" }, models: [model(OPUS, "Opus 5.6"), model(SONNET, "Sonnet 5.5")],
+  commands: [{ name: "model", kind: "models" }, { name: "compact", kind: "run", interrupts: true }, { name: "rename", hint: "[title]", kind: "run" }] });
+ const box = () => doc.body.all().find(n => n.tagName === "textarea" && n.className.split(" ").includes("chat-input"))!;
+ const type = (text: string) => { box().value = text; box().dispatchEvent(new Event("input")); };
+ const enter = () => { box().dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" })); };
+ const ran = () => calls.filter(c => c.method === "Desk.RunAgentCommand").map(c => c.args[1]);
+ const drawer = () => withClass(doc.body, "slash-drawer")[0]!;
+ const cards = () => withClass(doc.body, "slash-card").map(n => n.text());
+ const open = (role: Record<string, Answer>, view: Record<string, unknown> = {}) => openPage("chat", "", topicPage(), { agentCommands: true, ...view }, { "Desk.AgentCommands": () => list(OPUS), ...role });
+ /** Past a double press. */
+ const later = () => new Promise(resolve => setTimeout(resolve, 320));
+
+ test("the button shows only where the agent takes commands", async () => {
+  await open({}, { agentCommands: undefined });
+  expect(withClass(doc.body, "composer-slash")).toHaveLength(0);
+  page.closeInteraction();
+  await open({}, { harness: "claude" });
+  expect(withClass(doc.body, "composer-slash")).toHaveLength(0);
+  page.closeInteraction();
+  await open({});
+  expect(withClass(doc.body, "composer-slash")).toHaveLength(1);
+ });
+
+ test("a refused or failed command is back in the box, with the reason", async () => {
+  for (const error of ["herdr: agent_not_ready: a question is open", "connection lost"]) {
+   await open({ "Desk.RunAgentCommand": () => { throw new Error(error); } });
+   type("/rename Bakery website"); await settle();
+   enter();
+   expect(box().value).toBe("");
+   await settle();
+   expect(ran()).toEqual(["/rename Bakery website"]);
+   expect(box().value).toBe("/rename Bakery website");
+   expect(drawer().hidden).toBe(true);
+   expect(cards()[0]).toContain(error === "connection lost" ? "it may have run" : "Nothing was run");
+   page.closeInteraction(); calls = []; stored.clear();
+  }
+ });
+
+ test("text written meanwhile stays, the failed command on the unsent line", async () => {
+  let refuse!: (error: Error) => void;
+  await open({ "Desk.RunAgentCommand": () => new Promise((_, reject) => { refuse = reject; }) });
+  type("/rename Bakery website"); await settle(); enter(); await settle();
+  type("And the prices?");
+  refuse(new Error("herdr: agent_not_ready: a question is open")); await settle();
+  expect(box().value).toBe("And the prices?");
+  expect(doc.body.text()).toContain("Not sent: /rename Bakery website");
+ });
+
+ test("leaving the chat while a command runs keeps its text when it fails", async () => {
+  let refuse!: (error: Error) => void;
+  await open({ "Desk.RunAgentCommand": () => new Promise((_, reject) => { refuse = reject; }) });
+  type("/rename Bakery website"); await settle(); enter(); await settle();
+  page.closeInteraction();
+  refuse(new Error("herdr: agent_not_ready: a question is open")); await settle();
+  await open({});
+  expect(box().value).toBe("/rename Bakery website");
+  expect(drawer().hidden).toBe(true);
+ });
+
+ test("a double press neither picks a model nor answers the question before an interruption", async () => {
+  await open({ "Desk.RunAgentCommand": () => ({ type: "agent_command_run", status: "done", current: { model: SONNET } }) });
+  type("/model"); await settle();
+  enter(); enter(); await settle();
+  expect(box().value).toBe("/model ");
+  expect(ran()).toEqual([]);
+  await later();
+  type("/model son"); enter(); enter(); await settle();
+  expect(ran()).toEqual([`/model ${SONNET}`]);
+  expect(cards()[0]).toContain("Sonnet 5.5");
+  page.closeInteraction(); calls = []; stored.clear();
+  await openPage("chat", "", topicPage({ working: { since_ms: Date.now() } }), { agentCommands: true, group: "working", status: "Working" }, { "Desk.AgentCommands": () => list(OPUS), "Desk.RunAgentCommand": () => ({ type: "agent_command_run", status: "done", current: {} }) });
+  await later();
+  type("/compact"); await settle();
+  enter(); enter(); await settle();
+  expect(drawer().text()).toContain("This stops the answer");
+  expect(ran()).toEqual([]);
+  await later();
+  enter(); await settle();
+  expect(ran()).toEqual(["/compact"]);
+ });
+
+ test("a list read before a switch doesn't bring the old model back", async () => {
+  await open({ "Desk.RunAgentCommand": () => ({ type: "agent_command_run", status: "done", current: { model: SONNET, thinking: "high" } }) });
+  await later();
+  type("/"); await settle(); type("");
+  let answer!: (value: unknown) => void;
+  answers["Desk.AgentCommands"] = () => new Promise(resolve => { answer = resolve; });
+  type("/model son"); await settle(); enter(); await settle();
+  expect(ran()).toEqual([`/model ${SONNET}`]);
+  answer(list(OPUS)); await settle();
+  answers["Desk.AgentCommands"] = () => new Promise(() => {});
+  type("/"); await settle();
+  expect(withClass(drawer(), "slash-value")[0]!.textContent).toBe("Sonnet 5.5");
+ });
+
+ test("a model that isn't in the list is not run", async () => {
+  await open({});
+  type("/model zzz"); await settle(); enter(); await settle();
+  expect(ran()).toEqual([]);
+  expect(calls.some(c => c.method === "Desk.ChatPrompt")).toBe(false);
+  expect(box().value).toBe("/model zzz");
+ });
+
+ test("a list that lands after the chat was left stays with its agent", async () => {
+  let answer!: (value: unknown) => void;
+  await open({ "Desk.AgentCommands": () => new Promise(resolve => { answer = resolve; }) });
+  // An agent whose list was never read: the command waits for it.
+  await page.selectInteraction({ ...target, paneID: "p3" } as AgentTarget); await settle();
+  type("/rename Bakery"); await settle(); enter(); await settle();
+  expect(drawer().text()).toContain("Loading the commands");
+  await page.selectInteraction({ ...target, paneID: "p2" } as AgentTarget); await settle();
+  type("Hello");
+  answer(list(OPUS)); await settle();
+  expect(box().value).toBe("Hello");
+  expect(ran()).toEqual([]);
+  expect(calls.some(c => c.method === "Desk.ChatPrompt")).toBe(false);
  });
 });

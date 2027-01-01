@@ -17,10 +17,10 @@
 .slash-about { flex: 1; min-width: 0; overflow: hidden; color: var(--color-text-dim); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
 .slash-value { flex: none; max-width: 45%; overflow: hidden; color: var(--color-text-dim); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
 .slash-row[aria-selected="true"] { background: var(--color-surface-raised); }
-.slash-model { min-height: 40px; justify-content: space-between; }
+.slash-model { min-height: 40px; padding-block: 4px; justify-content: space-between; }
 .slash-model-name { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
-.slash-model-name strong { flex: none; max-width: 100%; }
-.slash-model-name span { color: var(--color-text-dim); font-size: 13px; line-height: 16px; }
+.slash-model-name strong { min-width: 0; flex: 0 1 auto; overflow-wrap: anywhere; }
+.slash-model-name span { flex: none; color: var(--color-text-dim); font-size: 13px; line-height: 16px; }
 .slash-crumb { display: flex; align-items: center; gap: 6px; padding: 2px 10px 6px 0; }
 .slash-crumb strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
 .slash-crumb > span { min-width: 0; overflow: hidden; color: var(--color-text-dim); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
