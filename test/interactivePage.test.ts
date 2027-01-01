@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, vi } from "bun:test";
 import {
   collectReferencedRelativeAssets,
   loadWebSandboxBundle,
@@ -962,6 +962,44 @@ describe("inline agent page in reply", () => {
     }
   });
 
+  test("a page answers its frame's new height, also before the resize event, and a fixed bar needs its own height only", async () => {
+    const el = (bottom: number, style: { position?: string; height?: number } = {}, ...children: object[]) => {
+      const self = {
+        style: { display: "block", position: "static", overflowY: "visible", ...style },
+        firstElementChild: children[0] ?? null,
+        nextElementSibling: null,
+        getBoundingClientRect: () => ({ bottom, height: style.height ?? bottom }),
+      };
+      children.forEach((child, i) => Object.assign(child, { nextElementSibling: children[i + 1] ?? null }));
+      return self;
+    };
+    const win = Object.assign(new EventTarget(), { innerHeight: 200 });
+    const root = Object.assign(el(51), { scrollHeight: 200 });
+    const body = Object.assign(el(51, {}, el(35), el(200, { position: "fixed", height: 30 }, el(195))), { scrollHeight: 51 });
+    const doc = { readyState: "complete", documentElement: root, body };
+    let observed = () => {};
+    const sent: { content: number; resized: boolean }[] = [];
+    const source = await Bun.file(new URL("../internal/pageguard/height.js", import.meta.url)).text();
+    new Function("window", "document", "ResizeObserver", "setInterval", "getComputedStyle", "send", `${source}__herdrupReportHeight(send);`)(
+      win, doc,
+      class { constructor(report: () => void) { observed = report; } observe() {} },
+      () => 0,
+      (node: { style: object }) => node.style,
+      (message: (typeof sent)[number]) => sent.push(message),
+    );
+    win.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(sent.at(-1)).toMatchObject({ content: 51, resized: false });
+
+    root.scrollHeight = 300;
+    observed();
+    expect(sent.at(-1)).toMatchObject({ content: 300, resized: false });
+    win.innerHeight = 300;
+    observed();
+    win.dispatchEvent(new Event("resize"));
+    expect(sent).toHaveLength(3);
+    expect(sent.at(-1)).toMatchObject({ height: 300, resized: true });
+  });
+
   test("the frame follows the page's real height both ways and comes to rest", async () => {
     const { FakeDocument, FakeElement } = await import("./fakeDom");
     const { chatFileFromPath } = await import("../src/chatFiles");
@@ -971,8 +1009,10 @@ describe("inline agent page in reply", () => {
     G.document = doc;
     G.window = doc.defaultView;
     G.HTMLElement = FakeElement;
+    vi.useFakeTimers();
 
-    /** Runs a page whose height is `content(frame)`: it reports again whenever its frame changed. */
+    /** Runs a page whose height is `content(frame)`. It reports again whenever its frame changed, and does
+     *  not know why: in a browser its ResizeObserver can run before the resize event. */
     const run = async (content: (frame: number) => number) => {
       const heights: number[] = [];
       const win = {};
@@ -981,7 +1021,7 @@ describe("inline agent page in reply", () => {
         viewToken: "view-1",
         runawayTimeoutMs: 0,
         maxInlineHeight: () => 420,
-        onHeightChange: (h) => { heights.push(h); if (heights.length < 50) setTimeout(() => report(true), 0); },
+        onHeightChange: (h) => { heights.push(h); if (heights.length < 50) setTimeout(() => report(), 0); },
         desktopBridge: {
           async openInteractivePage() {
             return { token: "tok", url: "herdrup-page://tok/index.html", origin: "herdrup-page://tok", entryPath: "index.html", version: "v1" };
@@ -991,13 +1031,13 @@ describe("inline agent page in reply", () => {
         },
       });
       doc.body.append(viewer.element as unknown as InstanceType<typeof FakeElement>);
-      await Bun.sleep(0);
+      for (let i = 0; i < 9 && !doc.body.querySelector("iframe"); i++) await Promise.resolve();
       const frame = doc.body.querySelector("iframe") as unknown as { contentWindow: unknown; style: { height: string } };
       frame.contentWindow = win;
       const now = () => parseInt(frame.style.height);
       let last = "";
-      const report = (resized = false) => {
-        const data = { __herdrupPage: 1, type: "height", height: Math.max(now(), content(now())), content: content(now()), resized };
+      const report = () => {
+        const data = { __herdrupPage: 1, type: "height", height: Math.max(now(), content(now())), content: content(now()), resized: false };
         const key = `${data.height}/${data.content}`;
         if (key === last) return;
         last = key;
@@ -1008,42 +1048,72 @@ describe("inline agent page in reply", () => {
     };
 
     try {
+      // Pages that take their height from the frame stop moving it, and keep room for what they show.
+      const rest = async (content: (frame: number) => number) => {
+        const follower = await run(content);
+        vi.advanceTimersByTime(20_000);
+        follower.dispose();
+        return follower.heights;
+      };
+      expect({
+        "100vh": await rest((frame) => frame),
+        "100vh and a margin": await rest((frame) => frame + 16),
+        "50vh": await rest((frame) => Math.round(frame / 2)),
+        "50vh and a heading": await rest((frame) => 50 + Math.round(frame / 2)),
+        "another layout in a low frame": await rest((frame) => (frame < 160 ? 180 : 110)),
+      }).toEqual({
+        "100vh": [200],
+        "100vh and a margin": [200, 216, 232],
+        "50vh": [200, 100, 200],
+        "50vh and a heading": [200, 150, 200],
+        "another layout in a low frame": [200, 110, 200],
+      });
+
+      // Another layout in a low frame, which it reaches slowly.
+      const slow = await run(() => 110);
+      vi.advanceTimersByTime(600);
+      slow.change(() => 180);
+      vi.advanceTimersByTime(600);
+      slow.change(() => 110);
+      vi.advanceTimersByTime(20_000);
+      expect(slow.heights).toEqual([200, 110, 180]);
+      slow.dispose();
+
+      // One that never stops changing is not followed for long.
+      const restless = await run(() => 80);
+      for (let i = 0; i < 10; i++) {
+        vi.advanceTimersByTime(300);
+        restless.change(i % 2 ? () => 80 : () => 260);
+      }
+      expect(restless.heights.length).toBeLessThan(5);
+      expect(restless.now()).toBe(260);
+      restless.dispose();
+
       const page = await run(() => 64);
       expect(page.now()).toBe(200); // not at once: a page that still loads would jump
-      await Bun.sleep(300);
+      vi.advanceTimersByTime(300);
       expect(page.now()).toBe(64);
+      vi.advanceTimersByTime(1000);
       page.change(() => 300);
-      expect(page.now()).toBe(300);
+      expect(page.now()).toBe(300); // what does not fit is shown at once
+      page.change(() => 310);
       page.change(() => 2000);
+      expect(page.now()).toBe(300); // but not in one step per frame
+      vi.advanceTimersByTime(600);
       expect(page.now()).toBe(420);
       page.change(() => 90);
-      page.change(() => 300); // smaller for a moment only
-      await Bun.sleep(300);
-      expect(page.now()).toBe(300);
+      page.change(() => 2000); // smaller for a moment only
+      vi.advanceTimersByTime(600);
+      expect(page.now()).toBe(420);
       page.change(() => 90);
-      await Bun.sleep(300);
+      vi.advanceTimersByTime(600);
       expect(page.now()).toBe(90);
       page.dispose();
-
-      // Pages that take their height from the frame stop moving it.
-      for (const content of [
-        (frame: number) => frame, // 100vh
-        (frame: number) => frame + 16, // 100vh and the body's margin
-        (frame: number) => Math.round(frame / 2), // 50vh
-        (frame: number) => (frame < 150 ? 200 : 100), // another layout in a low frame
-      ]) {
-        const follower = await run(content);
-        await Bun.sleep(1200);
-        const count = follower.heights.length;
-        expect(count).toBeLessThan(8);
-        await Bun.sleep(300);
-        expect(follower.heights.length).toBe(count);
-        follower.dispose();
-      }
     } finally {
+      vi.useRealTimers();
       G.document = saved.document;
       G.window = saved.window;
       G.HTMLElement = saved.HTMLElement;
     }
-  }, 15000);
+  });
 });
