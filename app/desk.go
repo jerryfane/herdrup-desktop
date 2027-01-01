@@ -252,17 +252,25 @@ func (l *storeLock) LockCtx(ctx context.Context) bool {
 	return true
 }
 
+// TryLock takes the lock if it is free; false (not held) when it is not.
+func (l *storeLock) TryLock() bool {
+	select {
+	case l.ch() <- struct{}{}:
+		l.held()
+		return true
+	default:
+		return false
+	}
+}
+
 // LockBestEffort takes the lock for writing down what already happened
 // (an answer the service gave a round that may have ended since): a free
 // lock is taken even once ctx ended, and a held one is waited for only
 // while ctx lives; false (not held) when the wait ended first, and the
 // caller keeps the work for later.
 func (l *storeLock) LockBestEffort(ctx context.Context) bool {
-	select {
-	case l.ch() <- struct{}{}:
-		l.held()
+	if l.TryLock() {
 		return true
-	default:
 	}
 	select {
 	case l.ch() <- struct{}{}:
