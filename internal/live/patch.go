@@ -115,6 +115,15 @@ type Change struct {
 	WakeFailed   bool
 	WakeError    string
 	WakeAttempts int
+	// Setup is why the agent takes no message, "" when it takes them
+	// (carriesSetup).
+	Setup string
+}
+
+// carriesSetup reports whether c says what the agent needs before it takes a
+// message: a status change does, and a finished turn with the pane's state.
+func (c Change) carriesSetup() bool {
+	return !c.BackgroundWorkChanged && !c.HibernatedChanged && !c.WakeFailed && (!c.Turn || c.Status != "")
 }
 
 // Effect is what one stream line does to the listed agents.
@@ -145,6 +154,7 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 		return &Change{
 			PaneID: p.PaneID, Status: p.AgentStatus, InputPending: p.InputPending != nil && *p.InputPending,
 			PromptKind: p.InputPromptKind, Agent: p.Agent, TurnN: p.Turn, TurnEpoch: p.TurnEpoch,
+			Setup: setupOf(e.Data),
 		}, false
 	case "pane_turn_completed":
 		var p herdrapi.EventDataPaneTurnCompleted
@@ -157,6 +167,7 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 			InputPending: p.Pane.InputPending != nil && *p.Pane.InputPending,
 			PromptKind:   p.Pane.InputPromptKind, Agent: p.Pane.Agent,
 			TurnN: &turn, TurnEpoch: &epoch, CompletedUnixMs: p.CompletedUnixMs, TurnOrigin: p.TurnOrigin,
+			Setup: setupOf(e.Data),
 		}, false
 	case "agent_background_work_changed":
 		var p struct {
@@ -226,6 +237,24 @@ func Decode(e herdrapi.SubscriptionStreamEvent) (c *Change, reload bool) {
 		return nil, true
 	}
 	return nil, false
+}
+
+// setupOf is the setup_required of a status event, or of the pane a finished
+// turn carries: the pinned herdr schema has neither yet.
+func setupOf(data json.RawMessage) string {
+	var p struct {
+		SetupRequired *herdrapi.AgentSetupRequired `json:"setup_required"`
+		Pane          struct {
+			SetupRequired *herdrapi.AgentSetupRequired `json:"setup_required"`
+		} `json:"pane"`
+	}
+	if json.Unmarshal(data, &p) != nil {
+		return ""
+	}
+	if need := p.SetupRequired.Need(); need != "" {
+		return need
+	}
+	return p.Pane.SetupRequired.Need()
 }
 
 // Apply returns a with c applied. at stands in for the status-change time,
@@ -455,6 +484,29 @@ func setHibernation(hib map[string]herdrapi.PaneHibernation, paneID string, hibe
 	}
 	hib[paneID] = herdrapi.PaneHibernation{Hibernated: true, HibernatedSinceMs: since}
 	return hib
+}
+
+// replaySetup applies the changes recorded after mark that carry what an
+// agent needs, for panes present in agents.
+func (l *ledger) replaySetup(setup map[string]string, agents []herdrapi.AgentInfo, mark uint64) map[string]string {
+	for _, e := range l.entries {
+		if e.index > mark && e.c.carriesSetup() && slices.ContainsFunc(agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == e.c.PaneID }) {
+			setup = setSetup(setup, e.c.PaneID, e.c.Setup)
+		}
+	}
+	return setup
+}
+
+func setSetup(setup map[string]string, paneID, need string) map[string]string {
+	if need == "" {
+		delete(setup, paneID)
+		return setup
+	}
+	if setup == nil {
+		setup = make(map[string]string)
+	}
+	setup[paneID] = need
+	return setup
 }
 
 func setWakeFailed(wf map[string]string, paneID, msg string) map[string]string {

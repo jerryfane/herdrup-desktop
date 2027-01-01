@@ -329,6 +329,9 @@ type Desk struct {
 	pairStartMu sync.Mutex
 	// openBrowser opens a URL in the system browser; replaced in tests.
 	openBrowser func(string) error
+	// signinReturn awaits the page an agent's sign-in ends on
+	// (desk_agent_signin.go).
+	signinReturn signinReturn
 	// publishTopics sends a Topics update to the page (broadcastTopics); a
 	// test sets its own recorder before a view opens.
 	publishTopics func(TopicsUpdate)
@@ -580,6 +583,8 @@ type link struct {
 	gitmootMessageShow bool
 	// agentCommands is capabilities.agent_commands from the same ping (herdr#1321).
 	agentCommands bool
+	// agentSignin is capabilities.agent_signin from the same ping (herdr#1320).
+	agentSignin bool
 	// backgroundWork maps pane_id to running background work counts from
 	// agent.list / agent.background_work_changed when the server advertises
 	// capabilities.agent_background_work.
@@ -589,6 +594,9 @@ type link struct {
 	hibernation map[string]herdrapi.PaneHibernation
 	// wakeFailed maps pane_id to the last pane.wake_failed error while sleeping.
 	wakeFailed map[string]string
+	// setupRequired maps pane_id to why the agent takes no message, while it
+	// takes none.
+	setupRequired map[string]string
 	// gram is the Gram state of a shared agent in the combined guest Gram
 	// (guestGramHub); nil for the connection Desk.gram follows. cancelGram
 	// ends that shared agent's reads.
@@ -1841,6 +1849,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		// baseline: what needs you as it connects is not news.
 		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.transcriptClaude, l.transcriptCodex, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false, false, false, false, nil
 		l.agentCommands = false
+		l.agentSignin, l.setupRequired = false, nil
 		d.mu.Unlock()
 		d.syncMobilePushAsync()
 		d.resolvePendingPushTap()
@@ -1924,6 +1933,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			}
 			l.agents, l.caps, l.transcriptAgy, l.transcriptClaude, l.transcriptCodex, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork, l.hibernation, l.wakeFailed, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptClaude, u.TranscriptCodex, u.TranscriptImages, u.GitmootMessageShow, u.BackgroundWork, u.Hibernation, u.WakeFailed, peers
 			l.agentCommands = u.AgentCommands
+			l.agentSignin, l.setupRequired = u.AgentSignin, u.SetupRequired
 			l.relabelVia = relabelRoute{view: view, caps: u.Pong.Capabilities, ctx: sctx}
 			var started []herdrapi.AgentInfo
 			l.needing, started = startedNeedingYou(l.needing, u.Agents)
@@ -1940,6 +1950,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 			boardView.BackgroundWork = u.BackgroundWork
 			boardView.Hibernation = u.Hibernation
 			boardView.WakeFailed = u.WakeFailed
+			boardView.SetupRequired = u.SetupRequired
 			b := BoardUpdate{Board: herdr.BuildBoard(u.Agents, boardView), ListedAt: u.Listed.Format(time.RFC3339), Session: l.session, MachineID: l.id}
 			d.syncInteractionScopeDirsLocked(l, boardView.Groups)
 			d.publishLocked(b)
@@ -1991,6 +2002,7 @@ func (d *Desk) republish(ctx context.Context, l *link) {
 	boardView.BackgroundWork = l.backgroundWork
 	boardView.Hibernation = l.hibernation
 	boardView.WakeFailed = l.wakeFailed
+	boardView.SetupRequired = l.setupRequired
 	d.syncInteractionScopeDirsLocked(l, boardView.Groups)
 	d.publishLocked(BoardUpdate{Board: herdr.BuildBoard(l.agents, boardView), ListedAt: d.board.ListedAt, Session: l.session, MachineID: l.id})
 }

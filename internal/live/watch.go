@@ -46,7 +46,10 @@ type Update struct {
 	Hibernation map[string]herdrapi.PaneHibernation
 	// WakeFailed maps pane_id to the last pane.wake_failed error while sleeping.
 	WakeFailed map[string]string
-	Pong       herdrapi.ResponseResultPong
+	// SetupRequired maps pane_id to why the agent takes no message
+	// (herdrapi.AgentSetupRequired.Need) while it takes none.
+	SetupRequired map[string]string
+	Pong          herdrapi.ResponseResultPong
 	// TranscriptAgy is capabilities.transcript_agy from the same ping
 	// (read from raw JSON until the pinned herdr schema carries it).
 	TranscriptAgy bool
@@ -60,6 +63,8 @@ type Update struct {
 	GitmootMessageShow bool
 	// AgentCommands is capabilities.agent_commands from the same ping (herdr#1321).
 	AgentCommands bool
+	// AgentSignin is capabilities.agent_signin from the same ping (herdr#1320).
+	AgentSignin bool
 	// GramReply is capabilities.gram_reply from the same ping (herdr#808).
 	GramReply bool
 	// PaneShowTool is capabilities.pane_show_tool from the same ping.
@@ -100,6 +105,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	transcriptImages := c.CachedTranscriptImages()
 	gitmootMessageShow := c.CachedGitmootMessageShow()
 	agentCommands := c.CachedAgentCommands()
+	agentSignin := c.CachedAgentSignin()
 	gramReply := c.CachedGramReply()
 	agentBgWork := c.CachedAgentBackgroundWork()
 	paneShowTool := c.CachedPaneShowTool()
@@ -112,6 +118,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		res         herdrapi.ResponseResultAgentList
 		bgWork      map[string]herdrapi.AgentBackgroundWork
 		hibernation map[string]herdrapi.PaneHibernation
+		setup       map[string]string
 		err         error
 		mark        uint64
 		start       time.Time
@@ -121,6 +128,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		bgWork      map[string]herdrapi.AgentBackgroundWork
 		hibernation map[string]herdrapi.PaneHibernation
 		wakeFailed  map[string]string
+		setup       map[string]string
 		changes     ledger
 		unlisted    = unlistedReloads{}
 		loading     bool
@@ -136,6 +144,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			BackgroundWork:     maps.Clone(bgWork),
 			Hibernation:        maps.Clone(hibernation),
 			WakeFailed:         maps.Clone(wakeFailed),
+			SetupRequired:      maps.Clone(setup),
 			Pong:               pong,
 			TranscriptAgy:      transcriptAgy,
 			TranscriptClaude:   transcriptClaude,
@@ -143,6 +152,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			TranscriptImages:   transcriptImages,
 			GitmootMessageShow: gitmootMessageShow,
 			AgentCommands:      agentCommands,
+			AgentSignin:        agentSignin,
 			GramReply:          gramReply,
 			PaneShowTool:       paneShowTool,
 			SiteProxy:          siteProxy,
@@ -155,16 +165,8 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		loading = true
 		mark, start := changes.mark(), time.Now()
 		go func() {
-			if agentBgWork || paneHibernation {
-				res, bg, hib, err := c.AgentListWithExtras(ctx, herdrapi.AgentListParams{})
-				if !agentBgWork {
-					bg = nil
-				}
-				results <- listed{res, bg, hib, err, mark, start}
-				return
-			}
-			res, err := c.AgentList(ctx, herdrapi.AgentListParams{})
-			results <- listed{res, nil, nil, err, mark, start}
+			res, bg, hib, setup, err := c.AgentListWithExtras(ctx, herdrapi.AgentListParams{})
+			results <- listed{res, bg, hib, setup, err, mark, start}
 		}()
 	}
 	reload := func() {
@@ -196,6 +198,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			bgWork = nil
 		}
 		hibernation, wakeFailed = changes.replayHibernation(r.hibernation, wakeFailed, agents, r.mark)
+		setup = changes.replaySetup(r.setup, agents, r.mark)
 		unlisted.published(r.start)
 		update(snapshot(time.Now()))
 		if queued {
@@ -307,6 +310,9 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 					}
 				}
 				agents = patched
+				if m.change.carriesSetup() {
+					setup = setSetup(setup, m.change.PaneID, m.change.Setup)
+				}
 				u := snapshot(m.at)
 				u.FinishedPaneID = finished
 				update(u)
