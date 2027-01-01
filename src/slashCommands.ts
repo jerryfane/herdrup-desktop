@@ -4,6 +4,7 @@
 // command is not a message, and the transcript doesn't hold it. What the list holds is
 // slashModel.ts.
 import "./slashCommands.css";
+import { button, el, svgIcon, TICK } from "./chatParts";
 import { errorText, herdrErrorCode } from "./errors";
 import type { DraftSend } from "./composerDraft";
 import { Desk, type AgentCommand } from "./mygo";
@@ -36,25 +37,13 @@ interface Card { node: HTMLElement; after: string }
 /** One choice of the list, in keyboard order. `complete`: the text Tab puts in the box. */
 interface Item { node: HTMLElement; choose: () => void; complete?: string }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
   slash: ["M12.5 4 7.5 16"],
   back: ["m12.5 4.5-5.5 5.5 5.5 5.5"],
-  tick: ["m4.5 10.5 3.6 3.6 7.4-8"],
+  tick: TICK,
   terminal: ["M4.7 4h10.6a2.2 2.2 0 0 1 2.2 2.2v7.6a2.2 2.2 0 0 1-2.2 2.2H4.7a2.2 2.2 0 0 1-2.2-2.2V6.2A2.2 2.2 0 0 1 4.7 4Z", "m5.5 8 2.5 2-2.5 2M10 12.5h4"],
 };
-function icon(name: keyof typeof ICONS): SVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 20 20"); svg.setAttribute("class", `slash-icon ${name}`); svg.setAttribute("aria-hidden", "true");
-  for (const d of ICONS[name]) { const path = document.createElementNS(SVG_NS, "path"); path.setAttribute("d", d); svg.append(path); }
-  return svg;
-}
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, ...content: (string | Node)[]): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag); node.className = cls; node.append(...content); return node;
-}
-function button(cls: string, action: () => void, ...content: (string | Node)[]): HTMLButtonElement {
-  const node = el("button", cls, ...content); node.type = "button"; node.onclick = action; return node;
-}
+const icon = (name: keyof typeof ICONS): SVGElement => svgIcon(`slash-icon ${name}`, ICONS[name]);
 
 /** A second press this soon is a double press: it was meant for what the first one chose, not for
  *  what took its place under the finger. */

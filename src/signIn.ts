@@ -3,6 +3,7 @@
 // card says is signInModel.ts. A pasted key or code is never stored, logged or kept: it leaves its
 // field as it is handed over.
 import "./signIn.css";
+import { button, el, svgIcon, TICK } from "./chatParts";
 import { isDocumentHidden, type Outgoing } from "./chatPoll";
 import type { DraftSend } from "./composerDraft";
 import { herdrErrorCode } from "./errors";
@@ -53,24 +54,12 @@ const POLL_MS = 2000;
 /** omp takes a finished sign-in within a few seconds; after this long it won't by itself. */
 const READY_MS = 30_000;
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
   out: ["M8 5H5.5A1.5 1.5 0 0 0 4 6.5v8A1.5 1.5 0 0 0 5.5 16h8a1.5 1.5 0 0 0 1.5-1.5V12M11 4h5v5M16 4l-7 7"],
   key: ["M10.2 12.5a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0Z", "m9.3 10.2 6.2-6.2M13 6.5l2 2"],
-  tick: ["m4.5 10.5 3.6 3.6 7.4-8"],
+  tick: TICK,
 };
-function icon(name: keyof typeof ICONS): SVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 20 20"); svg.setAttribute("class", `signin-icon ${name}`); svg.setAttribute("aria-hidden", "true");
-  for (const d of ICONS[name]) { const path = document.createElementNS(SVG_NS, "path"); path.setAttribute("d", d); svg.append(path); }
-  return svg;
-}
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, ...content: (string | Node)[]): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag); node.className = cls; node.append(...content); return node;
-}
-function button(cls: string, action: () => void, ...content: (string | Node)[]): HTMLButtonElement {
-  const node = el("button", cls, ...content); node.type = "button"; node.onclick = action; return node;
-}
+const icon = (name: keyof typeof ICONS): SVGElement => svgIcon(`signin-icon ${name}`, ICONS[name]);
 
 export class SignIn {
   /** The card, right above the message box. */

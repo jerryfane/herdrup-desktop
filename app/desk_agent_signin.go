@@ -54,7 +54,7 @@ func (d *Desk) AgentSigninStart(ctx context.Context, token, provider string) (*h
 func (d *Desk) AgentSigninSubmit(ctx context.Context, token, signinID, value string) (*herdrapi.AgentSignin, error) {
 	return signinCall(ctx, d, token, func(ctx context.Context, c *engine.Client, target string) (*herdrapi.AgentSignin, error) {
 		s, err := c.AgentSigninSubmit(ctx, herdrapi.AgentSigninSubmitParams{Target: target, SigninID: signinID, Value: value})
-		return d.signinSeen(s, err)
+		return d.signinSeen(target, s, err)
 	})
 }
 
@@ -62,7 +62,7 @@ func (d *Desk) AgentSigninSubmit(ctx context.Context, token, signinID, value str
 func (d *Desk) AgentSigninStatus(ctx context.Context, token string) (*herdrapi.AgentSignin, error) {
 	return signinCall(ctx, d, token, func(ctx context.Context, c *engine.Client, target string) (*herdrapi.AgentSignin, error) {
 		s, err := c.AgentSigninStatus(ctx, herdrapi.AgentSigninTarget{Target: target})
-		return d.signinSeen(s, err)
+		return d.signinSeen(target, s, err)
 	})
 }
 
@@ -93,7 +93,8 @@ func (d *Desk) OpenAgentSignin(token, signinID, address string, callback *herdra
 		// Not the view's context: the user may look at another chat meanwhile.
 		ctx := v.at.link.lifetime()
 		d.mu.Unlock()
-		_ = d.signinReturn.await(ctx, signinID, *callback, func(ctx context.Context, address string) {
+		owner := signinOwner{target: target, signinID: signinID, state: u.Query().Get("state")}
+		_ = d.signinReturn.await(ctx, owner, *callback, func(ctx context.Context, address string) {
 			_, _ = v.client.AgentSigninSubmit(ctx, herdrapi.AgentSigninSubmitParams{Target: target, SigninID: signinID, Value: address})
 		})
 	}
@@ -101,12 +102,13 @@ func (d *Desk) OpenAgentSignin(token, signinID, address string, callback *herdra
 }
 
 // signinSeen stops awaiting the return of a sign-in that ended or was
-// replaced.
-func (d *Desk) signinSeen(s *herdrapi.AgentSignin, err error) (*herdrapi.AgentSignin, error) {
+// replaced. herdr answers for one agent: an agent without a sign-in says
+// nothing about the one that runs for another.
+func (d *Desk) signinSeen(target string, s *herdrapi.AgentSignin, err error) (*herdrapi.AgentSignin, error) {
 	switch {
 	case err != nil:
 	case s == nil || s.State == "done" || s.State == "failed":
-		d.signinReturn.stop()
+		d.signinReturn.ended(target)
 	default:
 		d.signinReturn.keepOnly(s.ID)
 	}
@@ -139,18 +141,22 @@ func signinCall[T any](ctx context.Context, d *Desk, token string, call func(con
 	return call(ctx, v.client, target)
 }
 
+// signinOwner names the sign-in a return belongs to. state is what the opened
+// page has to bring back, "" when its address holds none.
+type signinOwner struct{ target, signinID, state string }
+
 // signinReturn awaits the one request a sign-in page ends on, on this
 // computer's loopback address. herdr runs one sign-in at a time, so there is
 // one listener at most.
 type signinReturn struct {
-	mu       sync.Mutex
-	signinID string
-	done     func()
+	mu    sync.Mutex
+	owner signinOwner
+	done  func()
 }
 
 // await listens until the page returned, ctx ended, the sign-in's time ran out
 // or stop. take gets the full address the page ended on, once.
-func (r *signinReturn) await(ctx context.Context, signinID string, callback herdrapi.AgentSigninCallback, take func(context.Context, string)) error {
+func (r *signinReturn) await(ctx context.Context, owner signinOwner, callback herdrapi.AgentSigninCallback, take func(context.Context, string)) error {
 	r.stop()
 	if callback.Port < 1 || callback.Port > 65535 || !strings.HasPrefix(callback.Path, "/") {
 		return errors.New("no return address")
@@ -179,6 +185,11 @@ func (r *signinReturn) await(ctx context.Context, signinID string, callback herd
 			http.NotFound(w, req)
 			return
 		}
+		// Any page can ask for this address; only the sign-in's own knows the state.
+		if owner.state != "" && req.URL.Query().Get("state") != owner.state {
+			http.NotFound(w, req)
+			return
+		}
 		taken := false
 		once.Do(func() { taken = true })
 		if !taken {
@@ -204,20 +215,29 @@ func (r *signinReturn) await(ctx context.Context, signinID string, callback herd
 		}()
 	})
 	r.mu.Lock()
-	r.signinID, r.done = signinID, done
+	r.owner, r.done = owner, done
 	r.mu.Unlock()
 	context.AfterFunc(lifetime, done)
 	go func() { _ = srv.Serve(ln) }()
 	return nil
 }
 
-func (r *signinReturn) stop() { r.keepOnly("") }
+func (r *signinReturn) stop() { r.stopIf(func(signinOwner) bool { return true }) }
+
+// ended stops awaiting the sign-in of the agent target.
+func (r *signinReturn) ended(target string) {
+	r.stopIf(func(o signinOwner) bool { return o.target == target })
+}
 
 // keepOnly stops awaiting any sign-in but signinID.
 func (r *signinReturn) keepOnly(signinID string) {
+	r.stopIf(func(o signinOwner) bool { return o.signinID != signinID })
+}
+
+func (r *signinReturn) stopIf(which func(signinOwner) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.done != nil && r.signinID != signinID {
+	if r.done != nil && which(r.owner) {
 		r.done()
 		r.done = nil
 	}

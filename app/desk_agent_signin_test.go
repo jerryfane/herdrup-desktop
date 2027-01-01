@@ -167,11 +167,15 @@ func TestOpenAgentSigninTakesTheReturn(t *testing.T) {
 			t.Errorf("%s: %v", address, err)
 		}
 	}
-	if err := d.OpenAgentSignin(view.Token, "signin-1", "https://claude.ai/oauth", callback); err != nil {
+	if err := d.OpenAgentSignin(view.Token, "signin-1", "https://claude.ai/oauth?state=x", callback); err != nil {
 		t.Fatal(err)
 	}
-	if len(opened) != 1 || opened[0] != "https://claude.ai/oauth" {
+	if len(opened) != 1 || opened[0] != "https://claude.ai/oauth?state=x" {
 		t.Fatalf("opened %q", opened)
+	}
+	// Another page knows the port, not the state.
+	if status, _ := signinVisit(t, callback.Port, http.MethodGet, "/callback?code=evil&state=y", ""); status != 404 {
+		t.Fatalf("a return without the state = %d", status)
 	}
 	base := "http://localhost:" + strconv.Itoa(callback.Port)
 	status, page := signinVisit(t, callback.Port, http.MethodGet, "/callback?code=a%2Bb&state=x", "")
@@ -215,7 +219,7 @@ func TestSigninReturn(t *testing.T) {
 	got := make(chan string, 4)
 	take := func(_ context.Context, address string) { got <- address }
 	var r signinReturn
-	if err := r.await(context.Background(), "s1", callback, take); err != nil {
+	if err := r.await(context.Background(), signinOwner{target: "w1:p1", signinID: "s1"}, callback, take); err != nil {
 		t.Fatal(err)
 	}
 	here := "localhost:" + strconv.Itoa(port)
@@ -237,22 +241,24 @@ func TestSigninReturn(t *testing.T) {
 
 	// A second app, or omp itself, holds the port: no listener, no error shown.
 	var other signinReturn
-	if err := other.await(context.Background(), "s2", callback, take); err == nil {
+	if err := other.await(context.Background(), signinOwner{signinID: "s2"}, callback, take); err == nil {
 		t.Fatal("listened on a taken port")
 	}
 
 	// A running sign-in keeps its listener, one that ended or was replaced, or
 	// a lost connection, closes it at once.
+	// Another agent without a sign-in leaves it alone.
 	r.keepOnly("s1")
+	r.ended("w2:p1")
 	if !signinListening(port) {
 		t.Fatal("closed while the sign-in runs")
 	}
-	r.stop()
+	r.ended("w1:p1")
 	if signinListening(port) {
-		t.Fatal("listens after a cancel")
+		t.Fatal("listens after the sign-in ended")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := r.await(ctx, "s3", callback, take); err != nil {
+	if err := r.await(ctx, signinOwner{signinID: "s3"}, callback, take); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
