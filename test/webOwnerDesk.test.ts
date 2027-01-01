@@ -1042,6 +1042,55 @@ test("an owner's page takes commands only when ping advertises agent_commands, a
  } finally { desk.disconnectOwner(); relay.stop(); }
 });
 
+test("an owner's page with terminal access signs its agent in, and opens only secure sign-in pages", async () => {
+ const asked: unknown[] = [];
+ const signin = { id: "signin_1", provider: "anthropic", state: "waiting", url: "https://claude.ai/oauth" };
+ const waiting = [{ pane_id: "p1", name: "planner", agent: "omp", agent_status: "blocked", setup_required: { reason: "sign_in" } }];
+ const relay = host({ scope: () => "terminal", agents: () => waiting, other: (session, req) => {
+  if (req.method === "ping") { answer(session, req, pong({ agent_signin: true })); return; }
+  if (!req.method.startsWith("agent.signin.")) { answer(session, req, { error: { code: "owner_forbidden", message: "no" } }); return; }
+  asked.push([req.method, req.params]);
+  if (req.method === "agent.signin.options") answer(session, req, { result: { type: "agent_signin_options", providers: [{ id: "anthropic", name: "Anthropic", kind: "browser" }] } });
+  else if (req.method === "agent.signin.status") answer(session, req, { result: { type: "agent_signin" } });
+  else answer(session, req, { result: { type: "agent_signin", signin } });
+ } });
+ const opened: string[] = [];
+ const identities = new MemoryIdentityStore();
+ await identities.add(await generateIdentity());
+ const desk = createGuestDesk({ identities, grants: new MemoryGrantStore(), owner: new MemoryOwnerHint(), webSocket: url => new WebSocket(url), openWindow: url => { opened.push(url); } });
+ try {
+  const listed = boardOf(relay);
+  await openP1(desk, relay);
+  expect((await listed).board.sections.flatMap(s => s.rows).map(r => r.setupRequired)).toEqual(["sign_in"]);
+  expect(await desk.guestChatAvailable("view-1")).toMatchObject({ agentSignin: true });
+  expect(await desk.agentSigninOptions("view-1")).toEqual([{ id: "anthropic", name: "Anthropic", kind: "browser" }]);
+  expect(await desk.agentSigninStart("view-1", "anthropic")).toEqual(signin);
+  expect(await desk.agentSigninSubmit("view-1", "signin_1", "a code")).toEqual(signin);
+  expect(await desk.agentSigninStatus("view-1")).toBeNull();
+  await desk.agentSigninCancel("view-1", "signin_1");
+  expect(asked).toEqual([
+   ["agent.signin.options", { target: "p1" }],
+   ["agent.signin.start", { target: "p1", provider: "anthropic" }],
+   ["agent.signin.submit", { target: "p1", signin_id: "signin_1", value: "a code" }],
+   ["agent.signin.status", { target: "p1" }],
+   ["agent.signin.cancel", { target: "p1", signin_id: "signin_1" }],
+  ]);
+  await expect(desk.openAgentSignin("view-1", "signin_1", "http://claude.ai/oauth")).rejects.toThrow("secure");
+  await desk.openAgentSignin("view-1", "signin_1", signin.url);
+  expect(opened).toEqual([signin.url]);
+ } finally { desk.disconnectOwner(); relay.stop(); }
+});
+
+test("an owner's page with chat access only has no sign-in", async () => {
+ const relay = host({ other: (session, req) => { answer(session, req, pong({ agent_signin: true })); } });
+ const desk = await deskWithKey();
+ try {
+  await openP1(desk, relay);
+  expect(await desk.guestChatAvailable("view-1")).not.toHaveProperty("agentSignin");
+  await expect(desk.agentSigninStart("view-1", "anthropic")).rejects.toThrow("can't sign in");
+ } finally { desk.disconnectOwner(); relay.stop(); }
+});
+
 // #584: in page order. The view's first Chat check meets a failed ping and throws (no pong said
 // Chat is unsupported); the owner's Refresh asks again, and that pong opens Chat with the arrow.
 test("an owner link whose first Chat check failed has Chat and the up arrow from Refresh's check", async () => {

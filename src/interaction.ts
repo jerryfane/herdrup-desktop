@@ -81,6 +81,7 @@ import stopCircleIcon from "../third_party/phosphor/web/stop-circle-bold.svg?url
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
 import { errorText, herdrErrorCode } from "./errors";
 import { SlashCommands } from "./slashCommands";
+import { SignIn } from "./signIn";
 import { linkOpener } from "./linkOpener";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
@@ -415,6 +416,7 @@ export function interactionBoard(board: BoardUpdate | null) {
     const prevActivity = current.boardActivityText;
     current.boardActivityText = activity;
     const hibChanged = current.syncHibernation(!!row.hibernated, row.hibernatedSinceUnixMs, row.wakeError);
+    current.requireSetup(row.setupRequired ?? "");
     current.updateStatus(section.key, section.label, row.statusSinceUnixMs);
     current.topics?.setInboxPreview(activity);
     if (prevGroup !== section.key || prevSince !== row.statusSinceUnixMs || prevActivity !== activity || hibChanged) {
@@ -623,6 +625,9 @@ class Detail {
  gitmootMessageShow = false;
  /** "/" in the chat (slashCommands.ts): only for the owner's omp agent, on a host that serves it. */
  private slash: SlashCommands | null = null;
+ /** The sign-in card of an omp agent (signIn.ts), and why the agent waits for one. */
+ private signIn: SignIn | null = null;
+ private setupRequired = "";
  topicsOffer: TopicsOffer = { offered: false, refused: false };
  topics: TopicsPane | null = null;
  /** The agent's open topic suggestions as its list reports them (herdrup #788): one shows in the
@@ -1790,6 +1795,7 @@ class Detail {
    this.boardActivityText = boardActivity(lastBoard, this.target);
    this.hibernation = initialHibernationState(view.hibernated, view.hibernatedSinceUnixMs, view.wakeError);
    this.renderSleepingBanner();
+   this.setupRequired = view.setupRequired ?? "";
    this.updateStatus(view.group, view.status, view.statusSinceUnixMs);
    const muteKey = this.target.machineID.startsWith("guest:") ? this.target.machineID : view.paneID;
    void Desk.paneMuted(muteKey).then(muted => this.showMuted(muted), () => undefined);
@@ -1888,6 +1894,7 @@ class Detail {
   this.syncToolTerminalCapabilities();
   this.updateGuestQuestion();
   this.renderStatus();
+  this.relayout();
  }
  /** The share paused or resumed (GuestPaneView.setAvailability, GuestPaneView.swift:757-762). */
  applyGuestAvailability(availability: string | undefined) {
@@ -2875,6 +2882,7 @@ class Detail {
   this.chatResize?.disconnect(); this.chatResize = null; this.chatWatched.clear(); this.stopChatGlide();
   this.prompts.dispose();
   this.slash?.dispose();
+  this.signIn?.dispose();
   this.dictation.dispose();
   this.listenPlayer?.dispose(); this.listenPlayer = null;
   this.offListenSettings?.(); this.offListenSettings = null;
@@ -4039,6 +4047,7 @@ class Detail {
    });
   }
   this.mountSlash();
+  this.mountSignIn();
   this.mountKeys();
   const probe = el("div", "composer-text-probe");
   composer.append(probe);
@@ -4063,6 +4072,7 @@ class Detail {
    }
    prevHasContent = hasContent;
    this.slash?.sync();
+   this.signIn?.sync();
    this.column.update();
    const width = composer.clientWidth - 26;
    // Lines are counted at the drawn pitch; the field is ComposerStyle.lineHeight per line.
@@ -4087,9 +4097,9 @@ class Detail {
    const footerHeight = unsentHeight + noteHeight;
    composer.style.bottom = `${footerHeight}px`;
    const composerHeight = composer.offsetHeight + 12 + footerHeight;
-   // The chat rises over an open "/" list as over a taller composer.
+   // The chat rises over an open "/" list or sign-in card as over a taller composer.
    this.body.style.setProperty("--slash-base", `${composerHeight}px`);
-   this.body.style.setProperty("--composer-height", `${composerHeight + (this.slash?.height ?? 0)}px`);
+   this.body.style.setProperty("--composer-height", `${composerHeight + Math.max(this.slash?.height ?? 0, this.signIn?.height ?? 0)}px`);
    this.body.style.setProperty("--note-height", `${noteHeight}px`);
    this.body.style.setProperty("--footer-height", `${footerHeight}px`);
    this.fitPromptBubbles();
@@ -4195,6 +4205,16 @@ class Detail {
   this.input.before(this.slash.button); this.body.append(this.slash.drawer);
   this.relayout();
  }
+ private mountSignIn() {
+  if (!this.signIn || !this.composerCard) return;
+  this.body.append(this.signIn.card);
+  this.relayout();
+ }
+ /** The agent's `setup_required`, as the board says it. */
+ requireSetup(reason: string) {
+  this.setupRequired = reason;
+  this.signIn?.require(reason);
+ }
  /** A chat with no page yet shows its first page's shape until the read lands (drawChat's
   *  placeRows drops it) or fails (refreshChat). */
  private showChatLoading() {
@@ -4267,6 +4287,26 @@ class Detail {
     showCard: () => { if (this.mode === "chat") { this.chatFollowing = true; this.drawChat(); } },
    });
    this.mountSlash();
+  }
+  if (!this.signIn && chatAvailable && !this.plainTerminal && ompHarness(view.harness)) {
+   this.signIn = new SignIn({
+    token: this.token, agent: JSON.stringify(this.target), served: !!view.agentSignin || !!chat?.agentSignin,
+    allowed: () => this.terminalTyping,
+    shown: () => this.mode === "chat" && !this.topicOpen && !this.composerBlocked,
+    free: () => !this.sendBlocked() && !this.inputFailed,
+    files: () => this.attachments.length > 0,
+    text: () => this.input.value,
+    send: () => { void this.sendPrompt(); },
+    sendWaited: (text, send) => { void this.sendPrompt({ text, send }); },
+    note: text => this.composerNote(text, "send"),
+    openTerminal: () => { void this.chooseMode("terminal"); },
+    slash: () => this.slash,
+    relayout: () => this.relayout(),
+    lastRow: () => this.chatRows().at(-1)?.id ?? "",
+    changed: () => { if (this.mode === "chat" && !this.disposed) { this.chatFollowing = true; this.drawChat(); } },
+   });
+   this.signIn.require(this.setupRequired);
+   this.mountSignIn();
   }
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
@@ -5176,6 +5216,7 @@ class Detail {
   for (const message of this.outgoing) nodes.push(this.renderOutgoing(message));
   // A bubble the open topic still shows (its sends draw with renderOutgoing too) stays.
   for (const [id, node] of this.outgoingNodes) if (!this.outgoing.some(message => message.id === id) && !node.isConnected) this.outgoingNodes.delete(id);
+  this.signIn?.place(nodes, rows, (message, receipt) => this.renderOutgoing(message, receipt));
   const plan = currentPlan(this.chat, this.entries);
   const cards: HTMLElement[] = [];
   if (plan.length) cards.push(this.renderPlan(plan));
@@ -5286,8 +5327,7 @@ class Detail {
  /** ChatView.outgoingBubble: a prompt sent from here, at the tail until the transcript shows it,
   *  with its receipt under it. It enters once (motion spec §1.3: from opacity 0, 14 px down and
   *  96 % scale, anchored bottom-trailing); a later receipt cross-fades in 150 ms (§1.5). */
- private renderOutgoing(message: Outgoing): HTMLElement {
-  const receipt = outgoingReceipt(message.state);
+ private renderOutgoing(message: Outgoing, receipt = outgoingReceipt(message.state)): HTMLElement {
   const mode = motionMode();
   let node = this.outgoingNodes.get(message.id);
   if (node) {
@@ -6792,18 +6832,34 @@ class Detail {
  private sendBlocked(): boolean {
   return this.disposed || this.reconnecting || !!this.guestPaused || this.sending || this.dictation.busy;
  }
- /** Sends what the composer holds. True once it went out. */
- async sendPrompt(): Promise<boolean> {
-  const text = this.input.value;
+ /** Keeps the composer's message until the agent is signed in. False: it stays in the field, with
+  *  its files, or because storage refused it. */
+ private holdForSignIn(signIn: SignIn): boolean {
+  const first = signIn.waiting;
+  let text = this.input.value;
+  // One message waits: a second one joins it, in its place in the draft.
+  if (first) { this.draft.saveDraft(""); signIn.takeBack(first); text = `${first.text}\n\n${text}`; this.input.value = text; }
+  const stored = this.draft.saveDraft(text);
+  if (this.attachments.length) { signIn.holdInBox(text); return false; }
+  const send = stored ? this.draft.reserve(text) : null;
+  if (send?.outcome !== "reserved") { this.composerNote("Couldn't save the draft; not sent.", "send"); return false; }
+  signIn.hold(text, send);
+  return true;
+ }
+ /** Sends what the composer holds, or the message that waited for the agent's sign-in. True once
+  *  it went out, or waits for that. */
+ async sendPrompt(waited?: { text: string; send: DraftSend }): Promise<boolean> {
+  const text = waited?.text ?? this.input.value;
   // Under an open topic the same send goes to the topic (topicCall); a closed topic takes none.
-  const topic = this.sendsToTopic();
-  if (this.sendBlocked() || topic?.closed() || (!text.trim() && !this.attachments.length)) return false;
+  const topic = waited ? null : this.sendsToTopic();
+  if (this.sendBlocked() || topic?.closed() || (!text.trim() && !this.attachments.length)) { waited?.send.cancel(); return false; }
   // A command of the "/" list runs instead: it is no message.
-  if (!topic && this.slash?.submit()) return false;
+  if (!topic && !waited && this.slash?.submit()) return false;
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
-  if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return false; }
-  const hasAttachments = this.attachments.length > 0;
+  if (!topic && this.inputFailed) { waited?.send.cancel(); this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return false; }
+  if (!topic && !waited && this.mode === "chat" && this.signIn?.waits()) return this.holdForSignIn(this.signIn);
+  const hasAttachments = !waited && this.attachments.length > 0;
   // The send settles where it was sent from (#532): its draft and its topic as at the click, not
   // whichever the composer shows when the reply comes back.
   const draftKey = this.draftKey, draft = this.draft;
@@ -6817,7 +6873,7 @@ class Detail {
   }
   // The reservation (rule 1) is taken now, ahead of the next edit; the field clears with it (the
   // draft shows without the text). Refused by storage, the text stays in the field, unsent.
-  const send = hasAttachments ? null : this.draft.reserve(text);
+  const send = waited?.send ?? (hasAttachments ? null : this.draft.reserve(text));
   if (send && send.outcome !== "reserved") {
    if (send.outcome === "refused") refuse("Couldn't save the draft; not sent.");
    return false;
@@ -6845,7 +6901,7 @@ class Detail {
   // page would otherwise count every old prompt as new and could take the bubble (#139). A
   // topic's bubble is the topic's to draw (TopicComposer.stage).
   const outgoing: Outgoing | null = topic || (this.mode === "chat" && !this.plainTerminal && this.chat)
-   ? { id: `outgoing:${++this.outgoingCount}`, text: text.trim(), files: this.attachments.map(a => ({ name: a.name, isImage: a.isImage })), guest: this.view?.guest ? this.view.guestSelf ?? "" : "", state: "sending", until: Date.now() + CHAT_SEND_FOLLOW_MS } : null;
+   ? { id: `outgoing:${++this.outgoingCount}`, text: text.trim(), files: (waited ? [] : this.attachments).map(a => ({ name: a.name, isImage: a.isImage })), guest: this.view?.guest ? this.view.guestSelf ?? "" : "", state: "sending", until: Date.now() + CHAT_SEND_FOLLOW_MS } : null;
   const staged = outgoing && topic ? topic.stage(outgoing) : null;
   let sameTextConflict = false;
   if (outgoing && !staged) {

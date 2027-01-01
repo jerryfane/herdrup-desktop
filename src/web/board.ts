@@ -44,6 +44,7 @@ export interface AgentInfo {
  background_work?: { subagents?: number; reviews?: number; ci_checks?: number } | null;
  hibernated?: boolean | null;
  hibernated_since_unix_ms?: number | null;
+ setup_required?: { reason?: string } | null;
 }
 
 interface ArchivedInfo { at?: string; by?: string; reason?: string | null }
@@ -312,6 +313,7 @@ function rowOf(a: AgentInfo, g: Group): Row {
   row.hibernated = true;
   if (hib.hibernatedSinceUnixMs !== undefined) row.hibernatedSinceUnixMs = hib.hibernatedSinceUnixMs;
  }
+ if (a.setup_required) row.setupRequired = a.setup_required.reason || "setup";
  const act = activity(str(a.terminal_title_stripped));
  if (act !== "") row.activity = act;
  return row;

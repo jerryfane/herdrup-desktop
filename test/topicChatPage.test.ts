@@ -5875,6 +5875,178 @@ test("background prompt-send verification keeps neutral state until settled, sur
  });
 });
 
+// The sign-in of an omp agent (signIn.ts, herdr#1320), on the page that holds it.
+describe("sign-in", () => {
+ const OPTIONS = [
+  { id: "anthropic", name: "Anthropic", kind: "browser", suggested: true },
+  { id: "openai-codex-device", name: "ChatGPT", kind: "code", suggested: true },
+  { id: "openai-codex", name: "ChatGPT", kind: "browser", suggested: true },
+  { id: "github-copilot", name: "GitHub Copilot", kind: "code", suggested: true },
+  { id: "cerebras", name: "Cerebras", kind: "key" },
+ ];
+ const CLAUDE = { id: "s1", provider: "anthropic", state: "waiting", url: "https://claude.example/authorize", input: { kind: "code", prompt: "Paste" }, callback: { port: 54545, path: "/callback" } };
+ const KEY = { id: "s2", provider: "cerebras", state: "waiting", input: { kind: "key", prompt: "Key" } };
+ const box = () => doc.body.all().find(n => n.tagName === "textarea" && n.className.split(" ").includes("chat-input"))!;
+ const type = (text: string) => { box().value = text; box().dispatchEvent(new Event("input")); };
+ const send = async (text: string) => { type(text); doc.body.all().find(n => n.getAttribute("aria-label") === "Send reply")!.click(); await settle(); };
+ const card = () => withClass(doc.body, "signin-card")[0]!;
+ const press = async (text: string) => {
+  const found = doc.body.all().find(n => n.tagName === "button" && n.shown() && (n.text().startsWith(text) || n.children.some(c => c.tagName === "strong" && c.text() === text)));
+  if (!found) throw new Error(`no button "${text}" in: ${card()?.text()}`);
+  found.click(); await settle();
+ };
+ const args = (method: string) => calls.filter(c => c.method === `Desk.${method}`).map(c => c.args.slice(1));
+ const waiting = () => withClass(doc.body, "signin-waiting").map(n => withClass(n, "chat-user-content")[0]!.textContent);
+ const open = (role: Record<string, Answer> = {}, view: Record<string, unknown> = {}) => openPage("chat", "", topicPage(), { agentSignin: true, setupRequired: "sign_in", ...view }, {
+  "Desk.AgentSigninOptions": () => OPTIONS, "Desk.AgentSigninStatus": () => null, "Desk.AgentSigninStart": () => CLAUDE, "Desk.AgentSigninCancel": () => undefined,
+  "Desk.ChatPrompt": () => JSON.stringify({ delivery: "submitted" }), ...role,
+ });
+ const board = async (setupRequired?: string) => {
+  page.interactionBoard({ machineID: "m1", session: "", board: { sections: [{ key: "idle", label: "Idle", rows: [{ id: "p1", setupRequired }] }] } } as unknown as Parameters<typeof page.interactionBoard>[0]);
+  await settle();
+ };
+ /** The next look at how the sign-in stands, without its two seconds. */
+ const look = async () => { doc.dispatchEvent(new Event("visibilitychange")); await settle(); };
+
+ test("the card shows while omp needs a sign-in, whenever that is, and never for others", async () => {
+  await open();
+  expect(card().shown()).toBe(true);
+  expect(withClass(card(), "signin-tile").map(n => n.text())).toEqual(["CClaudePro or Max plan", "CChatGPTPlus or Pro plan", "A keyMany others"]);
+  await board();
+  expect(card().shown()).toBe(false);
+  await board("sign_in");
+  expect(card().shown()).toBe(true);
+  await board("setup");
+  expect(card().text()).toContain("Open the terminal");
+  expect(withClass(card(), "signin-tile")).toHaveLength(0);
+  page.closeInteraction(); calls = [];
+  await open({}, { agentSignin: undefined });
+  expect(card().text()).toContain("Open the terminal");
+  expect(args("AgentSigninOptions")).toEqual([]);
+  page.closeInteraction();
+  await open({}, { harness: "claude" });
+  expect(withClass(doc.body, "signin-card")).toHaveLength(0);
+  page.closeInteraction(); calls = [];
+  // On the web: who may only chat is asked nothing; who may type in the terminal signs in.
+  await openChat({ guest: true, setupRequired: "sign_in" }, { entries: [] }, { ownerScope: "chat", chat: { available: true } });
+  expect(card().shown()).toBe(false);
+  page.closeInteraction(); calls = [];
+  await openChat({ guest: true, setupRequired: "sign_in" }, { entries: [] }, { ownerScope: "terminal", chat: { available: true, agentSignin: true } });
+  expect(card().shown()).toBe(true);
+ });
+
+ test("a message sent meanwhile waits, and goes out once when omp is signed in", async () => {
+  let now: unknown = null;
+  await open({ "Desk.AgentSigninStatus": () => now });
+  await send("Plan the week");
+  expect(waiting()).toEqual(["Plan the week"]);
+  expect(withClass(doc.body, "chat-send-receipt")[0]!.textContent).toBe("Waits for the sign-in");
+  expect(box().value).toBe("");
+  await press("Claude");
+  expect(args("AgentSigninStart")).toEqual([["anthropic"]]);
+  await press("Open the Claude sign-in");
+  expect(args("OpenAgentSignin")).toEqual([["s1", CLAUDE.url, CLAUDE.callback]]);
+  now = { id: "s1", provider: "anthropic", state: "done" };
+  await look();
+  // Signed in, and omp still asks: not yet.
+  expect(card().text()).toContain("Signed in to Claude");
+  expect(args("ChatPrompt")).toEqual([]);
+  await board();
+  expect(args("ChatPrompt")).toEqual([["Plan the week"]]);
+  expect(waiting()).toEqual([]);
+  expect(withClass(doc.body, "signin-note")[0]!.text()).toContain("Signed in to Claude");
+  await board("sign_in"); await board(); await board();
+  expect(args("ChatPrompt")).toHaveLength(1);
+ });
+
+ test("a waiting message is taken back, and survives leaving the chat", async () => {
+  await open();
+  await send("First"); await send("Second");
+  expect(waiting()).toEqual(["First\n\nSecond"]);
+  page.closeInteraction();
+  await open();
+  expect(waiting()).toEqual(["First\n\nSecond"]);
+  expect(box().value).toBe("");
+  await press("Take back");
+  expect(waiting()).toEqual([]);
+  expect(box().value).toBe("First\n\nSecond");
+  await board();
+  expect(args("ChatPrompt")).toEqual([]);
+ });
+
+ test("a message whose sending fails after the sign-in is back in the box", async () => {
+  await open({ "Desk.ChatPrompt": () => { throw new Error("herdr: agent_blocked: busy"); } });
+  await send("Plan the week");
+  await board();
+  expect(args("ChatPrompt")).toHaveLength(1);
+  expect(waiting()).toEqual([]);
+  expect(box().value).toBe("Plan the week");
+ });
+
+ test("a sign-in that runs already goes on when the chat opens", async () => {
+  await open({ "Desk.AgentSigninStatus": () => CLAUDE });
+  expect(card().text()).toContain("Open the Claude sign-in");
+  expect(args("AgentSigninStart")).toEqual([]);
+ });
+
+ test("a key shows nowhere and leaves its field as it is handed over", async () => {
+  const answer = Promise.withResolvers<unknown>();
+  await open({ "Desk.AgentSigninStart": () => KEY, "Desk.AgentSigninSubmit": () => answer.promise });
+  await press("A key"); await press("Cerebras");
+  const field = card().all().find(n => n.tagName === "input")!;
+  expect((field as unknown as { type: string }).type).toBe("password");
+  field.value = " key-123 ";
+  field.dispatchEvent(new Event("input"));
+  await press("Continue");
+  expect(args("AgentSigninSubmit")).toEqual([["s2", "key-123"]]);
+  expect(field.value).toBe("");
+  expect([...stored.values()].join()).not.toContain("key-123");
+  answer.resolve({ ...KEY, input: { ...KEY.input, retry: true } }); await settle();
+  expect(card().text()).toContain("did not take that key");
+  expect(card().all().find(n => n.tagName === "input")!.value).toBe("");
+ });
+
+ test("a failed sign-in offers another try, and ChatGPT its other way", async () => {
+  const failed = { id: "s3", provider: "openai-codex-device", state: "failed", error: { code: "expired" } };
+  await open({ "Desk.AgentSigninStart": (_token, provider) => provider === "openai-codex-device" ? failed : { ...CLAUDE, provider } });
+  await press("ChatGPT");
+  expect(card().text()).toContain("took too long");
+  await press("Try again");
+  await press("Use the browser instead");
+  expect(args("AgentSigninStart")).toEqual([["openai-codex-device"], ["openai-codex-device"], ["openai-codex"]]);
+  expect(card().text()).toContain("Open the ChatGPT sign-in");
+ });
+
+ test("Cancel and another AI end the sign-in that runs; a message goes on waiting", async () => {
+  await open();
+  await send("Plan the week");
+  await press("Claude"); await press("Choose another AI");
+  expect(args("AgentSigninCancel")).toEqual([["s1"]]);
+  expect(withClass(card(), "signin-tile").length).toBeGreaterThan(0);
+  await press("Claude"); await press("Cancel");
+  expect(args("AgentSigninCancel")).toEqual([["s1"], ["s1"]]);
+  expect(waiting()).toEqual(["Plan the week"]);
+  await press("Take back");
+  await press("Choose");
+  // Cancelled while it starts: ended as soon as its id is known.
+  const start = Promise.withResolvers<unknown>();
+  answers["Desk.AgentSigninStart"] = () => start.promise;
+  await press("Claude"); await press("Cancel");
+  start.resolve({ ...CLAUDE, id: "s9" }); await settle();
+  expect(args("AgentSigninCancel").at(-1)).toEqual(["s9"]);
+ });
+
+ test("GitHub's company question is answered by itself, once", async () => {
+  const question = { id: "s4", provider: "github-copilot", state: "waiting", input: { kind: "text", prompt: "GitHub Enterprise domain" } };
+  await open({ "Desk.AgentSigninStart": () => question, "Desk.AgentSigninStatus": () => question, "Desk.AgentSigninSubmit": () => question });
+  // The running one is resumed, and answered.
+  expect(args("AgentSigninSubmit")).toEqual([["s4", ""]]);
+  await look();
+  expect(args("AgentSigninSubmit")).toHaveLength(1);
+  expect(card().text()).toContain("GitHub Enterprise domain");
+ });
+});
+
 // "/" in the chat (slashCommands.ts, herdr#1321), on the page that holds it.
 describe("slash commands", () => {
  const OPUS = "anthropic/claude-opus-5-6", SONNET = "anthropic/claude-sonnet-5-5";

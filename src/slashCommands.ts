@@ -176,6 +176,21 @@ export class SlashCommands {
     this.page.input.focus();
   }
 
+  /** The model the agent answers with, as people know it; "" when that isn't known. */
+  async model(): Promise<string> {
+    await this.load();
+    const model = !this.failed && this.list?.current.model;
+    return model ? modelName(model, this.list!) : "";
+  }
+
+  /** Opens the list of models. False: the box holds a text, which it would replace. */
+  openModels(): boolean {
+    if (this.page.input.value) return false;
+    this.write("/model ");
+    this.page.input.focus();
+    return true;
+  }
+
   private pick(index: number) {
     const now = performance.now();
     if (now - this.pickedAt < DOUBLE_PRESS_MS) return;
