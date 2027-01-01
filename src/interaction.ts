@@ -5369,7 +5369,7 @@ class Detail {
   *  agent is done (no working turn, not working on the board) and no send of ours is still
   *  waiting to show. */
  private renderRecap(): HTMLElement | null {
-  return this.tail.recap(this.chat?.recap, !this.chat?.working && this.shownStatus[0] !== "working" && !this.outgoing.length);
+  return this.tail.recap(this.chat?.recap, !this.chat?.working && this.shownStatus[0] !== "working" && !this.outgoing.length && !this.signIn?.waiting);
  }
  /** ChatView.sessionFooter's model line, under the conversation. */
  private renderModel(): HTMLElement | null { return this.tail.model(this.chat?.model, this.view?.harness); }

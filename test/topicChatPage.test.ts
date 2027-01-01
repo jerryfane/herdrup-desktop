@@ -5971,6 +5971,15 @@ describe("sign-in", () => {
   expect(withClass(doc.body, "chat-transcript")[0]!.text()).toMatch(/Plan the week.*Signed in to Claude.*Here is the plan/s);
  });
 
+ test("omp's recap of the last turn does not stand under a message that waits", async () => {
+  await open({ "Desk.ChatTranscript": () => topicPage({ entries: [ownerPrompt("u1", "Plan the week"), reply("r1", "Here is the plan")], recap: { turn_id: "r1", text: "Planned the week" } }) });
+  expect(withClass(doc.body, "chat-recap")).toHaveLength(1);
+  await send("And the next one");
+  expect(withClass(doc.body, "chat-recap")).toHaveLength(0);
+  await press("Take back"); type("");
+  expect(withClass(doc.body, "chat-recap")).toHaveLength(1);
+ });
+
  test("a message that waits is as wide as its text, while it still grows into place", async () => {
   // Laid out 200 wide with 72 of text, and drawn at 96 % as it enters.
   const scale = 0.96, saved = { rect: FakeElement.prototype.getBoundingClientRect, all: FakeElement.prototype.querySelectorAll, range: doc.createRange, style: globalThis.getComputedStyle };
