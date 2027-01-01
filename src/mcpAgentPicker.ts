@@ -54,8 +54,8 @@ export class McpAgentPicker {
     if (totalAgents > MCP_SEARCH_THRESHOLD) {
       const input = el("input", "mcp-connect-text-input mcp-picker-search");
       input.type = "search";
-      input.placeholder = "Search agents";
-      input.setAttribute("aria-label", "Search agents");
+      input.placeholder = "Search agents or machines";
+      input.setAttribute("aria-label", "Search agents or machines");
       input.oninput = () => {
         this.query = input.value;
         this.renderList();
@@ -169,10 +169,11 @@ export class McpAgentPicker {
       const updateMachineCount = () => {
         if (m.offline) {
           const c = m.unchangeableCount;
+          const status = m.statusLabel || "Offline";
           rightLabel.textContent =
             c != null
-              ? `Offline · ${c} ${c === 1 ? "agent" : "agents"} unchanged`
-              : "Offline · unchanged";
+              ? `${status} · ${c} ${c === 1 ? "agent" : "agents"} unchanged`
+              : `${status} · unchanged`;
         } else if (m.revoked) {
           rightLabel.textContent = "Revoked";
         } else if (m.unavailable) {
@@ -180,7 +181,7 @@ export class McpAgentPicker {
         } else {
           const sel = this.countSelectedFor(fullMachine);
           const tot = fullMachine.agents.length;
-          rightLabel.textContent = `${sel} of ${tot} selected`;
+          rightLabel.textContent = tot > 0 ? `${sel} of ${tot} selected` : "";
         }
       };
       updateMachineCount();
@@ -212,7 +213,7 @@ export class McpAgentPicker {
             m.statusNote || "Unavailable.",
           ),
         );
-      } else if (m.agents.length === 0) {
+      } else if (m.agents.length === 0 && !m.asleep) {
         card.append(el("div", "mcp-connect-empty", "No active agents on this machine."));
       } else {
         for (const a of m.agents) {
@@ -235,6 +236,8 @@ export class McpAgentPicker {
             meta.append(
               el("span", "mcp-connect-agent-sub", "No longer running · untick to remove"),
             );
+          } else if (a.asleep) {
+            meta.append(el("span", "mcp-connect-agent-sub", "Asleep"));
           } else {
             const sub = [a.agent, a.title && a.title !== a.name ? a.title : ""]
               .filter(Boolean)
@@ -243,6 +246,11 @@ export class McpAgentPicker {
           }
           row.append(cb, meta);
           card.append(row);
+        }
+        if (m.asleep) {
+          card.append(
+            el("div", "mcp-connect-empty", `${m.asleep} asleep. Wake ${m.asleep === 1 ? "it" : "them"} to share.`),
+          );
         }
       }
 

@@ -100,7 +100,7 @@ async function withPage(listing: { guests: Guest[]; invites?: unknown[]; listedI
         return JSON.stringify({ guests: machine !== "" ? [] : "listed" in listing ? listing.listed : listing.guests, invites: machine !== "" ? [] : listing.listedInvites ?? listing.invites ?? [] });
       },
       revokeGuestPerson: record("revokeGuestPerson"), removeGuestDevice: record("removeGuestDevice"), revokeGuestAccess: record("revokeGuestAccess"), setGuestGramSharing: record("setGuestGramSharing"),
-      sharedLinks: async () => { await answers.sharedLinks?.(); return { links: listing.links ?? [], signedIn: !listing.signedOut }; }, stopSharedLink: record("stopSharedLink"), mcpConnectionEditState: async () => [],
+      sharedLinks: async () => { await answers.sharedLinks?.(); return { links: listing.links ?? [], signedIn: !listing.signedOut }; }, stopSharedLink: record("stopSharedLink"), mcpConnectionEditState: async () => ({ machines: [], others: [] }),
     });
     const titles: (string | null)[] = [], summary: string[] = [], reported: unknown[] = [];
     const glyph = (name: string) => { const g = new FakeElement("span"); g.className = "glyph"; g.dataset.symbol = name; return g as unknown as HTMLElement; };
