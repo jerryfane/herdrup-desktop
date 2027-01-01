@@ -328,7 +328,8 @@ func TestMCPAddsSettleAfterACrash(t *testing.T) {
 	}
 }
 
-// The cleanup waits for a slow machine: an add gives up with its caller.
+// The cleanup waits for a slow machine: an add gives up with its caller, and
+// another cleanup does not wait at all.
 func TestMCPConnectionAddMachineDoesNotWaitOutTheCleanup(t *testing.T) {
 	box := addableBox()
 	d, _, _ := addDesk(t, box)
@@ -344,6 +345,13 @@ func TestMCPConnectionAddMachineDoesNotWaitOutTheCleanup(t *testing.T) {
 	settled := make(chan struct{})
 	go func() { d.settleMCPAdds(); close(settled) }()
 	<-asked
+	skipped := make(chan struct{})
+	go func() { d.settleMCPAdds(); close(skipped) }()
+	select {
+	case <-skipped:
+	case <-time.After(5 * time.Second):
+		t.Error("another cleanup waits for the one that runs")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	added := make(chan error, 1)
