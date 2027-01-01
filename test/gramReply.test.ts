@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, expect, mock, setSystemTime, test } fr
 import { FakeDocument, FakeElement } from "./fakeDom";
 import { importPage } from "./importPage";
 import * as gramMarkdown from "../src/gramMarkdown";
+import { messageTime } from "../src/gramDates";
 import type * as GramModule from "../src/gram";
 import type { GramMessage, GramSnapshot, GuestGramSnapshot } from "../src/mygo";
 
@@ -481,6 +482,27 @@ test("quoted reply preview renders in bubble, jumps to parent on click, and noti
   const parentSlot = detail.querySelectorAll("[data-id]").find((n) => n.dataset.id === "p-orig") as ReplyFakeElement;
   expect(parentSlot.scrollIntoViewCalls.length).toBe(1);
   expect(parentSlot.querySelector(".grow")?.className).toContain("grow-jump-highlight");
+});
+
+test("every message shows its own time once: inside a group, sent and received, and saved", async () => {
+  const at = (min: number) => 1_700_000_000_000 + min * 60_000;
+  const time = (min: number) => messageTime(new Date(at(min)));
+  const sent = { fromAgent: false, from: "owner", name: "owner", to: "vetrina" };
+  const messages = [
+    makeMsg("t3", { ...sent, statusVerb: "Delivered", statusRest: "to vetrina", createdUnixMs: at(3) }),
+    makeMsg("t2", { ...sent, createdUnixMs: at(2) }),
+    makeMsg("t1", { createdUnixMs: at(1) }),
+    makeMsg("t0", { createdUnixMs: at(0) }),
+  ];
+  const saved = [{ id: "s1", fromAgent: true, from: "vetrina", text: "Kept", createdUnixMs: at(7) }] as GramSnapshot["saved"];
+  const times = () => detail.querySelectorAll(".grow").map((r) => r.querySelectorAll(".gtime").map((n) => textOf(n)));
+  emit("gram:changed", makeSnap(messages, { saved }));
+  expect(times()).toEqual([[time(0)], [time(1)], [time(2)], [`Delivered to vetrina${time(3)}`]]);
+
+  const toggle = detail.querySelector(".gsaved-toggle")!;
+  toggle.click();
+  expect(times()).toEqual([[time(7)]]);
+  toggle.click();
 });
 
 test("quoted reply jump clears active search to reveal loaded parent, and renders unloaded parent as static div", async () => {

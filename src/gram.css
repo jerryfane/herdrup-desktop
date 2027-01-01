@@ -153,8 +153,7 @@
 .gsentinel-spin { display: flex; }
 .gsentinel-spin .spinner { width: 14px; height: 14px; }
 .gslot.saved + .gslot.saved { margin-top: 14px; }
-.gseparator { text-align: center; font-size: 11px; color: var(--color-text-faint); white-space: nowrap; }
-.gseparator strong { font-weight: 600; }
+.gseparator { text-align: center; font-size: 11px; font-weight: 600; color: var(--color-text-faint); white-space: nowrap; }
 .gunread { display: flex; align-items: center; gap: var(--space-stack-medium); }
 .gunread-line { flex: 1; height: var(--size-hairline); background: var(--color-hairline); }
 .gunread-text { color: var(--color-text-dim); font: var(--text-micro-label-weight) var(--text-micro-label-size) var(--font-app); white-space: nowrap; }
@@ -307,7 +306,12 @@
 .gquote-from { font-size: var(--text-marker-pill-size); font-weight: var(--text-marker-pill-weight); line-height: 1.35; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gquote-text { font-size: var(--text-card-subtitle-size); line-height: 1.35; color: var(--color-text-dim); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gquote.out .gquote-text { color: color-mix(in srgb, var(--color-on-accent) 82%, transparent); }
-.gstatus { display: inline-flex; align-items: center; gap: var(--space-stack-small); padding: var(--space-stack-tight) var(--space-stack-tight) 0 0; font-size: var(--text-marker-pill-size); font-weight: 500; color: var(--color-text-faint); }
+/* Under a bubble, on its side: an agent's in line with the sender's name, yours after its status. */
+.gtime { display: flex; align-items: center; max-width: 100%; padding: var(--space-stack-tight) var(--space-stack-tight) 0 48px; font-size: var(--text-marker-pill-size); color: var(--color-text-dim); }
+.gtime time { flex: none; white-space: nowrap; }
+.grow.mine .gtime { padding-left: 0; }
+.gstatus { display: inline-flex; align-items: center; gap: var(--space-stack-small); min-width: 0; font-weight: 500; color: var(--color-text-faint); }
+.gstatus::after { content: "·"; margin-right: var(--space-stack-small); }
 .gstatus strong { font-weight: 600; }
 .gstatus-claim { color: var(--color-text-dim); }
 .gstatus-detail { color: var(--color-text-faint); }

@@ -11,10 +11,12 @@ const agent = (id: string, from: string, at: number) => ({ id, fromAgent: true, 
 const mine = (id: string, to: string | undefined, at: number) => ({ id, fromAgent: false, from: "owner", to, createdUnixMs: at });
 
 describe("feedEntries", () => {
-  test("separators go above the first row, after an hour's gap and on a new day", () => {
+  test("separators go above the first row and on a new day; more than an hour only breaks the group", () => {
     const rows = [agent("a", "v", t0), agent("b", "v", t0 + H), agent("c", "v", t0 + 2 * H + 1000), agent("d", "v", t0 + 15 * H)];
     const e = m.feedEntries(rows, null, utcDay);
-    expect(e.map((x) => x.separator !== null)).toEqual([true, false, true, true]);
+    expect(e.map((x) => x.separator !== null)).toEqual([true, false, false, true]);
+    expect(e.map((x) => [x.startsGroup, x.endsGroup])).toEqual([[true, false], [false, true], [true, true], [true, true]]);
+    expect(m.rowGaps(2, e[2]!).row).toBe(10);
   });
 
   test("groups are one side and one sender (theirs) or recipient (yours); markers break them", () => {

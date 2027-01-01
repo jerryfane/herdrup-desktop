@@ -1,7 +1,7 @@
 // herdrup 9876878 has no GramDates unit tests; these pin the day buckets of
 // App/GramCards.swift `GramDates.day(of:)` and the strings of `separator` / `rowTime`.
 import { expect, test } from "bun:test";
-import { rowTime, separator } from "../src/gramDates";
+import { messageTime, rowTime, separator } from "../src/gramDates";
 
 const opts = { locale: "en-US", timeZone: "Europe/Rome" };
 // Thursday 29 October 2026, 10:00 in Rome (UTC+1 after the 25 October DST change).
@@ -27,12 +27,17 @@ test("rowTime: a week or more back is a short date", () => {
   expect(rowTime(at("2025-12-31T12:00:00Z"), now, opts)).toBe("12/31/25");
 });
 
-test("separator: Today / Yesterday / weekday / this year / earlier, with the time", () => {
-  expect(separator(at("2026-10-29T08:30:00Z"), now, opts)).toEqual({ day: "Today", time: "9:30 AM" });
-  expect(separator(at("2026-10-28T16:00:00Z"), now, opts)).toEqual({ day: "Yesterday", time: "5:00 PM" });
-  expect(separator(at("2026-10-24T16:00:00Z"), now, opts).day).toBe("Saturday");
-  expect(separator(at("2026-10-22T16:00:00Z"), now, opts).day).toBe("Thu, Oct 22");
-  expect(separator(at("2025-10-22T16:00:00Z"), now, opts).day).toBe("Oct 22, 2025");
+test("separator: Today / Yesterday / weekday / this year / earlier, without a time", () => {
+  expect(separator(at("2026-10-29T08:30:00Z"), now, opts)).toBe("Today");
+  expect(separator(at("2026-10-28T16:00:00Z"), now, opts)).toBe("Yesterday");
+  expect(separator(at("2026-10-24T16:00:00Z"), now, opts)).toBe("Saturday");
+  expect(separator(at("2026-10-22T16:00:00Z"), now, opts)).toBe("Thu, Oct 22");
+  expect(separator(at("2025-10-22T16:00:00Z"), now, opts)).toBe("Oct 22, 2025");
+});
+
+test("messageTime: hour and minute in the user's own format", () => {
+  expect(messageTime(at("2026-10-22T16:05:00Z"), opts)).toBe("6:05 PM");
+  expect(messageTime(at("2026-10-22T16:05:00Z"), { ...opts, locale: "de-DE" })).toBe("18:05");
 });
 
 test("the calendar day of now is read in the given time zone", () => {
@@ -42,5 +47,5 @@ test("the calendar day of now is read in the given time zone", () => {
 });
 
 test("a future date this year is a date, not a weekday", () => {
-  expect(separator(at("2026-11-01T12:00:00Z"), now, opts).day).toBe("Sun, Nov 1");
+  expect(separator(at("2026-11-01T12:00:00Z"), now, opts)).toBe("Sun, Nov 1");
 });
