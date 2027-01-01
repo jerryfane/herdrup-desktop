@@ -30,6 +30,7 @@ type fakeMCPTransport struct {
 	originMachineID string
 	agents          []herdrapi.AgentInfo
 	grants          []herdrapi.McpGrantInfo
+	keepsGrants     bool // create and revoke change grants, one live per device key as in herdr
 	nextGrant       int
 	created         []herdrapi.McpGrantCreateParams
 	updated         []herdrapi.McpGrantUpdateParams
@@ -117,6 +118,12 @@ func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, 
 			f.activeGrant = make(map[string]bool)
 		}
 		f.activeGrant[gid] = true
+		if f.keepsGrants {
+			for i := range f.grants {
+				f.grants[i].Revoked = f.grants[i].Revoked || f.grants[i].DevicePub == p.DevicePub
+			}
+			f.grants = append(f.grants, herdrapi.McpGrantInfo{GrantID: gid, Label: p.Label, DevicePub: p.DevicePub, Agents: p.Agents})
+		}
 		resp = herdrapi.ResponseResultMcpGrantCreated{
 			Type:        "mcp_grant_created",
 			GrantID:     gid,
@@ -142,6 +149,11 @@ func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, 
 		delete(f.activeGrant, p.GrantID)
 		f.revoked = append(f.revoked, p.GrantID)
 		f.revokedParams = append(f.revokedParams, p)
+		if f.keepsGrants {
+			for i := range f.grants {
+				f.grants[i].Revoked = f.grants[i].Revoked || f.grants[i].GrantID == p.GrantID
+			}
+		}
 		resp = herdrapi.ResponseResultMcpGrantRevoked{
 			Type:          "mcp_grant_revoked",
 			GrantID:       p.GrantID,
@@ -785,7 +797,7 @@ func TestMCPConnectionGrantCountsAndEditState(t *testing.T) {
 	}
 
 	// 2. Edit state returns active + gone agent on m1, offline on m2, revoked on m3.
-	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+	view, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
 		{HostID: "host-1", MachineLabel: "Work Mac", GrantID: "g1", AgentCount: 99},
 		{HostID: "host-2", MachineLabel: "Linux Box", GrantID: "g2", AgentCount: 3},
 		{HostID: "host-3", MachineLabel: "Build Box", GrantID: "g3", AgentCount: 1},
@@ -793,6 +805,7 @@ func TestMCPConnectionGrantCountsAndEditState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MCPConnectionEditState: %v", err)
 	}
+	states := view.Machines
 	if len(states) != 3 {
 		t.Fatalf("expected 3 states, got %d", len(states))
 	}
@@ -922,13 +935,14 @@ func TestMCPConnectionEditStateCachedOwnerMissingIsRevokedEvenWithOfflinePeer(t 
 	}
 	d.rememberMCPHostMachine("host-1", machineID(m1))
 
-	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+	view, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
 		{HostID: "host-1", MachineLabel: "Work Mac", GrantID: "g1", AgentCount: 1},
 		{HostID: "host-unknown", MachineLabel: "Unknown Box", GrantID: "g-unknown", AgentCount: 1},
 	})
 	if err != nil {
 		t.Fatalf("MCPConnectionEditState: %v", err)
 	}
+	states := view.Machines
 	if len(states) != 2 {
 		t.Fatalf("expected 2 states, got %d", len(states))
 	}
@@ -979,12 +993,13 @@ func TestMCPConnectionEditStateAndUpdatePreserveSessionPins(t *testing.T) {
 		w.WriteHeader(200)
 	})
 
-	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+	view, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
 		{HostID: "host-1", MachineLabel: "Work Mac", GrantID: "g1", AgentCount: 2},
 	})
 	if err != nil {
 		t.Fatalf("MCPConnectionEditState: %v", err)
 	}
+	states := view.Machines
 	if len(states) != 1 {
 		t.Fatalf("expected 1 state, got %d", len(states))
 	}
@@ -1200,12 +1215,13 @@ func TestMCPConnectBehindHubListApproveRollbackUpdateRevoke(t *testing.T) {
 	if counts["grant-host-B-1"].AgentCount != 1 {
 		t.Fatalf("expected grant-host-B-1 count=1, got %+v", counts)
 	}
-	states, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
+	view, err := d.MCPConnectionEditState(context.Background(), []MCPConnectionMachine{
 		{HostID: "host-B", MachineLabel: "Server B", GrantID: "grant-host-B-1", AgentCount: 1},
 	})
 	if err != nil {
 		t.Fatalf("MCPConnectionEditState: %v", err)
 	}
+	states := view.Machines
 	if len(states) != 1 || states[0].MachineID != wantCombinedB || states[0].Offline || states[0].Revoked || len(states[0].Agents) != 2 {
 		t.Fatalf("unexpected edit state for B: %+v", states)
 	}

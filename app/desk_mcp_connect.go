@@ -83,13 +83,14 @@ type MCPConnectRequest struct {
 }
 
 // MCPConnectAgent is one active agent selectable for an MCP connection, or a
-// previously granted agent that is no longer running (Gone: true).
+// previously granted agent that is asleep or no longer running (Gone: true).
 type MCPConnectAgent struct {
 	TerminalID   string `json:"terminalId"`
 	Name         string `json:"name"`
 	Title        string `json:"title,omitempty"`
 	Agent        string `json:"agent,omitempty"`
 	AgentSession string `json:"agentSession,omitempty"`
+	Asleep       bool   `json:"asleep,omitempty"`
 	Gone         bool   `json:"gone,omitempty"`
 }
 
@@ -109,8 +110,18 @@ type MCPAgentTarget struct {
 	AgentSession string `json:"agentSession,omitempty"`
 }
 
+// MCPConnectionEditView is what the edit dialog of a connection shows: its own
+// machines, and the others of MCPConnectListAgents, which can be added. DevicePub
+// is the connection's key as one of its grants names it.
+type MCPConnectionEditView struct {
+	Machines  []MCPMachineGrantEditState `json:"machines"`
+	Others    []MCPConnectMachineAgents  `json:"others"`
+	DevicePub string                     `json:"devicePub,omitempty"`
+}
+
 // MCPMachineGrantEditState is the live editable state for one machine in an
-// existing MCP connection.
+// existing MCP connection. Asleep counts the agents that cannot be added until
+// they are woken. A revoked one InOthers can be added again.
 type MCPMachineGrantEditState struct {
 	HostID             string            `json:"hostId"`
 	GrantID            string            `json:"grantId"`
@@ -120,8 +131,11 @@ type MCPMachineGrantEditState struct {
 	GrantedTerminalIDs []string          `json:"grantedTerminalIds"`
 	GrantedTargets     []MCPAgentTarget  `json:"grantedTargets,omitempty"`
 	GatewayAgentCount  int               `json:"gatewayAgentCount"`
+	Asleep             int               `json:"asleep,omitempty"`
 	Offline            bool              `json:"offline,omitempty"`
+	Unavailable        string            `json:"unavailable,omitempty"`
 	Revoked            bool              `json:"revoked,omitempty"`
+	InOthers           bool              `json:"inOthers,omitempty"`
 	Error              string            `json:"error,omitempty"`
 }
 
@@ -146,11 +160,13 @@ type MCPGrantUpdateResult struct {
 }
 
 // MCPConnectMachineAgents groups selectable agents under one owner machine
-// (or a machine reached through a saved hub) for the MCP approval sheet.
+// (or a machine reached through a saved hub) for the MCP approval sheet. Asleep
+// counts those that must be woken first.
 type MCPConnectMachineAgents struct {
 	MachineID    string            `json:"machineId"`
 	MachineLabel string            `json:"machineLabel"`
 	Agents       []MCPConnectAgent `json:"agents"`
+	Asleep       int               `json:"asleep,omitempty"`
 	Unavailable  string            `json:"unavailable,omitempty"`
 }
 
@@ -178,7 +194,9 @@ type MCPConnectionMachine struct {
 	AgentCount   int    `json:"agent_count"`
 }
 
-// MCPConnection is one AI app connection from GET /v1/mcp/connections.
+// MCPConnection is one AI app connection from GET /v1/mcp/connections. A gateway
+// that cannot change its machines leaves CanEditMachines false; DevicePub is
+// empty until the AI app called it.
 type MCPConnection struct {
 	CID        string                 `json:"cid"`
 	Label      string                 `json:"label"`
@@ -188,6 +206,9 @@ type MCPConnection struct {
 	LastUsedMs int64                  `json:"last_used_ms"`
 	EndedMs    *int64                 `json:"ended_ms,omitempty"`
 	EndReason  string                 `json:"end_reason,omitempty"`
+
+	DevicePub       string `json:"device_pub,omitempty"`
+	CanEditMachines bool   `json:"can_edit_machines,omitempty"`
 }
 
 // ValidateMCPGateway accepts only the canonical allowlisted gateway origin.
@@ -486,8 +507,17 @@ type mcpMachineAnswer struct {
 	label           string
 	originMachineID string
 	agents          []MCPConnectAgent
+	asleep          []MCPConnectAgent
 	grants          []herdrapi.McpGrantInfo
 	err             error
+}
+
+func (a *mcpMachineAnswer) addAgent(agent MCPConnectAgent) {
+	if agent.Asleep {
+		a.asleep = append(a.asleep, agent)
+	} else {
+		a.agents = append(a.agents, agent)
+	}
 }
 
 // unreached reports whether the machine may hold grants nobody could ask
@@ -504,6 +534,13 @@ func (a mcpMachineAnswer) unavailable() string {
 		return mcpUnavailableUpdateHerdr
 	}
 	return mcpUnavailableUnreachable
+}
+
+// betterWay reports whether a is a better way to a machine than b: one that
+// works, then one that says why it does not, then one without an answer.
+func (a mcpMachineAnswer) betterWay(b mcpMachineAnswer) bool {
+	why, other := a.unavailable(), b.unavailable()
+	return other != "" && why != other && why != mcpUnavailableUnreachable
 }
 
 // mcpHubAnswer is a saved machine's answer and those of the machines behind it.
@@ -599,7 +636,14 @@ func (d *Desk) askMCPHub(ctx context.Context, m Machine, remembered []string, as
 			out.innersErr = statusErr
 		}
 		out.originMachineID = directOriginMachineID(listed)
-		out.agents = localMCPAgentsFromList(listed.Agents)
+		for _, a := range listed.Agents {
+			if derefTrim(a.MachineID) != "" {
+				continue
+			}
+			if agent, ok := mcpConnectAgentFromInfo(a, ""); ok {
+				out.addAgent(agent)
+			}
+		}
 		out.inners = innerMCPMachinesFromList(listed.Agents)
 		add := func(innerID, label string) {
 			if !slices.ContainsFunc(out.inners, func(a mcpMachineAnswer) bool { return a.innerID == innerID }) {
@@ -640,8 +684,7 @@ func (d *Desk) askMCPHub(ctx context.Context, m Machine, remembered []string, as
 // MCPConnectListAgents lists active agents grouped by owner saved machines and
 // machines reached through a saved hub. Saved machines that are offline or need
 // a herdr update, and inner machines with agents whose herdr is too old, are
-// returned with an empty agent list and Unavailable set. A machine reached in
-// several ways is listed once, by a way that works, the direct one first.
+// returned with an empty agent list and Unavailable set.
 func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAgents, error) {
 	d.storeMu.Lock()
 	st, err := d.load()
@@ -651,16 +694,36 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 	}
 
 	hubs := d.askMCPMachines(ctx, st.Machines, nil, func(ctx context.Context, client *engine.Client, a *mcpMachineAnswer) error {
-		if a.innerID == "" || len(a.agents) == 0 {
+		if a.innerID == "" || len(a.agents)+len(a.asleep) == 0 {
 			return nil // a saved machine is listed anyway, one without agents never
 		}
 		return askMCPGrants(ctx, client, a)
 	})
+	choices, _ := d.mcpMachineChoices(st.Machines, hubs)
+	out := make([]MCPConnectMachineAgents, len(choices))
+	for i, a := range choices {
+		out[i] = a.choice()
+	}
+	return out, nil
+}
 
+func (a *mcpMachineAnswer) choice() MCPConnectMachineAgents {
+	if why := a.unavailable(); why != "" {
+		return MCPConnectMachineAgents{MachineID: a.id, MachineLabel: a.label, Agents: []MCPConnectAgent{}, Unavailable: why}
+	}
+	return MCPConnectMachineAgents{MachineID: a.id, MachineLabel: a.label, Agents: a.agents, Asleep: len(a.asleep)}
+}
+
+// mcpMachineChoices picks the machines agents can be shared from: the saved ones
+// and those behind them that have agents. A machine reached in several ways is
+// listed once, by a way that works, the direct one first; keys maps the id of
+// each way to what is the same for all ways to one machine.
+func (d *Desk) mcpMachineChoices(saved []Machine, hubs []mcpHubAnswer) (choices []*mcpMachineAnswer, keys map[string]string) {
 	best := make(map[string]*mcpMachineAnswer, len(hubs))
+	keys = make(map[string]string, len(hubs))
 	savedByOrigin := make(map[string]string, len(hubs))
 	savedByHost := make(map[string]string, len(hubs)*3)
-	for i, m := range st.Machines {
+	for i, m := range saved {
 		h := &hubs[i]
 		if h.err != nil && !errors.Is(h.err, errNeedsKey) {
 			log.Printf("mcp-connect: list agents on %s: %v", h.label, h.err)
@@ -668,7 +731,7 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 		if h.err == nil {
 			h.err = h.agentsErr
 		}
-		best[h.id] = &h.mcpMachineAnswer
+		best[h.id], keys[h.id] = &h.mcpMachineAnswer, h.id
 		note := func(ids map[string]string, key string) {
 			if key != "" && (ids[key] == "" || h.err == nil) {
 				ids[key] = h.id
@@ -703,11 +766,12 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 	for i := range hubs {
 		for j := range hubs[i].inners {
 			in := &hubs[i].inners[j]
-			if len(in.agents) == 0 {
+			key := machineKey(in)
+			keys[in.id] = key
+			if len(in.agents)+len(in.asleep) == 0 {
 				continue
 			}
-			key := machineKey(in)
-			if had := best[key]; had == nil || had.err != nil && in.err == nil {
+			if had := best[key]; had == nil || in.betterWay(*had) {
 				best[key] = in
 			}
 		}
@@ -717,16 +781,11 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 	for _, a := range best {
 		picked[a] = true
 	}
-	out := make([]MCPConnectMachineAgents, 0, len(best))
+	choices = make([]*mcpMachineAnswer, 0, len(best))
 	add := func(a *mcpMachineAnswer) {
-		if !picked[a] {
-			return
+		if picked[a] {
+			choices = append(choices, a)
 		}
-		entry := MCPConnectMachineAgents{MachineID: a.id, MachineLabel: a.label, Agents: a.agents, Unavailable: a.unavailable()}
-		if entry.Unavailable != "" {
-			entry.Agents = []MCPConnectAgent{}
-		}
-		out = append(out, entry)
 	}
 	for i := range hubs {
 		add(&hubs[i].mcpMachineAnswer)
@@ -734,7 +793,7 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 			add(&hubs[i].inners[j])
 		}
 	}
-	return out, nil
+	return choices, keys
 }
 
 type createdMCPGrant struct {
@@ -807,59 +866,28 @@ type mcpApproveMachinePayload struct {
 	GrantID      string `json:"grant_id"`
 	MachineLabel string `json:"machine_label"`
 	AgentCount   int    `json:"agent_count"`
+	// ReplacesGrantID is the dead grant a connection has for the same machine.
+	ReplacesGrantID string `json:"replaces_grant_id,omitempty"`
 }
 
-// MCPConnectApprove creates per-machine MCP grants for the selected agents and
-// submits the approval to the MCP gateway. On any approval failure (wrong code,
-// 409 not_pending, or network/server error), all grants created in this call
-// are revoked so nothing dangles.
-func (d *Desk) MCPConnectApprove(
-	ctx context.Context,
-	gateway, requestID, code, label, devicePub string,
-	selections []MCPConnectSelection,
-) (MCPConnectApproveResult, error) {
-	gw, err := ValidateMCPGateway(gateway)
-	if err != nil {
-		return MCPConnectApproveResult{}, err
-	}
-	requestID = strings.TrimSpace(requestID)
-	if !mcpIDPattern.MatchString(requestID) {
-		return MCPConnectApproveResult{}, errMCPInvalidRequest
-	}
-	code = strings.TrimSpace(code)
-	if code == "" {
-		return MCPConnectApproveResult{}, errors.New("Enter the code shown on the AI app's authorization page.")
-	}
-	label = strings.TrimSpace(label)
-	if label == "" || utf8.RuneCountInString(label) > mcpMaxLabelRunes {
-		return MCPConnectApproveResult{}, errors.New("Enter a connection label (1 to 64 characters).")
-	}
-	devicePub = strings.TrimSpace(devicePub)
-	if devicePub == "" {
-		return MCPConnectApproveResult{}, errors.New("Connection request is missing device public key.")
-	}
+// mcpChosenMachine is a machine with the agents picked on it.
+type mcpChosenMachine struct {
+	machine    Machine
+	id         string
+	innerID    string
+	label      string
+	grantLabel string
+	targets    []herdrapi.McpAgentTarget
+}
 
-	// Filter selections to non-empty unique machines.
-	d.storeMu.Lock()
-	st, err := d.load()
-	d.storeMu.Unlock()
-	if err != nil {
-		return MCPConnectApproveResult{}, err
-	}
-	byID := make(map[string]Machine, len(st.Machines))
-	for _, m := range st.Machines {
+// chooseMCPMachines reads selections as 1 to 16 different saved machines, or
+// machines behind them, with agents.
+func (d *Desk) chooseMCPMachines(saved []Machine, selections []MCPConnectSelection) ([]mcpChosenMachine, error) {
+	byID := make(map[string]Machine, len(saved))
+	for _, m := range saved {
 		byID[machineID(m)] = m
 	}
-
-	type chosenMachine struct {
-		machine    Machine
-		id         string
-		innerID    string
-		label      string
-		grantLabel string
-		targets    []herdrapi.McpAgentTarget
-	}
-	var chosen []chosenMachine
+	var chosen []mcpChosenMachine
 	seenMachines := make(map[string]bool)
 	for _, sel := range selections {
 		if len(sel.Agents) == 0 || seenMachines[sel.MachineID] {
@@ -868,7 +896,7 @@ func (d *Desk) MCPConnectApprove(
 		hubID, innerID, isInner := parseMCPMachineID(sel.MachineID)
 		m, ok := byID[hubID]
 		if !ok {
-			return MCPConnectApproveResult{}, fmt.Errorf("saved machine %q not found", sel.MachineID)
+			return nil, fmt.Errorf("saved machine %q not found", sel.MachineID)
 		}
 		seenAgents := make(map[string]bool, len(sel.Agents))
 		targets := make([]herdrapi.McpAgentTarget, 0, len(sel.Agents))
@@ -902,7 +930,7 @@ func (d *Desk) MCPConnectApprove(
 				gLabel = inviteLabel(m)
 			}
 		}
-		chosen = append(chosen, chosenMachine{
+		chosen = append(chosen, mcpChosenMachine{
 			machine:    m,
 			id:         sel.MachineID,
 			innerID:    innerID,
@@ -912,35 +940,36 @@ func (d *Desk) MCPConnectApprove(
 		})
 	}
 	if len(chosen) == 0 {
-		return MCPConnectApproveResult{}, errors.New("Select at least one agent to share.")
+		return nil, errors.New("Select at least one agent to share.")
 	}
 	if len(chosen) > mcpMaxMachines {
-		return MCPConnectApproveResult{}, fmt.Errorf("Select at most %d machines.", mcpMaxMachines)
+		return nil, fmt.Errorf("Select at most %d machines.", mcpMaxMachines)
 	}
+	return chosen, nil
+}
 
-	// Create herdr MCP grants on each chosen machine first.
+// createMCPGrants creates the grant on each chosen machine and says what the
+// gateway must know of it. It stops at the first failure: the caller revokes
+// what was created until then.
+func (d *Desk) createMCPGrants(ctx context.Context, chosen []mcpChosenMachine, label, devicePub string) ([]createdMCPGrant, []mcpApproveMachinePayload, error) {
 	created := make([]createdMCPGrant, 0, len(chosen))
-	payloadMachines := make([]mcpApproveMachinePayload, 0, len(chosen))
+	payload := make([]mcpApproveMachinePayload, 0, len(chosen))
 	for _, ch := range chosen {
 		cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-		client, done, dialErr := d.mcpClient(cctx, ch.machine)
-		if dialErr != nil {
+		client, done, err := d.mcpClient(cctx, ch.machine)
+		if err != nil {
 			cancel()
-			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
-			return MCPConnectApproveResult{}, wrapMCPRollbackErr(fmt.Errorf("couldn't reach %s: %w", ch.label, dialErr), rbErr)
+			return created, nil, fmt.Errorf("couldn't reach %s: %w", ch.label, err)
 		}
 		if err := mcpGrantsReady(cctx, client); err != nil {
 			done()
 			cancel()
 			if errors.Is(err, errMCPHerdrTooOld) {
-				err = fmt.Errorf("%s %w", ch.label, err)
-			} else {
-				err = fmt.Errorf("couldn't reach %s: %w", ch.label, err)
+				return created, nil, fmt.Errorf("%s %w", ch.label, err)
 			}
-			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
-			return MCPConnectApproveResult{}, wrapMCPRollbackErr(err, rbErr)
+			return created, nil, fmt.Errorf("couldn't reach %s: %w", ch.label, err)
 		}
-		res, createErr := client.MCPGrantCreate(cctx, herdrapi.McpGrantCreateParams{
+		res, err := client.MCPGrantCreate(cctx, herdrapi.McpGrantCreateParams{
 			Label:        label,
 			DevicePub:    devicePub,
 			Agents:       ch.targets,
@@ -949,9 +978,8 @@ func (d *Desk) MCPConnectApprove(
 		})
 		done()
 		cancel()
-		if createErr != nil {
-			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
-			return MCPConnectApproveResult{}, wrapMCPRollbackErr(fmt.Errorf("couldn't create grant on %s: %w", ch.label, createErr), rbErr)
+		if err != nil {
+			return created, nil, fmt.Errorf("couldn't create grant on %s: %w", ch.label, err)
 		}
 		created = append(created, createdMCPGrant{
 			machine: ch.machine,
@@ -964,7 +992,7 @@ func (d *Desk) MCPConnectApprove(
 		if agentCount == 0 {
 			agentCount = len(ch.targets)
 		}
-		payloadMachines = append(payloadMachines, mcpApproveMachinePayload{
+		payload = append(payload, mcpApproveMachinePayload{
 			HostID:       res.HostID,
 			NodePub:      res.NodePub,
 			RelayURL:     strings.TrimRight(res.RelayURL, "/"),
@@ -972,6 +1000,56 @@ func (d *Desk) MCPConnectApprove(
 			MachineLabel: ch.grantLabel,
 			AgentCount:   agentCount,
 		})
+	}
+	return created, payload, nil
+}
+
+// MCPConnectApprove creates per-machine MCP grants for the selected agents and
+// submits the approval to the MCP gateway. On any approval failure (wrong code,
+// 409 not_pending, or network/server error), all grants created in this call
+// are revoked so nothing dangles.
+func (d *Desk) MCPConnectApprove(
+	ctx context.Context,
+	gateway, requestID, code, label, devicePub string,
+	selections []MCPConnectSelection,
+) (MCPConnectApproveResult, error) {
+	gw, err := ValidateMCPGateway(gateway)
+	if err != nil {
+		return MCPConnectApproveResult{}, err
+	}
+	requestID = strings.TrimSpace(requestID)
+	if !mcpIDPattern.MatchString(requestID) {
+		return MCPConnectApproveResult{}, errMCPInvalidRequest
+	}
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return MCPConnectApproveResult{}, errors.New("Enter the code shown on the AI app's authorization page.")
+	}
+	label = strings.TrimSpace(label)
+	if label == "" || utf8.RuneCountInString(label) > mcpMaxLabelRunes {
+		return MCPConnectApproveResult{}, errors.New("Enter a connection label (1 to 64 characters).")
+	}
+	devicePub = strings.TrimSpace(devicePub)
+	if devicePub == "" {
+		return MCPConnectApproveResult{}, errors.New("Connection request is missing device public key.")
+	}
+
+	d.storeMu.Lock()
+	st, err := d.load()
+	d.storeMu.Unlock()
+	if err != nil {
+		return MCPConnectApproveResult{}, err
+	}
+	chosen, err := d.chooseMCPMachines(st.Machines, selections)
+	if err != nil {
+		return MCPConnectApproveResult{}, err
+	}
+
+	// Create herdr MCP grants on each chosen machine first.
+	created, payloadMachines, err := d.createMCPGrants(ctx, chosen, label, devicePub)
+	if err != nil {
+		rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
+		return MCPConnectApproveResult{}, wrapMCPRollbackErr(err, rbErr)
 	}
 
 	// Submit approval to the gateway.
@@ -1053,8 +1131,17 @@ func (d *Desk) MCPConnectDeny(ctx context.Context, gateway, requestID string) er
 	return mcpGatewayError(status, raw)
 }
 
-// MCPConnectionsList lists the signed-in account's remote AI app connections.
+// MCPConnectionsList lists the signed-in account's remote AI app connections, and
+// cleans up after an add that was cut off.
 func (d *Desk) MCPConnectionsList(ctx context.Context) ([]MCPConnection, error) {
+	out, err := d.mcpConnections(ctx)
+	if err == nil {
+		go d.settleMCPAdds()
+	}
+	return out, err
+}
+
+func (d *Desk) mcpConnections(ctx context.Context) ([]MCPConnection, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	status, raw, err := d.mcpGatewayDo(ctx, mcpGatewayOrigin, http.MethodGet, "/v1/mcp/connections", nil)
@@ -1212,7 +1299,7 @@ func (d *Desk) MCPConnectionRevoke(ctx context.Context, cid string, machines []M
 }
 
 func mcpConnectAgentFromInfo(a herdrapi.AgentInfo, innerID string) (MCPConnectAgent, bool) {
-	if a.Archived != nil || a.TerminalID == "" {
+	if a.TerminalID == "" {
 		return MCPConnectAgent{}, false
 	}
 	tid := a.TerminalID
@@ -1234,6 +1321,7 @@ func mcpConnectAgentFromInfo(a herdrapi.AgentInfo, innerID string) (MCPConnectAg
 	entry := MCPConnectAgent{
 		TerminalID: tid,
 		Name:       name,
+		Asleep:     a.Archived != nil,
 	}
 	if a.Title != nil {
 		entry.Title = strings.TrimSpace(*a.Title)
@@ -1247,19 +1335,6 @@ func mcpConnectAgentFromInfo(a herdrapi.AgentInfo, innerID string) (MCPConnectAg
 		entry.AgentSession = a.AgentSession.Value
 	}
 	return entry, true
-}
-
-func localMCPAgentsFromList(listed []herdrapi.AgentInfo) []MCPConnectAgent {
-	agents := make([]MCPConnectAgent, 0, len(listed))
-	for _, a := range listed {
-		if derefTrim(a.MachineID) != "" {
-			continue
-		}
-		if entry, ok := mcpConnectAgentFromInfo(a, ""); ok {
-			agents = append(agents, entry)
-		}
-	}
-	return agents
 }
 
 func directOriginMachineID(listed herdrapi.ResponseResultAgentList) string {
@@ -1301,6 +1376,7 @@ func innerMCPMachinesFromList(listed []herdrapi.AgentInfo) []mcpMachineAnswer {
 				innerID:         innerID,
 				label:           lbl,
 				originMachineID: derefTrim(a.OriginMachineID),
+				agents:          []MCPConnectAgent{},
 			})
 		} else {
 			if out[idx].label == innerID {
@@ -1312,7 +1388,7 @@ func innerMCPMachinesFromList(listed []herdrapi.AgentInfo) []mcpMachineAnswer {
 				out[idx].originMachineID = derefTrim(a.OriginMachineID)
 			}
 		}
-		out[idx].agents = append(out[idx].agents, entry)
+		out[idx].addAgent(entry)
 	}
 	return out
 }
@@ -1351,22 +1427,21 @@ func (d *Desk) MCPConnectionGrantCounts(ctx context.Context) (map[string]MCPGran
 // be reached are returned with Offline: true (unchangeable, not lost); granted
 // terminals that are no longer running are included with Gone: true; grants
 // confirmed revoked or absent across all reachable machines are marked Revoked: true.
-func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnectionMachine) ([]MCPMachineGrantEditState, error) {
+func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnectionMachine) (MCPConnectionEditView, error) {
 	d.storeMu.Lock()
 	st, err := d.load()
 	d.storeMu.Unlock()
 	if err != nil {
-		return nil, err
+		return MCPConnectionEditView{}, err
 	}
 
 	hubs := d.askMCPMachines(ctx, st.Machines, machines, askMCPGrants)
+	choices, keys := d.mcpMachineChoices(st.Machines, hubs)
+	var devicePub string
 	// Saved machines before those behind them: a direct route wins.
 	var probed []mcpMachineAnswer
 	anyUnreachable := false
 	for _, h := range hubs {
-		if h.err == nil {
-			h.err = h.agentsErr
-		}
 		probed = append(probed, h.mcpMachineAnswer)
 		anyUnreachable = anyUnreachable || h.innersErr != nil
 	}
@@ -1404,6 +1479,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 
 		if found != nil {
 			d.rememberMCPHostMachine(gm.HostID, found.id)
+			devicePub = foundGrant.DevicePub
 			displayLabel := label
 			if strings.TrimSpace(gm.MachineLabel) == "" && found.label != "" {
 				displayLabel = found.label
@@ -1428,6 +1504,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 			for _, a := range agents {
 				activeSet[a.TerminalID] = true
 			}
+			asleep := len(found.asleep)
 			grantedIDs := make([]string, 0, len(foundGrant.Agents))
 			grantedTargets := make([]MCPAgentTarget, 0, len(foundGrant.Agents))
 			seenGrantedID := make(map[string]bool, len(foundGrant.Agents))
@@ -1447,6 +1524,11 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				}
 				if !activeSet[tid] {
 					activeSet[tid] = true
+					if j := slices.IndexFunc(found.asleep, func(a MCPConnectAgent) bool { return a.TerminalID == tid }); j >= 0 {
+						agents = append(agents, found.asleep[j])
+						asleep--
+						continue
+					}
 					agents = append(agents, MCPConnectAgent{
 						TerminalID: tid,
 						Name:       tid,
@@ -1463,6 +1545,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				GrantedTerminalIDs: grantedIDs,
 				GrantedTargets:     grantedTargets,
 				GatewayAgentCount:  gm.AgentCount,
+				Asleep:             asleep,
 			})
 			continue
 		}
@@ -1478,7 +1561,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				}
 			}
 			if ok {
-				if pm.unreached() {
+				if pm.err != nil {
 					out = append(out, MCPMachineGrantEditState{
 						HostID:             gm.HostID,
 						GrantID:            gm.GrantID,
@@ -1487,6 +1570,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 						GrantedTerminalIDs: []string{},
 						GatewayAgentCount:  gm.AgentCount,
 						Offline:            true,
+						Unavailable:        pm.unavailable(),
 						Error:              fmt.Sprintf("Machine is offline (%v).", pm.err),
 					})
 					continue
@@ -1516,6 +1600,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				GrantedTerminalIDs: []string{},
 				GatewayAgentCount:  gm.AgentCount,
 				Offline:            true,
+				Unavailable:        mcpUnavailableUnreachable,
 				Error:              "Machine is offline or unreachable.",
 			})
 			continue
@@ -1533,7 +1618,43 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 			Error:              "This connection was revoked on this machine.",
 		})
 	}
-	return out, nil
+	return MCPConnectionEditView{Machines: out, Others: d.otherMCPMachines(out, choices, keys), DevicePub: devicePub}, nil
+}
+
+// otherMCPMachines are the choices that are none of a connection's machines. One
+// whose grant was revoked is among them, and marked so, while it can be shared.
+func (d *Desk) otherMCPMachines(states []MCPMachineGrantEditState, choices []*mcpMachineAnswer, keys map[string]string) []MCPConnectMachineAgents {
+	stateOf := make(map[string]*MCPMachineGrantEditState, len(states))
+	silent := make(map[string]*MCPMachineGrantEditState) // known by its label only, until it answers once
+	for i := range states {
+		s := &states[i]
+		id := s.MachineID
+		if id == "" {
+			id = d.lookupMCPHostMachine(s.HostID)
+		}
+		if key := keys[id]; key != "" {
+			stateOf[key] = s
+		} else {
+			silent[s.MachineLabel] = s
+		}
+	}
+	others := make([]MCPConnectMachineAgents, 0, len(choices))
+	for _, a := range choices {
+		why := a.unavailable()
+		if s := stateOf[keys[a.id]]; s != nil {
+			if !s.Revoked || why != "" {
+				continue
+			}
+			s.InOthers = true
+		} else if s := silent[shareLabel(a.label)]; s != nil && why != "" {
+			if s.Offline {
+				s.Unavailable = why
+			}
+			continue
+		}
+		others = append(others, a.choice())
+	}
+	return others
 }
 
 // MCPConnectionUpdateAgents updates each specified machine's MCP grant allowlist

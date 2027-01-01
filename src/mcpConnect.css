@@ -134,7 +134,8 @@ dialog.overlay-dialog.mcp-connect h2 {
   font: 400 13.5px/1.35 var(--font-app);
   color: var(--color-text);
 }
-.mcp-connect-agent + .mcp-connect-agent {
+.mcp-connect-agent + .mcp-connect-agent,
+.mcp-connect-agent + .mcp-connect-empty {
   border-top: 1px solid var(--color-hairline-quiet);
 }
 .mcp-connect-agent input[type="checkbox"] {

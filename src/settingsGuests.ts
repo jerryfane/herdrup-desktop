@@ -331,7 +331,7 @@ export class GuestSettings {
     let changed = false;
     await Promise.all(this.sharers().flatMap(sharer => sharer.apps).map(async link => {
       try {
-        const states = await Desk.mcpConnectionEditState(link.machines);
+        const { machines: states } = await Desk.mcpConnectionEditState(link.machines);
         if (!current() || !states.length || states.some(state => state.offline || state.revoked || state.error)) return;
         const names = states.flatMap(state => state.agents.filter(agent => state.grantedTerminalIds.includes(agent.terminalId)).map(agent => agent.name || agent.title || "An agent"));
         if (names.length && names.join("\n") !== this.agentsOf(link).join("\n")) { this.linkAgents.set(link.id, names); changed = true; }

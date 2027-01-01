@@ -1,12 +1,13 @@
 import { Desk, events } from "./mygo";
 import type {
   MCPConfig,
+  MCPConnectSelection,
   MCPConnection,
+  MCPConnectionEditView,
   MCPConnectionMachine,
   MCPGrantAgentUpdate,
   MCPGrantSummary,
   MCPGrantUpdateResult,
-  MCPMachineGrantEditState,
 } from "./mygo";
 import { errorText } from "./errors";
 import { mcpAppNames } from "./guestMessage";
@@ -47,8 +48,10 @@ export interface McpSettingsApi {
   mcpConnectionsOffered(): Promise<boolean>;
   mcpConnectionsList(): Promise<MCPConnection[]>;
   mcpConnectionGrantCounts?(): Promise<Record<string, MCPGrantSummary>>;
-  mcpConnectionEditState?(machines: MCPConnectionMachine[]): Promise<MCPMachineGrantEditState[]>;
+  mcpConnectionEditState?(machines: MCPConnectionMachine[]): Promise<MCPConnectionEditView>;
   mcpConnectionUpdateAgents?(updates: MCPGrantAgentUpdate[]): Promise<MCPGrantUpdateResult[]>;
+  mcpConnectionAddMachines?(cid: string, devicePub: string, selections: MCPConnectSelection[]): Promise<void>;
+  mcpConnectionRemoveMachine?(cid: string, machine: MCPConnectionMachine): Promise<void>;
   mcpConnectionRename(cid: string, label: string): Promise<void>;
   mcpConnectionRevoke(cid: string, machines: MCPConnectionMachine[]): Promise<void>;
   copyText(text: string): Promise<void>;
@@ -63,6 +66,8 @@ const defaultApi: McpSettingsApi = {
   mcpConnectionGrantCounts: () => Desk.mcpConnectionGrantCounts(),
   mcpConnectionEditState: machines => Desk.mcpConnectionEditState(machines),
   mcpConnectionUpdateAgents: updates => Desk.mcpConnectionUpdateAgents(updates),
+  mcpConnectionAddMachines: (cid, devicePub, selections) => Desk.mcpConnectionAddMachines(cid, devicePub, selections),
+  mcpConnectionRemoveMachine: (cid, machine) => Desk.mcpConnectionRemoveMachine(cid, machine),
   mcpConnectionRename: (cid, label) => Desk.mcpConnectionRename(cid, label),
   mcpConnectionRevoke: (cid, machines) => Desk.mcpConnectionRevoke(cid, machines),
   copyText: text => Desk.gramCopyText(text),
@@ -390,6 +395,8 @@ export class McpSettings {
       {
         editState: machines => this.api.mcpConnectionEditState!(machines),
         updateAgents: updates => this.api.mcpConnectionUpdateAgents!(updates),
+        addMachines: (cid, devicePub, selections) => this.api.mcpConnectionAddMachines!(cid, devicePub, selections),
+        removeMachine: (cid, machine) => this.api.mcpConnectionRemoveMachine!(cid, machine),
         revoke: (cid, machines) => this.api.mcpConnectionRevoke(cid, machines),
       },
       {
@@ -402,6 +409,9 @@ export class McpSettings {
             };
           }
           this.updateConnectionMeta();
+        },
+        onMachinesChanged: () => {
+          void this.refreshRemote();
         },
         onRevoked: () => {
           void this.refreshRemote();
