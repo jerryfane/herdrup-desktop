@@ -133,7 +133,7 @@ export function promptLogOffered(): boolean {
   return deskOffers("promptLog", "promptLogMarkRead");
 }
 
-/** The machines an owner reads per machine (Settings → Shared access, prompt history): the
+/** The machines an owner reads per machine (Settings → Shared, prompt history): the
  *  connected herdr as "" under localLabel, then every saved machine with a federation policy or a
  *  peer on the board, by label. */
 export function federatedMachines(localLabel: string, saved: Pick<SavedMachineStatus, "profileID" | "displayLabel" | "hasFederationPolicy">[], peers: Pick<PeerSummary, "alias" | "label">[]): { alias: string; label: string }[] {

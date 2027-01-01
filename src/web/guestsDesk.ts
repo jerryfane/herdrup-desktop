@@ -1,4 +1,4 @@
-// Guests of the owner link's machine: Settings → Shared access (desk_settings_guests.go) and the
+// Guests of the owner link's machine: Settings → Shared (desk_settings_guests.go) and the
 // agent page's "Share with someone" invite (desk_guest_invite.go), over herdr's guest.* methods.
 // herdr serves them to an owner's browser under a terminal-scope grant only (herdr#510), and only
 // for its own machine: a `machine` param (a saved SSH machine) is refused, so none is ever sent.

@@ -110,6 +110,12 @@ func (d *Desk) GuestShareDetails(token string) (GuestShareDetails, error) {
 // CreateGuestInvite follows the same session lifetime as terminal/chat writes.
 // A lost response is not retried: the daemon may already have created an invite.
 func (d *Desk) CreateGuestInvite(ctx context.Context, token, name, ownerName string, shareGram bool) (string, error) {
+	return d.createGuestInvite(ctx, token, name, ownerName, shareGram, nil)
+}
+
+// createGuestInvite is CreateGuestInvite with the invite's life in seconds;
+// nil leaves it to herdr.
+func (d *Desk) createGuestInvite(ctx context.Context, token, name, ownerName string, shareGram bool, ttlSecs *uint64) (string, error) {
 	v, err := d.agentView(token)
 	if err != nil {
 		return "", err
@@ -119,7 +125,7 @@ func (d *Desk) CreateGuestInvite(ctx context.Context, token, name, ownerName str
 	params := herdrapi.GuestInviteCreateParams{
 		Target: v.guestShare.target, Machine: v.guestShare.machine,
 		MachineLabel: v.guestShare.details.MachineLabel,
-		Name:         strings.TrimSpace(name), OwnerName: strings.TrimSpace(ownerName), ShareGram: shareGram,
+		Name:         strings.TrimSpace(name), OwnerName: strings.TrimSpace(ownerName), ShareGram: shareGram, TtlSecs: ttlSecs,
 	}
 	if v.guestShare.own {
 		// The machine as saved now, verified and durable (publishLabel),
@@ -152,6 +158,12 @@ var errFolderMachineChanged = errors.New("this folder is on a machine or session
 // so a dialog that outlived its connection makes no invite elsewhere. A lost
 // response is not retried: the daemon may already have created the invite.
 func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, machine, name, ownerName string, shareGram bool) (string, error) {
+	return d.createGuestFolderInvite(ctx, folderID, machine, name, ownerName, shareGram, nil)
+}
+
+// createGuestFolderInvite is CreateGuestFolderInvite with the invite's life in
+// seconds; nil leaves it to herdr.
+func (d *Desk) createGuestFolderInvite(ctx context.Context, folderID, machine, name, ownerName string, shareGram bool, ttlSecs *uint64) (string, error) {
 	// The folder id is herdr's exact key: it is checked, never rewritten.
 	if strings.TrimSpace(folderID) == "" {
 		return "", errors.New("choose a folder to share")
@@ -193,6 +205,7 @@ func (d *Desk) CreateGuestFolderInvite(ctx context.Context, folderID, machine, n
 		Name:         strings.TrimSpace(name),
 		OwnerName:    strings.TrimSpace(ownerName),
 		ShareGram:    shareGram,
+		TTLSecs:      ttlSecs,
 	}
 	if shown.rev > 0 {
 		params.MachineLabelRev = &shown.rev

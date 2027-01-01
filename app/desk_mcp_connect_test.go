@@ -40,10 +40,14 @@ type fakeMCPTransport struct {
 	revokeErr       error
 	updateErr       error
 	listErr         error
+	pingErr         error
+	agentsErr       error
+	statusErr       error
 	// inner routes mcp.grant.* calls carrying a non-empty `machine` param to
 	// the matching inner fake transport (modeling a hub forwarding to a peer).
-	inner  map[string]*fakeMCPTransport
-	onCall func(method string)
+	inner    map[string]*fakeMCPTransport
+	onCall   func(method string)
+	onRevoke func(p herdrapi.McpGrantRevokeParams)
 }
 
 func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, out any) error {
@@ -69,7 +73,19 @@ func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, 
 	defer f.mu.Unlock()
 	var resp any
 	switch method {
+	case "machine.status":
+		if f.statusErr != nil {
+			return f.statusErr
+		}
+		machines := map[string]any{}
+		for id := range f.inner {
+			machines[id] = map[string]any{"profile_id": id, "display_label": id, "saved_state": "coordinated", "federation_configured": true}
+		}
+		resp = map[string]any{"type": "machine_status", "machines": machines}
 	case "ping":
+		if f.pingErr != nil {
+			return f.pingErr
+		}
 		resp = map[string]any{
 			"type":     "pong",
 			"version":  "0.12.0",
@@ -79,6 +95,9 @@ func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, 
 			},
 		}
 	case "agent.list":
+		if f.agentsErr != nil {
+			return f.agentsErr
+		}
 		m := map[string]any{
 			"type":   "agent_list",
 			"agents": f.agents,
@@ -114,6 +133,9 @@ func (f *fakeMCPTransport) Call(ctx context.Context, method string, params any, 
 		raw, _ := json.Marshal(params)
 		var p herdrapi.McpGrantRevokeParams
 		_ = json.Unmarshal(raw, &p)
+		if f.onRevoke != nil {
+			f.onRevoke(p)
+		}
 		if !f.activeGrant[p.GrantID] {
 			return &bridge.APIError{Code: "mcp_grant_not_found", Message: "no MCP grant"}
 		}

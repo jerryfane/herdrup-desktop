@@ -345,6 +345,10 @@ type Desk struct {
 	// promptVerifyDelays overrides defaultPromptVerifyDelays in tests.
 	promptVerifyDelays []time.Duration
 
+	// shareLinksMu guards share-links.json (desk_share_link.go).
+	shareLinksMu       sync.Mutex
+	shareLinksCleaning atomic.Bool
+
 	mu                 sync.Mutex
 	pendingGuestInvite string
 	// pairingLink is a herdrup://pair# link the system opened, until it is

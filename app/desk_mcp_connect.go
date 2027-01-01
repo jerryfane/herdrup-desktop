@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -48,6 +51,7 @@ var (
 
 	errMCPGatewayNotAllowed = errors.New("This MCP connection link points to an unrecognized gateway.")
 	errMCPInvalidRequest    = errors.New("This MCP connection link is missing a valid request ID.")
+	errMCPHerdrTooOld       = errors.New("does not support MCP grants; update herdr")
 )
 
 // MCPConnectLinkOpened is sent when the system opens a herdrup://mcp-connect
@@ -320,7 +324,11 @@ func (d *Desk) rememberMCPHostMachine(hostID, machID string) {
 	if d.mcpHostMachines == nil {
 		d.mcpHostMachines = make(map[string]string)
 	}
-	d.mcpHostMachines[hostID] = machID
+	// A machine saved directly keeps that route: one through a hub needs both up.
+	_, _, behind := parseMCPMachineID(machID)
+	if _, _, was := parseMCPMachineID(d.mcpHostMachines[hostID]); !behind || was || d.mcpHostMachines[hostID] == "" {
+		d.mcpHostMachines[hostID] = machID
+	}
 	d.mu.Unlock()
 }
 
@@ -470,18 +478,170 @@ func (d *Desk) MCPConnectGetRequest(ctx context.Context, gateway, requestID stri
 	}, nil
 }
 
-type mcpInnerMachine struct {
+// mcpMachineAnswer is what one machine, saved (innerID "") or behind a saved
+// one, said when it was asked.
+type mcpMachineAnswer struct {
+	id              string // saved, or hub/inner
 	innerID         string
 	label           string
 	originMachineID string
 	agents          []MCPConnectAgent
-	unavailable     string
+	grants          []herdrapi.McpGrantInfo
+	err             error
+}
+
+// unreached reports whether the machine may hold grants nobody could ask
+// about. One behind a hub whose herdr does not know grants holds none.
+func (a mcpMachineAnswer) unreached() bool {
+	return a.err != nil && (a.innerID == "" || !herdrLacksMethod(a.err))
+}
+
+func (a mcpMachineAnswer) unavailable() string {
+	switch {
+	case a.err == nil:
+		return ""
+	case errors.Is(a.err, errMCPHerdrTooOld) || herdrLacksMethod(a.err):
+		return mcpUnavailableUpdateHerdr
+	}
+	return mcpUnavailableUnreachable
+}
+
+// mcpHubAnswer is a saved machine's answer and those of the machines behind it.
+type mcpHubAnswer struct {
+	mcpMachineAnswer
+	agentsErr error // its agents are unknown
+	inners    []mcpMachineAnswer
+	innersErr error // machines behind it may be missing from inners
+}
+
+// mcpAsk asks one machine, through client, and may fill its answer's grants.
+type mcpAsk func(ctx context.Context, client *engine.Client, a *mcpMachineAnswer) error
+
+func askMCPGrants(ctx context.Context, client *engine.Client, a *mcpMachineAnswer) error {
+	res, err := client.MCPGrantList(ctx, herdrapi.McpGrantListParams{Machine: optionalMachine(a.innerID)})
+	a.grants = res.Grants
+	return err
+}
+
+// mcpGrantsReady tells a herdr that does not answer from one too old for grants.
+func mcpGrantsReady(ctx context.Context, client *engine.Client) error {
+	if _, err := client.Ping(ctx); err != nil {
+		return err
+	}
+	if !client.CachedMCPGrants() {
+		return errMCPHerdrTooOld
+	}
+	return nil
+}
+
+func (d *Desk) withMCPClient(ctx context.Context, m Machine, call func(context.Context, *engine.Client) error) error {
+	ctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
+	defer cancel()
+	client, done, err := d.mcpClient(ctx, m)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := mcpGrantsReady(ctx, client); err != nil {
+		return err
+	}
+	return call(ctx, client)
+}
+
+// askMCPMachines asks the saved machines and every machine behind them, all at
+// the same time and each with its own time limit. conns names connections whose
+// remembered machine is asked even when its hub no longer lists it.
+func (d *Desk) askMCPMachines(ctx context.Context, saved []Machine, conns []MCPConnectionMachine, ask mcpAsk) []mcpHubAnswer {
+	remembered := make(map[string][]string)
+	for _, gm := range conns {
+		if hubID, innerID, ok := parseMCPMachineID(d.lookupMCPHostMachine(gm.HostID)); ok {
+			remembered[hubID] = append(remembered[hubID], innerID)
+		}
+	}
+	out := make([]mcpHubAnswer, len(saved))
+	var wg sync.WaitGroup
+	for i, m := range saved {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.askMCPHub(ctx, m, remembered[machineID(m)], ask, &out[i])
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+func (d *Desk) askMCPHub(ctx context.Context, m Machine, remembered []string, ask mcpAsk, out *mcpHubAnswer) {
+	out.id, out.label, out.agents = machineID(m), machineLabel(m), []MCPConnectAgent{}
+	out.err = d.withMCPClient(ctx, m, func(hubCtx context.Context, client *engine.Client) error {
+		var own, lists, inner sync.WaitGroup
+		var ownErr, statusErr error
+		var listed herdrapi.ResponseResultAgentList
+		var status herdrapi.ResponseResultMachineStatus
+		own.Add(1)
+		go func() {
+			defer own.Done()
+			ownErr = ask(hubCtx, client, &out.mcpMachineAnswer)
+		}()
+		lists.Add(2)
+		go func() {
+			defer lists.Done()
+			listed, out.agentsErr = client.AgentList(hubCtx, herdrapi.AgentListParams{})
+		}()
+		go func() {
+			defer lists.Done()
+			status, statusErr = client.MachineStatus(hubCtx)
+		}()
+		lists.Wait()
+
+		out.innersErr = out.agentsErr
+		if out.innersErr == nil {
+			out.innersErr = statusErr
+		}
+		out.originMachineID = directOriginMachineID(listed)
+		out.agents = localMCPAgentsFromList(listed.Agents)
+		out.inners = innerMCPMachinesFromList(listed.Agents)
+		add := func(innerID, label string) {
+			if !slices.ContainsFunc(out.inners, func(a mcpMachineAnswer) bool { return a.innerID == innerID }) {
+				out.inners = append(out.inners, mcpMachineAnswer{innerID: innerID, label: label})
+			}
+		}
+		// agent.list leaves out a machine without agents, which can still hold a
+		// grant. One herdr was never let to coordinate cannot: calls do not reach it.
+		for _, innerID := range slices.Sorted(maps.Keys(status.Machines)) {
+			if s := status.Machines[innerID]; s.FederationConfigured {
+				add(innerID, s.DisplayLabel)
+			}
+		}
+		for _, innerID := range remembered {
+			add(innerID, d.lookupMCPMachineLabel(encodeMCPMachineID(out.id, innerID)))
+		}
+		for i := range out.inners {
+			a := &out.inners[i]
+			a.id = encodeMCPMachineID(out.id, a.innerID)
+			if a.label == "" {
+				a.label = a.innerID
+			}
+			d.rememberMCPMachineLabel(a.id, a.label)
+			inner.Add(1)
+			go func() {
+				defer inner.Done()
+				innerCtx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
+				defer cancel()
+				a.err = ask(innerCtx, client, a)
+			}()
+		}
+		inner.Wait()
+		own.Wait()
+		return ownErr
+	})
 }
 
 // MCPConnectListAgents lists active agents grouped by owner saved machines and
 // machines reached through a saved hub. Saved machines that are offline or need
 // a herdr update, and inner machines with agents whose herdr is too old, are
-// returned with an empty agent list and Unavailable set.
+// returned with an empty agent list and Unavailable set. A machine reached in
+// several ways is listed once, by a way that works, the direct one first.
 func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAgents, error) {
 	d.storeMu.Lock()
 	st, err := d.load()
@@ -490,127 +650,88 @@ func (d *Desk) MCPConnectListAgents(ctx context.Context) ([]MCPConnectMachineAge
 		return nil, err
 	}
 
-	type hubProbe struct {
-		direct          MCPConnectMachineAgents
-		originMachineID string
-		inners          []mcpInnerMachine
-	}
+	hubs := d.askMCPMachines(ctx, st.Machines, nil, func(ctx context.Context, client *engine.Client, a *mcpMachineAnswer) error {
+		if a.innerID == "" || len(a.agents) == 0 {
+			return nil // a saved machine is listed anyway, one without agents never
+		}
+		return askMCPGrants(ctx, client, a)
+	})
 
-	probes := make([]hubProbe, len(st.Machines))
-	var wg sync.WaitGroup
+	best := make(map[string]*mcpMachineAnswer, len(hubs))
+	savedByOrigin := make(map[string]string, len(hubs))
+	savedByHost := make(map[string]string, len(hubs)*3)
 	for i, m := range st.Machines {
-		id := machineID(m)
-		wg.Add(1)
-		go func(idx int, mach Machine, machID string) {
-			defer wg.Done()
-			label := machineLabel(mach)
-			p := hubProbe{
-				direct: MCPConnectMachineAgents{
-					MachineID:    machID,
-					MachineLabel: label,
-					Agents:       []MCPConnectAgent{},
-				},
+		h := &hubs[i]
+		if h.err != nil && !errors.Is(h.err, errNeedsKey) {
+			log.Printf("mcp-connect: list agents on %s: %v", h.label, h.err)
+		}
+		if h.err == nil {
+			h.err = h.agentsErr
+		}
+		best[h.id] = &h.mcpMachineAnswer
+		note := func(ids map[string]string, key string) {
+			if key != "" && (ids[key] == "" || h.err == nil) {
+				ids[key] = h.id
 			}
-			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-			defer cancel()
-			client, done, err := d.mcpClient(cctx, mach)
-			if err != nil {
-				if !errors.Is(err, errNeedsKey) {
-					log.Printf("mcp-connect: list agents on %s: %v", label, err)
-				}
-				p.direct.Unavailable = mcpUnavailableUnreachable
-				probes[idx] = p
-				return
-			}
-			defer done()
-			if !client.SupportsMCPGrants(cctx) {
-				p.direct.Unavailable = mcpUnavailableUpdateHerdr
-				probes[idx] = p
-				return
-			}
-			listed, err := client.AgentList(cctx, herdrapi.AgentListParams{})
-			if err != nil {
-				p.direct.Unavailable = mcpUnavailableUnreachable
-				probes[idx] = p
-				return
-			}
-			p.originMachineID = directOriginMachineID(listed)
-			p.direct.Agents = localMCPAgentsFromList(listed.Agents)
-			inners := innerMCPMachinesFromList(listed.Agents)
-			var innerWG sync.WaitGroup
-			for j := range inners {
-				innerWG.Add(1)
-				go func(in *mcpInnerMachine) {
-					defer innerWG.Done()
-					_, err := client.MCPGrantList(cctx, herdrapi.McpGrantListParams{Machine: optionalMachine(in.innerID)})
-					if err == nil {
-						return
-					}
-					in.unavailable = mcpUnavailableUnreachable
-					if herdrLacksMethod(err) {
-						in.unavailable = mcpUnavailableUpdateHerdr
-					}
-					in.agents = []MCPConnectAgent{}
-				}(&inners[j])
-			}
-			innerWG.Wait()
-			p.inners = inners
-			probes[idx] = p
-		}(i, m, id)
-	}
-	wg.Wait()
-
-	savedIDs := make(map[string]bool, len(st.Machines))
-	directOrigins := make(map[string]bool, len(st.Machines))
-	directHostKeys := make(map[string]bool, len(st.Machines)*3)
-	for i, m := range st.Machines {
-		id := machineID(m)
-		savedIDs[id] = true
-		normHost := account.IdentityOf(account.HostBody{Host: m.Host, Port: m.Port}).Host
-		if normHost != "" {
-			directHostKeys[normHost] = true
+		}
+		note(savedByOrigin, h.originMachineID)
+		note(savedByHost, strings.ToLower(h.id))
+		if host := account.IdentityOf(account.HostBody{Host: m.Host, Port: m.Port}).Host; host != "" {
+			note(savedByHost, host)
 			if u := strings.ToLower(strings.TrimSpace(m.User)); u != "" {
-				directHostKeys[u+"@"+normHost] = true
+				note(savedByHost, u+"@"+host)
 			}
 		}
-		directHostKeys[strings.ToLower(id)] = true
-		if probes[i].originMachineID != "" {
-			directOrigins[probes[i].originMachineID] = true
+	}
+	// machineKey is the same for every way to one machine.
+	machineKey := func(in *mcpMachineAnswer) string {
+		if origin := in.originMachineID; origin != "" {
+			if id := savedByOrigin[origin]; id != "" {
+				return id
+			}
+			if id := d.mobilePush.machineForOrigin(origin); best[id] != nil {
+				return id
+			}
+			return "origin " + origin
+		}
+		name := strings.ToLower(strings.TrimSpace(in.innerID))
+		if id := savedByHost[name]; id != "" {
+			return id
+		}
+		return "name " + name
+	}
+	for i := range hubs {
+		for j := range hubs[i].inners {
+			in := &hubs[i].inners[j]
+			if len(in.agents) == 0 {
+				continue
+			}
+			key := machineKey(in)
+			if had := best[key]; had == nil || had.err != nil && in.err == nil {
+				best[key] = in
+			}
 		}
 	}
 
-	seenInnerOrigins := make(map[string]bool)
-	seenInnerFallback := make(map[string]bool)
-	out := make([]MCPConnectMachineAgents, 0, len(probes))
-	for _, p := range probes {
-		out = append(out, p.direct)
-		for _, in := range p.inners {
-			if in.originMachineID != "" {
-				if directOrigins[in.originMachineID] {
-					continue
-				}
-				if savedID := d.mobilePush.machineForOrigin(in.originMachineID); savedID != "" && savedIDs[savedID] {
-					continue
-				}
-				if seenInnerOrigins[in.originMachineID] {
-					continue
-				}
-				seenInnerOrigins[in.originMachineID] = true
-			} else {
-				key := strings.ToLower(strings.TrimSpace(in.innerID))
-				if directHostKeys[key] || seenInnerFallback[key] {
-					continue
-				}
-				seenInnerFallback[key] = true
-			}
-			combinedID := encodeMCPMachineID(p.direct.MachineID, in.innerID)
-			d.rememberMCPMachineLabel(combinedID, in.label)
-			out = append(out, MCPConnectMachineAgents{
-				MachineID:    combinedID,
-				MachineLabel: in.label,
-				Agents:       in.agents,
-				Unavailable:  in.unavailable,
-			})
+	picked := make(map[*mcpMachineAnswer]bool, len(best))
+	for _, a := range best {
+		picked[a] = true
+	}
+	out := make([]MCPConnectMachineAgents, 0, len(best))
+	add := func(a *mcpMachineAnswer) {
+		if !picked[a] {
+			return
+		}
+		entry := MCPConnectMachineAgents{MachineID: a.id, MachineLabel: a.label, Agents: a.agents, Unavailable: a.unavailable()}
+		if entry.Unavailable != "" {
+			entry.Agents = []MCPConnectAgent{}
+		}
+		out = append(out, entry)
+	}
+	for i := range hubs {
+		add(&hubs[i].mcpMachineAnswer)
+		for j := range hubs[i].inners {
+			add(&hubs[i].inners[j])
 		}
 	}
 	return out, nil
@@ -808,11 +929,16 @@ func (d *Desk) MCPConnectApprove(
 			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
 			return MCPConnectApproveResult{}, wrapMCPRollbackErr(fmt.Errorf("couldn't reach %s: %w", ch.label, dialErr), rbErr)
 		}
-		if !client.SupportsMCPGrants(cctx) {
+		if err := mcpGrantsReady(cctx, client); err != nil {
 			done()
 			cancel()
+			if errors.Is(err, errMCPHerdrTooOld) {
+				err = fmt.Errorf("%s %w", ch.label, err)
+			} else {
+				err = fmt.Errorf("couldn't reach %s: %w", ch.label, err)
+			}
 			rbErr := d.revokeCreatedMCPGrants(context.Background(), created)
-			return MCPConnectApproveResult{}, wrapMCPRollbackErr(fmt.Errorf("%s does not support MCP grants; update herdr", ch.label), rbErr)
+			return MCPConnectApproveResult{}, wrapMCPRollbackErr(err, rbErr)
 		}
 		res, createErr := client.MCPGrantCreate(cctx, herdrapi.McpGrantCreateParams{
 			Label:        label,
@@ -970,18 +1096,10 @@ func (d *Desk) MCPConnectionRename(ctx context.Context, cid, label string) error
 	return nil
 }
 
-type mcpGrantRevokeOutcome int
-
-const (
-	mcpGrantRevokeFailed mcpGrantRevokeOutcome = iota
-	mcpGrantRevoked
-	mcpGrantNotFound
-)
-
-// revokeGrantOnMachines revokes gm.GrantID on its owning machine (using cached
-// host_id -> machineID when known, otherwise scanning saved owner machines).
-// Returns nil only when the grant was revoked or confirmed absent
-// (mcp_grant_not_found) on its owner machine.
+// revokeGrantOnMachines revokes gm.GrantID where it was made (the machine
+// remembered for host_id when known, otherwise every machine is asked). Returns
+// nil only when the grant was revoked, or its machine, or every machine there
+// is, said it has none.
 func (d *Desk) revokeGrantOnMachines(ctx context.Context, gm MCPConnectionMachine, saved []Machine) error {
 	if gm.GrantID == "" {
 		return nil
@@ -994,55 +1112,38 @@ func (d *Desk) revokeGrantOnMachines(ctx context.Context, gm MCPConnectionMachin
 		displayName = "machine"
 	}
 
-	tryTarget := func(client *engine.Client, cctx context.Context, m Machine, innerID, label string) (mcpGrantRevokeOutcome, error) {
-		_, err := client.MCPGrantRevoke(cctx, herdrapi.McpGrantRevokeParams{
-			GrantID: gm.GrantID,
-			Machine: optionalMachine(innerID),
-		})
-		if err == nil {
-			d.rememberMCPHostMachine(gm.HostID, encodeMCPMachineID(machineID(m), innerID))
-			return mcpGrantRevoked, nil
-		}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var revoked atomic.Bool
+	revoke := func(ctx context.Context, client *engine.Client, a *mcpMachineAnswer) error {
+		_, err := client.MCPGrantRevoke(ctx, herdrapi.McpGrantRevokeParams{GrantID: gm.GrantID, Machine: optionalMachine(a.innerID)})
 		var api *bridge.APIError
 		if errors.As(err, &api) && api.Code == "mcp_grant_not_found" {
-			return mcpGrantNotFound, nil
+			return nil
 		}
-		log.Printf("mcp-connect: revoke %s on %s: %v", gm.GrantID, label, err)
-		return mcpGrantRevokeFailed, err
+		if err == nil {
+			d.rememberMCPHostMachine(gm.HostID, a.id)
+			revoked.Store(true)
+			stop() // nobody else has it
+		}
+		return err
 	}
 
-	if cachedID := d.lookupMCPHostMachine(gm.HostID); cachedID != "" {
-		hubID, innerID, isInner := parseMCPMachineID(cachedID)
-		for _, m := range saved {
-			if machineID(m) == hubID {
-				label := machineLabel(m)
-				if isInner {
-					if l := d.lookupMCPMachineLabel(cachedID); l != "" {
-						label = l
-					} else {
-						label = innerID
-					}
-				}
-				cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-				client, done, err := d.mcpClient(cctx, m)
-				if err != nil {
-					cancel()
-					return fmt.Errorf("%s (%v)", label, err)
-				}
-				if !client.SupportsMCPGrants(cctx) {
-					done()
-					cancel()
-					return fmt.Errorf("%s (does not support MCP grants)", label)
-				}
-				outcome, err := tryTarget(client, cctx, m, innerID, label)
-				done()
-				cancel()
-				if outcome == mcpGrantRevoked || outcome == mcpGrantNotFound {
-					return nil
-				}
-				return fmt.Errorf("%s (%v)", label, err)
-			}
+	cachedID := d.lookupMCPHostMachine(gm.HostID)
+	hubID, innerID, behind := parseMCPMachineID(cachedID)
+	if i := slices.IndexFunc(saved, func(m Machine) bool { return machineID(m) == hubID }); i >= 0 {
+		a := mcpMachineAnswer{id: cachedID, innerID: innerID}
+		a.err = d.withMCPClient(ctx, saved[i], func(ctx context.Context, client *engine.Client) error {
+			return revoke(ctx, client, &a)
+		})
+		if !a.unreached() {
+			return nil
 		}
+		if !behind {
+			log.Printf("mcp-connect: revoke %s on %s: %v", gm.GrantID, machineLabel(saved[i]), a.err)
+			return fmt.Errorf("%s (%v)", machineLabel(saved[i]), a.err)
+		}
+		// The machine may be saved directly too: ask them all.
 	}
 
 	if len(saved) == 0 {
@@ -1050,51 +1151,23 @@ func (d *Desk) revokeGrantOnMachines(ctx context.Context, gm MCPConnectionMachin
 	}
 
 	var failed []string
-	for _, m := range saved {
-		cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-		client, done, err := d.mcpClient(cctx, m)
-		if err != nil {
-			cancel()
-			failed = append(failed, fmt.Sprintf("%s (%v)", machineLabel(m), err))
-			continue
+	for _, h := range d.askMCPMachines(ctx, saved, []MCPConnectionMachine{gm}, revoke) {
+		if h.unreached() {
+			failed = append(failed, fmt.Sprintf("%s (%v)", h.label, h.err))
 		}
-		if !client.SupportsMCPGrants(cctx) {
-			done()
-			cancel()
-			failed = append(failed, fmt.Sprintf("%s (does not support MCP grants)", machineLabel(m)))
-			continue
+		if h.innersErr != nil {
+			failed = append(failed, fmt.Sprintf("machines behind %s (%v)", h.label, h.innersErr))
 		}
-		outcome, err := tryTarget(client, cctx, m, "", machineLabel(m))
-		if outcome == mcpGrantRevoked {
-			done()
-			cancel()
-			return nil
-		}
-		if outcome == mcpGrantRevokeFailed {
-			failed = append(failed, fmt.Sprintf("%s (%v)", machineLabel(m), err))
-			done()
-			cancel()
-			continue
-		}
-		if listed, listErr := client.AgentList(cctx, herdrapi.AgentListParams{}); listErr == nil {
-			for _, in := range innerMCPMachinesFromList(listed.Agents) {
-				innerOutcome, innerErr := tryTarget(client, cctx, m, in.innerID, in.label)
-				if innerOutcome == mcpGrantRevoked {
-					done()
-					cancel()
-					return nil
-				}
-				if innerOutcome == mcpGrantRevokeFailed {
-					failed = append(failed, fmt.Sprintf("%s (%v)", in.label, innerErr))
-				}
+		for _, in := range h.inners {
+			if in.unreached() {
+				failed = append(failed, fmt.Sprintf("%s (%v)", in.label, in.err))
 			}
 		}
-		done()
-		cancel()
 	}
-	if len(failed) == 0 {
+	if revoked.Load() || len(failed) == 0 {
 		return nil
 	}
+	log.Printf("mcp-connect: revoke %s: %s", gm.GrantID, strings.Join(failed, "; "))
 	return fmt.Errorf("%s (%s)", displayName, strings.Join(failed, "; "))
 }
 
@@ -1133,7 +1206,7 @@ func (d *Desk) MCPConnectionRevoke(ctx context.Context, cid string, machines []M
 		return err
 	}
 	if status == http.StatusOK || status == http.StatusNotFound {
-		return nil
+		return d.dropShareLink(cid) // a share, if it was one, is over
 	}
 	return mcpGatewayError(status, raw)
 }
@@ -1204,8 +1277,8 @@ func directOriginMachineID(listed herdrapi.ResponseResultAgentList) string {
 	return ""
 }
 
-func innerMCPMachinesFromList(listed []herdrapi.AgentInfo) []mcpInnerMachine {
-	var out []mcpInnerMachine
+func innerMCPMachinesFromList(listed []herdrapi.AgentInfo) []mcpMachineAnswer {
+	var out []mcpMachineAnswer
 	indexByID := make(map[string]int)
 	for _, a := range listed {
 		innerID := derefTrim(a.MachineID)
@@ -1224,7 +1297,7 @@ func innerMCPMachinesFromList(listed []herdrapi.AgentInfo) []mcpInnerMachine {
 			if lbl == "" {
 				lbl = innerID
 			}
-			out = append(out, mcpInnerMachine{
+			out = append(out, mcpMachineAnswer{
 				innerID:         innerID,
 				label:           lbl,
 				originMachineID: derefTrim(a.OriginMachineID),
@@ -1257,52 +1330,19 @@ func (d *Desk) MCPConnectionGrantCounts(ctx context.Context) (map[string]MCPGran
 	}
 
 	out := make(map[string]MCPGrantSummary)
-	var mu sync.Mutex
-	addGrants := func(grants []herdrapi.McpGrantInfo) {
-		mu.Lock()
-		for _, g := range grants {
-			if g.GrantID == "" {
-				continue
-			}
-			out[g.GrantID] = MCPGrantSummary{
-				GrantID:    g.GrantID,
-				AgentCount: len(g.Agents),
-				Revoked:    g.Revoked,
+	add := func(a mcpMachineAnswer) {
+		for _, g := range a.grants {
+			if g.GrantID != "" {
+				out[g.GrantID] = MCPGrantSummary{GrantID: g.GrantID, AgentCount: len(g.Agents), Revoked: g.Revoked}
 			}
 		}
-		mu.Unlock()
 	}
-
-	var wg sync.WaitGroup
-	for _, m := range st.Machines {
-		wg.Add(1)
-		go func(mach Machine) {
-			defer wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-			defer cancel()
-			client, done, err := d.mcpClient(cctx, mach)
-			if err != nil {
-				return
-			}
-			defer done()
-			if !client.SupportsMCPGrants(cctx) {
-				return
-			}
-			if res, err := client.MCPGrantList(cctx, herdrapi.McpGrantListParams{}); err == nil {
-				addGrants(res.Grants)
-			}
-			if listed, err := client.AgentList(cctx, herdrapi.AgentListParams{}); err == nil {
-				for _, in := range innerMCPMachinesFromList(listed.Agents) {
-					if res, err := client.MCPGrantList(cctx, herdrapi.McpGrantListParams{
-						Machine: optionalMachine(in.innerID),
-					}); err == nil {
-						addGrants(res.Grants)
-					}
-				}
-			}
-		}(m)
+	for _, h := range d.askMCPMachines(ctx, st.Machines, nil, askMCPGrants) {
+		add(h.mcpMachineAnswer)
+		for _, in := range h.inners {
+			add(in)
+		}
 	}
-	wg.Wait()
 	return out, nil
 }
 
@@ -1319,124 +1359,24 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 		return nil, err
 	}
 
-	type probedMachine struct {
-		machID  string
-		label   string
-		grants  map[string]herdrapi.McpGrantInfo
-		agents  []MCPConnectAgent
-		err     error
-		reached bool
-	}
-
-	// Collect any cached behind-hub inner IDs so a hub probes them even when
-	// all of their agents have stopped.
-	cachedInnersByHub := make(map[string][]string)
-	for _, gm := range machines {
-		if cachedID := d.lookupMCPHostMachine(gm.HostID); cachedID != "" {
-			if hubID, innerID, ok := parseMCPMachineID(cachedID); ok {
-				cachedInnersByHub[hubID] = append(cachedInnersByHub[hubID], innerID)
-			}
-		}
-	}
-
-	probedGroups := make([][]probedMachine, len(st.Machines))
-	var wg sync.WaitGroup
-	for i, m := range st.Machines {
-		id := machineID(m)
-		extraInners := cachedInnersByHub[id]
-		wg.Add(1)
-		go func(idx int, mach Machine, machID string, cachedInners []string) {
-			defer wg.Done()
-			pm := probedMachine{machID: machID, label: machineLabel(mach)}
-			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-			defer cancel()
-			client, done, err := d.mcpClient(cctx, mach)
-			if err != nil {
-				pm.err = err
-				probedGroups[idx] = []probedMachine{pm}
-				return
-			}
-			defer done()
-			if !client.SupportsMCPGrants(cctx) {
-				pm.err = errors.New("does not support MCP grants")
-				probedGroups[idx] = []probedMachine{pm}
-				return
-			}
-			grantList, err := client.MCPGrantList(cctx, herdrapi.McpGrantListParams{})
-			if err != nil {
-				pm.err = err
-				probedGroups[idx] = []probedMachine{pm}
-				return
-			}
-			listed, err := client.AgentList(cctx, herdrapi.AgentListParams{})
-			if err != nil {
-				pm.err = err
-				probedGroups[idx] = []probedMachine{pm}
-				return
-			}
-			pm.grants = make(map[string]herdrapi.McpGrantInfo, len(grantList.Grants))
-			for _, g := range grantList.Grants {
-				pm.grants[g.GrantID] = g
-			}
-			pm.agents = localMCPAgentsFromList(listed.Agents)
-			pm.reached = true
-
-			group := []probedMachine{pm}
-			inners := innerMCPMachinesFromList(listed.Agents)
-			seenInner := make(map[string]bool, len(inners))
-			for _, in := range inners {
-				seenInner[in.innerID] = true
-			}
-			for _, innerID := range cachedInners {
-				if seenInner[innerID] {
-					continue
-				}
-				seenInner[innerID] = true
-				lbl := d.lookupMCPMachineLabel(encodeMCPMachineID(machID, innerID))
-				if lbl == "" {
-					lbl = innerID
-				}
-				inners = append(inners, mcpInnerMachine{innerID: innerID, label: lbl})
-			}
-			for _, in := range inners {
-				combinedID := encodeMCPMachineID(machID, in.innerID)
-				d.rememberMCPMachineLabel(combinedID, in.label)
-				ipm := probedMachine{
-					machID: combinedID,
-					label:  in.label,
-					agents: in.agents,
-				}
-				innerGrants, innerErr := client.MCPGrantList(cctx, herdrapi.McpGrantListParams{
-					Machine: optionalMachine(in.innerID),
-				})
-				if innerErr != nil {
-					ipm.err = innerErr
-				} else {
-					ipm.grants = make(map[string]herdrapi.McpGrantInfo, len(innerGrants.Grants))
-					for _, g := range innerGrants.Grants {
-						ipm.grants[g.GrantID] = g
-					}
-					ipm.reached = true
-				}
-				group = append(group, ipm)
-			}
-			probedGroups[idx] = group
-		}(i, m, id, extraInners)
-	}
-	wg.Wait()
-
-	var probed []probedMachine
-	for _, g := range probedGroups {
-		probed = append(probed, g...)
-	}
-
-	byMachID := make(map[string]probedMachine, len(probed))
+	hubs := d.askMCPMachines(ctx, st.Machines, machines, askMCPGrants)
+	// Saved machines before those behind them: a direct route wins.
+	var probed []mcpMachineAnswer
 	anyUnreachable := false
-	for _, pm := range probed {
-		byMachID[pm.machID] = pm
-		if !pm.reached {
-			anyUnreachable = true
+	for _, h := range hubs {
+		if h.err == nil {
+			h.err = h.agentsErr
 		}
+		probed = append(probed, h.mcpMachineAnswer)
+		anyUnreachable = anyUnreachable || h.innersErr != nil
+	}
+	for _, h := range hubs {
+		probed = append(probed, h.inners...)
+	}
+	byMachID := make(map[string]mcpMachineAnswer, len(probed))
+	for _, pm := range probed {
+		byMachID[pm.id] = pm
+		anyUnreachable = anyUnreachable || pm.unreached()
 	}
 
 	out := make([]MCPMachineGrantEditState, 0, len(machines))
@@ -1449,21 +1389,21 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 			label = "machine"
 		}
 
-		var found *probedMachine
+		var found *mcpMachineAnswer
 		var foundGrant herdrapi.McpGrantInfo
 		for i := range probed {
-			if !probed[i].reached {
+			if probed[i].err != nil {
 				continue
 			}
-			if g, ok := probed[i].grants[gm.GrantID]; ok {
+			if j := slices.IndexFunc(probed[i].grants, func(g herdrapi.McpGrantInfo) bool { return g.GrantID == gm.GrantID }); j >= 0 {
 				found = &probed[i]
-				foundGrant = g
+				foundGrant = found.grants[j]
 				break
 			}
 		}
 
 		if found != nil {
-			d.rememberMCPHostMachine(gm.HostID, found.machID)
+			d.rememberMCPHostMachine(gm.HostID, found.id)
 			displayLabel := label
 			if strings.TrimSpace(gm.MachineLabel) == "" && found.label != "" {
 				displayLabel = found.label
@@ -1472,7 +1412,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				out = append(out, MCPMachineGrantEditState{
 					HostID:             gm.HostID,
 					GrantID:            gm.GrantID,
-					MachineID:          found.machID,
+					MachineID:          found.id,
 					MachineLabel:       displayLabel,
 					Agents:             []MCPConnectAgent{},
 					GrantedTerminalIDs: []string{},
@@ -1517,7 +1457,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 			out = append(out, MCPMachineGrantEditState{
 				HostID:             gm.HostID,
 				GrantID:            gm.GrantID,
-				MachineID:          found.machID,
+				MachineID:          found.id,
 				MachineLabel:       displayLabel,
 				Agents:             agents,
 				GrantedTerminalIDs: grantedIDs,
@@ -1532,17 +1472,13 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 			pm, ok := byMachID[cachedID]
 			if !ok {
 				if hubID, _, isInner := parseMCPMachineID(cachedID); isInner {
-					if hubPM, hubOK := byMachID[hubID]; hubOK && !hubPM.reached {
+					if hubPM, hubOK := byMachID[hubID]; hubOK && hubPM.unreached() {
 						pm, ok = hubPM, true
 					}
 				}
 			}
 			if ok {
-				if !pm.reached {
-					errMsg := "Machine is offline."
-					if pm.err != nil {
-						errMsg = fmt.Sprintf("Machine is offline (%v).", pm.err)
-					}
+				if pm.unreached() {
 					out = append(out, MCPMachineGrantEditState{
 						HostID:             gm.HostID,
 						GrantID:            gm.GrantID,
@@ -1551,7 +1487,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 						GrantedTerminalIDs: []string{},
 						GatewayAgentCount:  gm.AgentCount,
 						Offline:            true,
-						Error:              errMsg,
+						Error:              fmt.Sprintf("Machine is offline (%v).", pm.err),
 					})
 					continue
 				}
@@ -1559,7 +1495,7 @@ func (d *Desk) MCPConnectionEditState(ctx context.Context, machines []MCPConnect
 				out = append(out, MCPMachineGrantEditState{
 					HostID:             gm.HostID,
 					GrantID:            gm.GrantID,
-					MachineID:          pm.machID,
+					MachineID:          pm.id,
 					MachineLabel:       label,
 					Agents:             []MCPConnectAgent{},
 					GrantedTerminalIDs: []string{},
@@ -1692,25 +1628,20 @@ func (d *Desk) MCPConnectionUpdateAgents(ctx context.Context, updates []MCPGrant
 				}
 			}
 
-			cctx, cancel := context.WithTimeout(ctx, mcpMachineTimeout)
-			defer cancel()
-			client, done, err := d.mcpClient(cctx, m)
-			if err != nil {
-				res.Error = err.Error()
-				results[idx] = res
-				return
-			}
-			defer done()
-			if !client.SupportsMCPGrants(cctx) {
+			var updated herdrapi.ResponseResultMcpGrantUpdated
+			err := d.withMCPClient(ctx, m, func(ctx context.Context, client *engine.Client) (err error) {
+				updated, err = client.MCPGrantUpdate(ctx, herdrapi.McpGrantUpdateParams{
+					GrantID: res.GrantID,
+					Agents:  &targets,
+					Machine: optionalMachine(innerID),
+				})
+				return err
+			})
+			if errors.Is(err, errMCPHerdrTooOld) {
 				res.Error = "Machine does not support MCP grants; update herdr."
 				results[idx] = res
 				return
 			}
-			updated, err := client.MCPGrantUpdate(cctx, herdrapi.McpGrantUpdateParams{
-				GrantID: res.GrantID,
-				Agents:  &targets,
-				Machine: optionalMachine(innerID),
-			})
 			if err != nil {
 				var api *bridge.APIError
 				if errors.As(err, &api) && (api.Code == "guest_revoked" || api.Code == "mcp_grant_not_found") {

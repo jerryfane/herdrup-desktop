@@ -704,6 +704,63 @@ test("Save shows a spinner until it is done, also when its bar is drawn anew, an
  tools.dispose();
 });
 
+test("controls that arrive while Save is pressed wait for the press, and Save keeps the focus", async () => {
+ const { ChatTools } = await import("../src/chatTools");
+ const { chatFileFromPath } = await import("../src/chatFiles");
+ const root = document.createElement("div");
+ (root.style as unknown as { removeProperty(): void }).removeProperty = () => {};
+ let notify: (() => void) | null = null;
+ let loaded = false;
+ let presses = 0;
+ const control = (id: string, run = () => {}) => ({ id, label: id, icon: "arrow.down.circle", run });
+ const tools = new ChatTools({
+  changed() {},
+  openViewer: () => ({
+   element: document.createElement("div"),
+   controls: () => [...(loaded ? [control("zoom")] : []), control("save", () => { presses++; })],
+   onControlsChanged: cb => { notify = cb; },
+   dispose: () => {},
+  }),
+  read: async () => { throw new Error("unused"); },
+  jump() {},
+  latest() {},
+  reuse() {},
+  earlier: async () => false,
+  terminalView: { element: document.createElement("div"), selectTerminal: async () => {} } as never,
+ }, { token: "t1", paneID: "p1" } as never, root);
+ doc.body.append(tools.element as unknown as FakeElement);
+ tools.openChatFile(chatFileFromPath("/shop/picture.png"));
+ const ids = () => findAll(tools.element, ".panel-float-btn").map(b => b.dataset.controlId);
+ const save = () => findAll(tools.element, "button[data-control-id=\"save\"]")[0]!;
+ const pointer = (type: string) => save().dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { pointerId: 1 }));
+
+ const pressed = save();
+ pointer("pointerdown");
+ loaded = true;
+ notify!();
+ expect(save()).toBe(pressed);
+ pointer("pointerup");
+ pressed.dispatchEvent(new Event("click", { bubbles: true }));
+ expect(presses).toBe(1);
+ expect(ids()).toEqual(["zoom", "save"]);
+
+ // A press that ends without a click (a scroll of the bar) lets the new controls in as well.
+ pointer("pointerdown");
+ loaded = false;
+ notify!();
+ pointer("pointercancel");
+ expect(ids()).toEqual(["zoom", "save"]);
+ await Bun.sleep(320);
+ expect(ids()).toEqual(["save"]);
+
+ save().focus();
+ loaded = true;
+ notify!();
+ expect(ids()).toEqual(["zoom", "save"]);
+ expect(doc.activeElement).toBe(save() as unknown as FakeElement);
+ tools.dispose();
+});
+
 test("ChatTools reloads an open file tab on explicit reopen via openChatFile", async () => {
  const { ChatTools } = await import("../src/chatTools");
  const { chatFileFromPath } = await import("../src/chatFiles");
