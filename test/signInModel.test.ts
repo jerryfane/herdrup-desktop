@@ -77,13 +77,19 @@ test("only a secure page is offered to open", () => {
  }
 });
 
-test("a question with a usual answer is answered once, then it is the person's", () => {
- const question = signin({ input: { kind: "text", prompt: "GitHub Enterprise domain" } });
+test("only GitHub Copilot's company question is answered once, then it is the person's", () => {
+ const question = signin({ provider: "github-copilot", input: { kind: "text", prompt: "GitHub Enterprise domain" } });
  expect(answersItself(question)).toBe(true);
  expect(signInStep(question, "GitHub Copilot", true).field).toBeNull();
  expect(signInStep(question, "GitHub Copilot", true, true).field).toMatchObject({ label: "GitHub Enterprise domain", secret: false });
- expect(answersItself(signin({ input: { kind: "text", prompt: "", retry: true } }))).toBe(false);
- expect(answersItself(signin({ input: { kind: "key", prompt: "" } }))).toBe(false);
+ const retry = signin({ provider: "github-copilot", input: { kind: "text", prompt: "GitHub Enterprise domain", retry: true } });
+ expect(answersItself(retry)).toBe(false);
+ expect(signInStep(retry, "GitHub Copilot", true).field).toMatchObject({ label: "GitHub Enterprise domain", secret: false });
+ expect(answersItself(signin({ provider: "github-copilot", input: { kind: "key", prompt: "" } }))).toBe(false);
+
+ const other = signin({ provider: "other-ai", input: { kind: "text", prompt: "Account ID" } });
+ expect(answersItself(other)).toBe(false);
+ expect(signInStep(other, "Other AI", true)).toMatchObject({ field: { kind: "text", label: "Account ID", secret: false }, busy: "" });
 });
 
 test("failures read as plain words, never the server's own", () => {

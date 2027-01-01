@@ -131,10 +131,10 @@ function fieldText(signin: AgentSignin, returns: boolean): Omit<SignInField, "ki
   };
 }
 
-/** A question with a usual answer (GitHub's company domain): the empty answer is given for the
- *  person, once. */
+/** GitHub Copilot's company domain question has a usual answer (github.com): the empty answer is
+ *  given for the person, once. */
 export function answersItself(signin: AgentSignin): boolean {
-  return signin.state === "waiting" && signin.input?.kind === "text" && !signin.input.retry;
+  return signin.provider === "github-copilot" && signin.state === "waiting" && signin.input?.kind === "text" && !signin.input.retry;
 }
 
 /** Only secure pages are opened. */
