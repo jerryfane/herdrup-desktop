@@ -574,6 +574,8 @@ type link struct {
 	transcriptImages bool
 	// gitmootMessageShow is capabilities.gitmoot_message_show from the same ping (herdr#943).
 	gitmootMessageShow bool
+	// agentCommands is capabilities.agent_commands from the same ping (herdr#1321).
+	agentCommands bool
 	// backgroundWork maps pane_id to running background work counts from
 	// agent.list / agent.background_work_changed when the server advertises
 	// capabilities.agent_background_work.
@@ -1834,6 +1836,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
 		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.transcriptClaude, l.transcriptCodex, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false, false, false, false, nil
+		l.agentCommands = false
 		d.mu.Unlock()
 		d.syncMobilePushAsync()
 		d.resolvePendingPushTap()
@@ -1916,6 +1919,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				return
 			}
 			l.agents, l.caps, l.transcriptAgy, l.transcriptClaude, l.transcriptCodex, l.transcriptImages, l.gitmootMessageShow, l.backgroundWork, l.hibernation, l.wakeFailed, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptClaude, u.TranscriptCodex, u.TranscriptImages, u.GitmootMessageShow, u.BackgroundWork, u.Hibernation, u.WakeFailed, peers
+			l.agentCommands = u.AgentCommands
 			l.relabelVia = relabelRoute{view: view, caps: u.Pong.Capabilities, ctx: sctx}
 			var started []herdrapi.AgentInfo
 			l.needing, started = startedNeedingYou(l.needing, u.Agents)

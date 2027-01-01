@@ -28,6 +28,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			GuestFolderShare    bool `json:"guest_folder_share"`
 			TranscriptImages    bool `json:"transcript_images"`
 			GitmootMessageShow  bool `json:"gitmoot_message_show"`
+			AgentCommands       bool `json:"agent_commands"`
 			PaneShowTool        bool `json:"pane_show_tool"`
 			GuestTools          bool `json:"guest_tools"`
 			FsReadFile          bool `json:"fs_read_file"`
@@ -49,6 +50,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.guestFolderShare = extra.Capabilities.GuestFolderShare
 	c.transcriptImages = extra.Capabilities.TranscriptImages
 	c.gitmootMessageShow = extra.Capabilities.GitmootMessageShow
+	c.agentCommands = extra.Capabilities.AgentCommands
 	c.paneShowTool = extra.Capabilities.PaneShowTool
 	c.guestTools = extra.Capabilities.GuestTools
 	c.fsReadFile = extra.Capabilities.FsReadFile
@@ -759,6 +761,32 @@ func (c *Client) AgentTranscriptImageChunk(ctx context.Context, p herdrapi.Agent
 	}
 	if out.Type != "transcript_image_chunk" {
 		return zero, fmt.Errorf("engine: agent.transcript.image unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// AgentCommandsList calls `agent.commands.list` (herdr#1321, capability
+// `agent_commands`): the "/" commands and models the agent offers.
+func (c *Client) AgentCommandsList(ctx context.Context, p herdrapi.AgentCommandsListParams) (herdrapi.ResponseResultAgentCommands, error) {
+	var zero, out herdrapi.ResponseResultAgentCommands
+	if err := c.t.Call(ctx, "agent.commands.list", p, &out); err != nil {
+		return zero, c.mapError("agent.commands.list", err)
+	}
+	if out.Type != "agent_commands" {
+		return zero, fmt.Errorf("engine: agent.commands.list unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// AgentCommandRun calls `agent.commands.run`: one "/" command, run by the agent
+// itself and not recorded as a prompt.
+func (c *Client) AgentCommandRun(ctx context.Context, p herdrapi.AgentCommandRunParams) (herdrapi.ResponseResultAgentCommandRun, error) {
+	var zero, out herdrapi.ResponseResultAgentCommandRun
+	if err := c.t.Call(ctx, "agent.commands.run", p, &out); err != nil {
+		return zero, c.mapError("agent.commands.run", err)
+	}
+	if out.Type != "agent_command_run" {
+		return zero, fmt.Errorf("engine: agent.commands.run unexpected result type %q", out.Type)
 	}
 	return out, nil
 }

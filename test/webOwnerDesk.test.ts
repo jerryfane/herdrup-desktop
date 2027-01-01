@@ -1022,6 +1022,26 @@ test("guestChatAvailable forwards transcript_claude and transcript_codex only wh
  } finally { desk.disconnectOwner(); relay.stop(); }
 });
 
+test("an owner's page takes commands only when ping advertises agent_commands, and runs them in its own pane", async () => {
+ let caps: Record<string, boolean> = { agent_commands: true };
+ const asked: unknown[] = [];
+ const relay = host({ other: (session, req) => {
+  if (req.method === "ping") { answer(session, req, pong(caps)); return; }
+  if (req.method !== "agent.commands.run") { answer(session, req, { error: { code: "owner_forbidden", message: "no" } }); return; }
+  asked.push(req.params);
+  answer(session, req, { result: { type: "agent_command_run", status: "done", output: "38% used", current: {} } });
+ } });
+ const desk = await deskWithKey();
+ try {
+  await openP1(desk, relay);
+  expect(await desk.guestChatAvailable("view-1")).toEqual({ available: true, ownerOrigin: false, agentCommands: true });
+  expect(await desk.runAgentCommand("view-1", "/usage")).toMatchObject({ status: "done", output: "38% used" });
+  expect(asked).toEqual([{ target: "p1", command: "/usage" }]);
+  caps = {};
+  expect(await desk.guestChatAvailable("view-1")).toEqual({ available: true, ownerOrigin: false });
+ } finally { desk.disconnectOwner(); relay.stop(); }
+});
+
 // #584: in page order. The view's first Chat check meets a failed ping and throws (no pong said
 // Chat is unsupported); the owner's Refresh asks again, and that pong opens Chat with the arrow.
 test("an owner link whose first Chat check failed has Chat and the up arrow from Refresh's check", async () => {

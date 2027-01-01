@@ -227,6 +227,30 @@ export interface AgentBackgroundWork {
   ci_checks: number;
 }
 
+/** AgentCommand is one "/" command the agent offers. */
+export interface AgentCommand {
+  name: string;
+  description?: string;
+  hint?: string;
+  options?: AgentCommandOption[];
+  /** Kind is "run", "window", "models" or "thinking". */
+  kind: string;
+  /** Interrupts: running it stops the turn in progress. */
+  interrupts?: boolean;
+}
+
+/** AgentCommandOption is one choice a command takes after its name. */
+export interface AgentCommandOption {
+  name: string;
+  description?: string;
+}
+
+/** AgentCommandsCurrent is what the agent runs on now. */
+export interface AgentCommandsCurrent {
+  model?: string;
+  thinking?: string;
+}
+
 export interface AgentCreationResult {
   phase: string;
   paneID: string;
@@ -266,6 +290,15 @@ export interface AgentFilesResult {
   files: AgentFileItem[];
   revision: number;
   before?: string;
+}
+
+/** AgentModel is one model the agent can switch to. */
+export interface AgentModel {
+  id: string;
+  name: string;
+  provider: string;
+  provider_name: string;
+  thinking: string[];
 }
 
 /**
@@ -415,6 +448,12 @@ export interface AgentView {
    * (capabilities.gitmoot_message_show, herdr#943). Never true for guests.
    */
   gitmootMessageShow?: boolean;
+  /**
+   * AgentCommands: the host serves `agent.commands.list` and `agent.commands.run`
+   * (capabilities.agent_commands, herdr#1321) for this agent. Never true for guests, nor for
+   * a federated peer's pane, which the host's ping does not describe.
+   */
+  agentCommands?: boolean;
   /**
    * TopicSessions: the topics the agent's session file already holds
    * (topic_sessions, read from disk): the page offers Topics before or
@@ -1144,6 +1183,7 @@ export interface GuestChat {
   transcriptOwnerOrigin?: boolean;
   transcriptImages?: boolean;
   gitmootMessageShow?: boolean;
+  agentCommands?: boolean;
   paneShowTool?: boolean;
   guestTools?: boolean;
 }
@@ -2051,6 +2091,33 @@ export interface PushStillRegistered {
 }
 
 /**
+ * ResponseResultAgentCommandRun is `agent.commands.run`'s result
+ * (`type: "agent_command_run"`).
+ */
+export interface ResponseResultAgentCommandRun {
+  type: string;
+  /**
+   * Status is "done", "window" (it opened one only the terminal shows) or
+   * "sent" (no answer arrived in time).
+   */
+  status: string;
+  output?: string;
+  current: AgentCommandsCurrent;
+}
+
+/**
+ * ResponseResultAgentCommands is `agent.commands.list`'s result
+ * (`type: "agent_commands"`).
+ */
+export interface ResponseResultAgentCommands {
+  type: string;
+  commands: AgentCommand[];
+  models: AgentModel[];
+  current: AgentCommandsCurrent;
+  signed_in: boolean;
+}
+
+/**
  * ResponseResultPaneHistory is the "pane_history" variant of ResponseResult.
  *
  * Rows directly above a `pane.history` cursor's row, oldest first, as
@@ -2838,6 +2905,11 @@ export const Desk = {
    * connection may need the connection form; the pending activation survives it.
    */
   activateAgent: bind<[AgentTarget], void>("Desk.ActivateAgent", (target: AgentTarget) => [target]),
+  /**
+   * AgentCommands lists the agent's "/" commands, its models and what it runs on
+   * now. The first list of an agent may take herdr ten seconds.
+   */
+  agentCommands: bind<[string], ResponseResultAgentCommands | null>("Desk.AgentCommands", (token: string) => [token]),
   /**
    * AgentMenu shows an agent row's context menu (right-click); it reports
    * whether there was one. The owner's live agents have one.
@@ -3679,6 +3751,8 @@ export const Desk = {
    * all write only to the agent whose menu opened the confirmation.
    */
   runAgentAction: bind<[string, AgentActionOrigin | null, AgentActionCommand], string>("Desk.RunAgentAction", (paneID: string, origin: AgentActionOrigin | null, command: AgentActionCommand) => [paneID, origin, command]),
+  /** RunAgentCommand runs one "/" command, a line the agent's list names. */
+  runAgentCommand: bind<[string, string], ResponseResultAgentCommandRun | null>("Desk.RunAgentCommand", (token: string, command: string) => [token, command]),
   /**
    * SaveMachine updates the saved profile without opening a connection. A running
    * connection keeps its existing credentials until the user reconnects.

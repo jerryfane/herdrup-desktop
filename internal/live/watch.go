@@ -58,6 +58,8 @@ type Update struct {
 	TranscriptImages bool
 	// GitmootMessageShow is capabilities.gitmoot_message_show from the same ping (herdr#943).
 	GitmootMessageShow bool
+	// AgentCommands is capabilities.agent_commands from the same ping (herdr#1321).
+	AgentCommands bool
 	// GramReply is capabilities.gram_reply from the same ping (herdr#808).
 	GramReply bool
 	// PaneShowTool is capabilities.pane_show_tool from the same ping.
@@ -97,6 +99,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	transcriptCodex := c.CachedTranscriptCodex()
 	transcriptImages := c.CachedTranscriptImages()
 	gitmootMessageShow := c.CachedGitmootMessageShow()
+	agentCommands := c.CachedAgentCommands()
 	gramReply := c.CachedGramReply()
 	agentBgWork := c.CachedAgentBackgroundWork()
 	paneShowTool := c.CachedPaneShowTool()
@@ -139,6 +142,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 			TranscriptCodex:    transcriptCodex,
 			TranscriptImages:   transcriptImages,
 			GitmootMessageShow: gitmootMessageShow,
+			AgentCommands:      agentCommands,
 			GramReply:          gramReply,
 			PaneShowTool:       paneShowTool,
 			SiteProxy:          siteProxy,

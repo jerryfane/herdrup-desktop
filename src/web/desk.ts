@@ -8,7 +8,7 @@ import topicsRetrySeconds from "../../app/topics_retry.json";
 import { DOCUMENT_SIZE_LIMITS, overPreviewLimit, READ_ERRORS } from "../chatFilePolicy";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
- Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, TabHandle,
+ Access as PageAccess, AgentFileItem, AgentFilesResult, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatFileRange, ChatFileStat, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply, ListResult, OpenPortResult, ResponseResultAgentCommandRun, ResponseResultAgentCommands, TabHandle,
  GuestShareDetails, PaneMenuOptions, PaneStreamFrame, SyncedShare, TerminalHistoryPage, TopicSendReply, TopicsUpdate,
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
@@ -779,6 +779,13 @@ export function createGuestDesk(env: DeskEnv) {
  /** A request bound to the view's life and the caller's. */
  function within(v: MountedView, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([v.life.signal, signal]) : v.life.signal;
+ }
+
+ /** desk_agent_commands.go commandView: only the owner's view of the link's own agent takes commands. */
+ function commandView(token: string) {
+  const v = viewOf(token);
+  if (!v.active.owner || !v.shareDetails) throw new Error("Commands aren't available for this agent.");
+  return v;
  }
 
  /** desk_interaction.go transcript: one agent.transcript page of the conversation (the Inbox's, a
@@ -1578,6 +1585,8 @@ export function createGuestDesk(env: DeskEnv) {
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
     ...(v.active.owner && caps?.gitmoot_message_show === true ? { gitmootMessageShow: true } : {}),
+    // The pong describes the link's own herdr, not a federated peer's (shareDetails null).
+    ...(v.active.owner && v.shareDetails && caps?.agent_commands === true ? { agentCommands: true } : {}),
     ...(caps?.pane_show_tool === true ? { paneShowTool: true } : {}),
     ...(caps?.guest_tools === true ? { guestTools: true } : {}),
    };
@@ -1846,6 +1855,16 @@ export function createGuestDesk(env: DeskEnv) {
     created_at: raw.created_at ?? "",
     kind: raw.kind ?? "message",
    };
+  },
+
+  async agentCommands(token: string) {
+   const v = commandView(token);
+   return v.active.client.call<ResponseResultAgentCommands>("agent.commands.list", { target: viewTarget(v) }, "agent_commands", "agent_commands", within(v));
+  },
+
+  async runAgentCommand(token: string, command: string) {
+   const v = commandView(token);
+   return v.active.client.call<ResponseResultAgentCommandRun>("agent.commands.run", { target: viewTarget(v), command }, "agent_command_run", "agent_commands", within(v));
   },
 
   async reviewTranscript(token: string, review: string, topic: string, after: string, before: string, heldFrom: string): Promise<string> {

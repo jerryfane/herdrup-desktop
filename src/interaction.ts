@@ -79,6 +79,7 @@ import { refreshTerminals, terminalsSupported } from "./terminals";
 import stopCircleIcon from "../third_party/phosphor/web/stop-circle-bold.svg?url";
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
 import { errorText, herdrErrorCode } from "./errors";
+import { SlashCommands } from "./slashCommands";
 import { linkOpener } from "./linkOpener";
 import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
@@ -619,6 +620,8 @@ class Detail {
  transcriptImages = false;
  /** Host serves `gitmoot.message.show` (`capabilities.gitmoot_message_show`, herdr#943). Never true for guests. */
  gitmootMessageShow = false;
+ /** "/" in the chat (slashCommands.ts): only for the owner's omp agent, on a host that serves it. */
+ private slash: SlashCommands | null = null;
  topicsOffer: TopicsOffer = { offered: false, refused: false };
  topics: TopicsPane | null = null;
  /** The agent's open topic suggestions as its list reports them (herdrup #788): one shows in the
@@ -2869,6 +2872,7 @@ class Detail {
   this.stopClipboardPaste?.(); this.stopClipboardPaste = null;
   this.chatResize?.disconnect(); this.chatResize = null; this.chatWatched.clear(); this.stopChatGlide();
   this.prompts.dispose();
+  this.slash?.dispose();
   this.dictation.dispose();
   this.listenPlayer?.dispose(); this.listenPlayer = null;
   this.offListenSettings?.(); this.offListenSettings = null;
@@ -4032,6 +4036,7 @@ class Detail {
     if (!this.disposed) this.composerNote(errorText(error));
    });
   }
+  this.mountSlash();
   this.mountKeys();
   const probe = el("div", "composer-text-probe");
   composer.append(probe);
@@ -4055,12 +4060,13 @@ class Detail {
     }
    }
    prevHasContent = hasContent;
+   this.slash?.sync();
    this.column.update();
    const width = composer.clientWidth - 26;
    // Lines are counted at the drawn pitch; the field is ComposerStyle.lineHeight per line.
    const lineHeight = COMPOSER_LINE;
    const measure = (w: number) => composerLines(probe, this.input.value, w, COMPOSER_TEXT_PITCH);
-   const inline = width - actions.offsetWidth - 4;
+   const inline = width - actions.offsetWidth - 4 - (this.slash && !this.slash.button.hidden ? this.slash.button.offsetWidth + 4 : 0);
    wrapped = composerExpanded(false, measure, inline, wrapped);
    const stacked = this.editor!.open || this.attachments.length > 0 || (!this.dictation.strip.hidden && !!this.input.value) || wrapped;
    composer.classList.toggle("expanded", stacked);
@@ -4079,7 +4085,9 @@ class Detail {
    const footerHeight = unsentHeight + noteHeight;
    composer.style.bottom = `${footerHeight}px`;
    const composerHeight = composer.offsetHeight + 12 + footerHeight;
-   this.body.style.setProperty("--composer-height", `${composerHeight}px`);
+   // The chat rises over an open "/" list as over a taller composer.
+   this.body.style.setProperty("--slash-base", `${composerHeight}px`);
+   this.body.style.setProperty("--composer-height", `${composerHeight + (this.slash?.height ?? 0)}px`);
    this.body.style.setProperty("--note-height", `${noteHeight}px`);
    this.body.style.setProperty("--footer-height", `${footerHeight}px`);
    this.fitPromptBubbles();
@@ -4179,6 +4187,12 @@ class Detail {
   }
   if (this.mode === "chat") { this.showChatLoading(); void this.refreshChat(generation); }
  }
+ /** Puts "/" in the message box, once the agent is known to take commands and the box is there. */
+ private mountSlash() {
+  if (!this.slash || !this.composerCard) return;
+  this.input.before(this.slash.button); this.body.append(this.slash.drawer);
+  this.relayout();
+ }
  /** A chat with no page yet shows its first page's shape until the read lands (drawChat's
   *  placeRows drops it) or fails (refreshChat). */
  private showChatLoading() {
@@ -4232,6 +4246,19 @@ class Detail {
   this.ownerOriginMarked = !!view.transcriptOwnerOrigin || !!chat?.transcriptOwnerOrigin;
   this.transcriptImages = !!view.transcriptImages || !!chat?.transcriptImages;
   this.gitmootMessageShow = !!view.gitmootMessageShow || !!chat?.gitmootMessageShow;
+  if (!this.slash && chatAvailable && !this.plainTerminal && ompHarness(view.harness) && (!!view.agentCommands || !!chat?.agentCommands)) {
+   this.slash = new SlashCommands({
+    token: this.token, agent: JSON.stringify(this.target), input: this.input,
+    offered: () => this.mode === "chat" && !this.topicOpen && !this.input.disabled && !this.composerBlocked && !this.attachments.length,
+    working: () => this.agentWorking(),
+    openTerminal: () => { void this.chooseMode("terminal"); },
+    send: () => { void this.sendPrompt(); },
+    relayout: () => this.relayout(),
+    lastRow: () => this.chatRows().at(-1)?.id ?? "",
+    showCard: () => { if (this.mode === "chat") { this.chatFollowing = true; this.drawChat(); } },
+   });
+   this.mountSlash();
+  }
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);
@@ -5135,6 +5162,7 @@ class Detail {
     nodes.push(node);
    }
   }
+  this.slash?.place(nodes, rows);
   for (const message of this.outgoing) nodes.push(this.renderOutgoing(message));
   // A bubble the open topic still shows (its sends draw with renderOutgoing too) stays.
   for (const [id, node] of this.outgoingNodes) if (!this.outgoing.some(message => message.id === id) && !node.isConnected) this.outgoingNodes.delete(id);
@@ -6757,6 +6785,8 @@ class Detail {
   // Under an open topic the same send goes to the topic (topicCall); a closed topic takes none.
   const topic = this.sendsToTopic();
   if (this.sendBlocked() || topic?.closed() || (!text.trim() && !this.attachments.length)) return false;
+  // A command of the "/" list runs instead: it is no message.
+  if (!topic && this.slash?.submit()) return false;
   // A failed key send leaves the agent's input line unknown: say so, with the text kept, rather
   // than doing nothing. A topic's send (agent.topics.send) never goes through that line.
   if (!topic && this.inputFailed) { this.composerNote(INPUT_FAILED_RECONNECT_NOTE, "stream"); return false; }

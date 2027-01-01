@@ -868,6 +868,7 @@ type GuestChat struct {
 	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
 	TranscriptImages      bool `json:"transcriptImages,omitempty"`
 	GitmootMessageShow    bool `json:"gitmootMessageShow,omitempty"`
+	AgentCommands         bool `json:"agentCommands,omitempty"`
 	PaneShowTool          bool `json:"paneShowTool,omitempty"`
 	GuestTools            bool `json:"guestTools,omitempty"`
 }
