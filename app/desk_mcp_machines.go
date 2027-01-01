@@ -233,6 +233,8 @@ func mcpMachinesError(status int, raw []byte) error {
 		return errMCPConnectionEnded
 	case "duplicate_host":
 		return errors.New("This machine was just added from another device. Close this window and open it again.")
+	case "duplicate_grant":
+		return errors.New("This machine could not be added. Close this window and open it again.")
 	case "too_many_machines":
 		return fmt.Errorf("An AI app can use at most %d machines.", mcpMaxMachines)
 	case "last_machine":
