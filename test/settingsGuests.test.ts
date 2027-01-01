@@ -688,6 +688,70 @@ test("an AI app shared under an account not signed in here is listed and ended, 
   });
 });
 
+// #1799 second review: after the first load the two lists were replaced one at a time.
+test("a refresh shows the chats and the links of a new share together, whichever arrives first", async () => {
+  for (const first of ["chats", "links"]) {
+    const gates = { chats: Promise.withResolvers<void>(), links: Promise.withResolvers<void>() };
+    let asked = false;
+    const listing = { guests: [] as Guest[], invites: [] as unknown[], links: [] as SharedLink[] };
+    await withPage(listing, async ({ root, calls }) => {
+      expect(root.textContent).toContain("Nobody has access");
+      asked = true;
+      listing.invites.push(invite("i1", "zoe")); listing.links.push(link("l1", "zoe", { open: true, guestInviteId: "i1", expiresMs: expires }));
+      click(root.button("Refresh"));
+      const second = first === "chats" ? "links" : "chats";
+      gates[first as "chats" | "links"].resolve(); await settle();
+      expect(root.textContent).not.toContain("zoe");
+      gates[second].resolve(); await settle();
+      click(root.button("Cancel link for zoe")); await settle();
+      expect(calls.map(c => c.method)).toEqual(["stopSharedLink", "revokeGuestAccess"]);
+    }, { settingsGuestMachine: async () => { if (asked) await gates.chats.promise; }, sharedLinks: async () => { if (asked) await gates.links.promise; } });
+  }
+});
+
+test("while a machine just added hasn't answered, nothing can be stopped or cancelled, not even from a dialog already open", async () => {
+  const gate = Promise.withResolvers<void>();
+  const links = [link("c1", "Nike", { clientName: "Claude" }), link("l1", "zoe", { open: true, guestInviteId: "on-pi", expiresMs: expires })];
+  await withPage({ guests: [nike("nike-1", "enyo", 800_000)], links }, async ({ card, root, body, calls, reported }) => {
+    click(root.having("settings-guest-open")[0]!);
+    click(root.button("Stop sharing"));
+    card.setMachines("hetzner", [], [{ alias: "pi", label: "pi" } as never]);
+    click(body.having("settings-guest-confirm")[0]!.button("Stop sharing")); await settle();
+    expect(calls).toEqual([]);
+    expect((reported[0] as Error).message).toContain("Nothing was stopped");
+    expect(root.button("Stop sharing").disabled).toBe(true);
+    card.back();
+    expect(root.button("Cancel link for zoe").disabled).toBe(true);
+    expect(root.textContent).toContain("Its chat part couldn't be checked");
+    gate.resolve(); await settle();
+    expect(root.button("Cancel link for zoe").disabled).toBe(false);
+    expect(root.textContent).not.toContain("couldn't be checked");
+  }, { settingsGuestMachine: async (_token, alias) => { if (alias === "pi") await gate.promise; } });
+});
+
+test("Cancel link on a link shared under an account not signed in here ends its AI app part too", async () => {
+  const links = [link("l1", "zoe", { recorded: true, guestInviteId: "i1" })];
+  await withPage({ guests: [], invites: [invite("i1", "zoe")], links }, async ({ root, calls }) => {
+    expect(root.having("settings-guest-open")).toEqual([]);
+    expect(root.textContent).toContain("Link not opened in the browser yet, expires 5 Mar. Sign in to the HerdrUp account you shared it with to see if an AI app uses it");
+    click(root.button("Cancel link for zoe")); await settle();
+    expect(calls.map(c => [c.method, c.args.at(c.method === "stopSharedLink" ? 0 : 2)])).toEqual([["stopSharedLink", "l1"], ["revokeGuestAccess", "i1"]]);
+  });
+});
+
+test("Cancel link says which part of the link it could not look for", async () => {
+  await withPage({ guests: [], invites: [invite("i1", "zoe")] }, async ({ root, calls, reported }) => {
+    click(root.button("Cancel link for zoe")); await settle();
+    expect(calls.map(c => c.method)).toEqual(["revokeGuestAccess"]);
+    expect(reported.map(e => (e as Error).message)).toEqual(["Couldn't stop its AI app part, if it has one: gateway down"]);
+  }, { sharedLinks: async () => { throw new Error("gateway down"); } });
+  await withPage({ guests: [], error: "box is offline", links: [link("l1", "zoe", { open: true, guestInviteId: "i1", expiresMs: expires })] }, async ({ root, calls, reported }) => {
+    click(root.button("Cancel link for zoe")); await settle();
+    expect(calls.map(c => c.method)).toEqual(["stopSharedLink"]);
+    expect(reported.map(e => (e as Error).message)).toEqual(["Couldn't stop its chat part, if it is still open: hetzner: box is offline"]);
+  });
+});
+
 test("an AI app connected elsewhere shows only under a name something is shared with", async () => {
   const links = [link("own", "My laptop", { known: false }), link("far", "Nike", { known: false, clientName: "ChatGPT", agents: [] })];
   await withPage({ guests: [nike("nike-1", "enyo", 800_000)], links }, async ({ root }) => {

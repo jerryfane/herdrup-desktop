@@ -131,15 +131,16 @@ function sharersByName(machines: SharedChats, links: readonly SharedLink[], comp
     for (const guest of ungrouped) { const sharer = of(guest.name); sharer.ungrouped.push({ machine, guest }); sharer.lastUsedMs = latest(sharer.lastUsedMs, guest.last_seen_ms); }
   }
   const expires = (ms?: number) => ms ? `, expires ${day(ms)}` : "";
-  const waiting = new Map(links.filter(link => link.open).map(link => [link.id, link]));
+  // A recorded link may be unopened as well: with an unopened chat part, cancelling ends both.
+  const waiting = new Map(links.filter(link => link.open).map(link => [link.id, link])), cancelled = new Set<SharedLink>();
   for (const { machine, invites } of machines) for (const invite of invites) {
-    const link = links.find(link => link.guestInviteId === invite.invite_id), app = link?.open ? link : undefined;
-    if (app) waiting.delete(app.id);
+    const link = links.find(link => link.guestInviteId === invite.invite_id), app = link?.open || link?.recorded ? link : undefined;
+    if (app) { waiting.delete(app.id); cancelled.add(app); }
     of(invite.name).unopened.push({ chat: { machine, invite }, app, createdMs: invite.created_ms ?? 0,
-      text: `Link not opened${link && !app ? " in the browser" : ""} yet${expires(invite.expires_ms)}` });
+      text: `Link not opened${link && !link.open ? " in the browser" : ""} yet${expires(invite.expires_ms)}${app?.recorded ? ". Sign in to the HerdrUp account you shared it with to see if an AI app uses it" : ""}` });
   }
   for (const app of waiting.values()) of(app.name).unopened.push({ app, createdMs: app.createdMs, text: `Link not opened${app.guestInviteId ? " in an AI app" : ""} yet${expires(app.expiresMs)}${app.guestInviteId && !complete ? ". Its chat part couldn't be checked" : ""}` });
-  const connected = links.filter(link => !link.open);
+  const connected = links.filter(link => !link.open && !cancelled.has(link));
   for (const link of [...connected.filter(link => link.known), ...connected.filter(link => !link.known)]) {
     if (!link.known && !sharers.has(link.name)) continue;
     const sharer = of(link.name); sharer.apps.push(link); sharer.lastUsedMs = latest(sharer.lastUsedMs, link.lastUsedMs);
@@ -226,7 +227,9 @@ export class GuestSettings {
   private revoking = new Set<string>();
   /** The AI app parts of the shares (Desk.sharedLinks, this app only), loaded apart from the guests. */
   private links: SharedLink[] = [];
-  private linksLoaded = !deskOffers("sharedLinks", "stopSharedLink");
+  /** The chats and the links shown are of one load, of all machines. Before that a link's state can
+   *  be wrong, and ending a share would leave a part of it out. */
+  private ready = false;
   private linksError = "";
   /** The agents a connected AI app has now, by link id, where every machine of it answered. */
   private linkAgents = new Map<string, string[]>();
@@ -262,14 +265,14 @@ export class GuestSettings {
   setScope(token: string) {
     if (token === this.token) return;
     this.closeDialogs(); this.token = token; this.generation++; this.results = []; this.loaded = false; this.open = null;
-    this.links = []; this.linkAgents.clear(); this.linksError = ""; this.linksLoaded = !deskOffers("sharedLinks", "stopSharedLink");
+    this.links = []; this.linkAgents.clear(); this.linksError = ""; this.ready = false;
     this.pending.clear(); this.running.clear(); this.revoking.clear(); this.render();
     if (token) void this.refresh();
   }
   setMachines(localLabel: string, saved: SavedMachineStatus[], peers: PeerSummary[]) {
     const machines = federatedMachines(localLabel, saved, peers);
     if (JSON.stringify(machines) === JSON.stringify(this.machines)) return;
-    this.machines = machines; if (this.token) void this.refresh();
+    this.machines = machines; this.ready = false; this.render(); if (this.token) void this.refresh();
   }
   closeDialogs() { this.attempt++; this.modal?.close(); this.closeMenu?.(); }
   /** Back to the list from a person's page; false when the list shows already. */
@@ -296,25 +299,25 @@ export class GuestSettings {
     // A menu open now would act on rows the refresh is about to replace (render closes one opened
     // meanwhile).
     this.closeMenu?.();
-    const token = this.token, at = ++this.generation;
+    const token = this.token, at = ++this.generation, current = () => token === this.token && at === this.generation;
     const chats = Promise.all(this.machines.map(async machine => {
       try { return { ...JSON.parse(await Desk.settingsGuestMachine(token, machine.alias)), machine } as Result; }
       catch (error) { return { machine, error: errorText(error) } as Result; }
     }));
-    if (deskOffers("sharedLinks", "stopSharedLink")) void this.loadLinks(token, at, chats);
-    const results = await chats;
-    if (token !== this.token || at !== this.generation) return;
-    this.results = results; this.loaded = true; this.render();
+    const asked = (deskOffers("sharedLinks", "stopSharedLink") ? Desk.sharedLinks() : Promise.resolve<SharedLink[]>([]))
+      .then(links => ({ links, failure: "" }), (error: unknown) => ({ links: null, failure: errorText(error) }));
+    if (!this.loaded) { // the people show without waiting for the gateway
+      const results = await chats;
+      if (!current()) return;
+      this.results = results; this.loaded = true; this.render();
+    }
+    const [results, { links, failure }] = await Promise.all([chats, asked]);
+    if (!current()) return;
+    this.results = results; this.links = links ?? this.links; this.linksError = failure; this.ready = true; this.render();
+    void this.loadAgentNames(current);
   }
-  private async loadLinks(token: string, at: number, chats: Promise<unknown>) {
-    const current = () => token === this.token && at === this.generation;
-    let links = this.links, failure = "";
-    try { links = await Desk.sharedLinks(); } catch (error) { failure = errorText(error); }
-    if (!current()) return;
-    this.links = links; this.linksError = failure; this.linksLoaded = true; this.render();
+  private async loadAgentNames(current: () => boolean) {
     let changed = false;
-    await chats; // who is listed depends on them
-    if (!current()) return;
     await Promise.all(this.sharers().flatMap(sharer => sharer.apps).map(async link => {
       try {
         const states = await Desk.mcpConnectionEditState(link.machines);
@@ -335,12 +338,10 @@ export class GuestSettings {
   /** The machines whose shared access couldn't be read; an older one without sharing has none. */
   private failures() { return this.results.filter(result => result.error && (!result.machine.alias || !result.missingFeature)); }
   private sharers() {
-    // Without the chats a link's state is wrong, and ending it would leave its chat part out.
-    if (!this.loaded) return [];
     const now = Date.now();
     return sharersByName(this.results.map(({ machine, listing }) => ({ machine, ...sharePeople(listing?.guests ?? []),
       invites: (listing?.invites ?? []).filter(invite => !invite.used_by && (invite.expires_ms === undefined || invite.expires_ms > now)) })),
-    this.links.filter(link => !link.open || !link.expiresMs || link.expiresMs > now), !this.failures().length);
+    this.links.filter(link => !link.open || !link.expiresMs || link.expiresMs > now), this.ready && !this.failures().length);
   }
   /** machine null: a change of the person's name or of an AI app part, on no one machine. */
   private key(machine: Machine | null, id: string) { return JSON.stringify([this.token, machine && machine.alias, id]); }
@@ -378,7 +379,7 @@ export class GuestSettings {
       ...people.flatMap((sharer): HTMLElement[] => sharer.chats.length + sharer.apps.length + sharer.unopened.length ? [this.personRow(sharer)] : sharer.ungrouped.map(({ machine, guest }) => this.guestRow(machine, guest))),
       ...unopened.map(({ name, link }) => this.unopenedRow(name, link)),
     ];
-    if (!peopleRows.length) peopleRows.push(note(!this.token ? "Connect to a home box to manage shared access." : !this.loaded || !this.linksLoaded ? "Loading…" : failures.length || this.linksError ? "Shared access could not be loaded from every machine." : "Nobody has access. Share an agent from its ••• menu."));
+    if (!peopleRows.length) peopleRows.push(note(!this.token ? "Connect to a home box to manage shared access." : !this.ready ? "Loading…" : failures.length || this.linksError ? "Shared access could not be loaded from every machine." : "Nobody has access. Share an agent from its ••• menu."));
     this.content.replaceChildren(group("PEOPLE", peopleRows));
     if (this.linksError) this.content.append(note(`Couldn't load who uses AI apps: ${this.linksError}`));
     for (const result of failures) this.content.append(note(`${result.machine.label}: ${result.error}`));
@@ -425,8 +426,7 @@ export class GuestSettings {
       this.content.append(group("DEVICES", devices.length ? devices : [note("No device can open these shares now.")]));
     }
     const stop = el("button", "button-secondary button-large settings-guest-remove", "Stop sharing"); stop.type = "button";
-    // Until the AI app parts are known, stopping would leave them out.
-    stop.disabled = !this.linksLoaded || this.revoking.has(this.key(null, "sharer:" + name)); stop.onclick = () => this.confirmStop(sharer);
+    stop.disabled = !this.ready || this.revoking.has(this.key(null, "sharer:" + name)); stop.onclick = () => this.confirmStop(sharer);
     this.content.append(stop, note(`Ends everything you share with ${name}.`));
     if (this.linksError) this.content.append(note(`Couldn't load who uses AI apps: ${this.linksError}`));
     for (const result of this.failures()) this.content.append(note(`${result.machine.label}: ${result.error}`));
@@ -454,16 +454,19 @@ export class GuestSettings {
     lines.append(el("div", "settings-row-label", onPage ? detail : name), ...(onPage ? [] : [el("div", "settings-row-subtitle", detail)]), el("div", "settings-row-subtitle", link.text));
     const machine = link.chat?.machine ?? null, id = link.chat?.invite.invite_id ?? "link:" + link.app!.id;
     const cancel = button("Cancel link", () => { void this.act(machine, id, token => this.tryAll(this.unopenedStops(link, token))); });
-    cancel.disabled = !this.linksLoaded || this.revoking.has(this.key(machine, id)); cancel.setAttribute("aria-label", `Cancel link for ${name}`);
+    cancel.disabled = !this.ready || this.revoking.has(this.key(machine, id)); cancel.setAttribute("aria-label", `Cancel link for ${name}`);
     row.append(...(onPage ? [] : [initial(name)]), lines, cancel); return row;
   }
   private async stopLink(link: SharedLink) {
     await Desk.stopSharedLink(link.id, link.machines);
     this.links = this.links.filter(other => other.id !== link.id);
   }
+  /** Both parts of a link. One that couldn't be looked for is said to be left, not passed over. */
   private unopenedStops({ chat, app }: UnopenedLink, token: string): Stop[] {
-    return [...(app ? [{ what: "the AI app part", run: () => this.stopLink(app) }] : []),
-      ...(chat ? [{ what: "the chat link", run: () => this.cancelInvite(token, chat.machine, chat.invite.invite_id) }] : [])];
+    const unchecked = (what: string, reason: string) => ({ what, run: () => Promise.reject(new Error(reason)) });
+    const missed = this.failures().map(({ machine, error }) => `${machine.label}: ${error}`).join("; ");
+    return [...(app ? [{ what: "the AI app part", run: () => this.stopLink(app) }] : this.linksError ? [unchecked("its AI app part, if it has one", this.linksError)] : []),
+      ...(chat ? [{ what: "the chat link", run: () => this.cancelInvite(token, chat.machine, chat.invite.invite_id) }] : app?.guestInviteId && missed ? [unchecked("its chat part, if it is still open", missed)] : [])];
   }
   /** Cancels a chat link, and ends the chat of whoever opened it since the page was read: herdr
    *  deletes a used invite without touching the guest it became, and says it is done. */
@@ -562,6 +565,8 @@ export class GuestSettings {
       ...this.failures().map(({ machine, error }) => note(`Couldn't check ${machine.label}: ${error}. Anything shared there that isn't listed here stays shared.`)),
     ];
     this.confirm(`Stop sharing with ${name}?`, `${name} loses all of this right away${own ? ", except what you leave unticked" : ""}, and open sessions close. To come back, ${name} needs a new link.`, "Stop sharing", listed, () => {
+      // The machines changed while this was open: the list confirmed may lack a part.
+      if (!this.ready) { this.report(new Error(`What you share with ${name} is being loaded again. Nothing was stopped. Try again.`)); return; }
       void this.act(null, "sharer:" + name, token => this.tryAll([
         ...unopened.flatMap(link => this.unopenedStops(link, token)),
         ...apps.filter(link => !untied(link) || ticked.has(link)).map(link => ({ what: appName(link), run: () => this.stopLink(link) })),

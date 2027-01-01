@@ -132,6 +132,10 @@ func (d *Desk) putShareLink(record shareLinkRecord) error {
 }
 
 func (d *Desk) dropShareLink(id string) error {
+	records, err := d.shareLinkRecords()
+	if err != nil || !slices.ContainsFunc(records, func(r shareLinkRecord) bool { return r.ID == id }) {
+		return err
+	}
 	return d.changeShareLinks(func(all []shareLinkRecord) []shareLinkRecord {
 		return slices.DeleteFunc(all, func(r shareLinkRecord) bool { return r.ID == id })
 	})
@@ -219,7 +223,7 @@ func (d *Desk) CreateFolderShareLink(ctx context.Context, folderID, machine, nam
 		}
 	}
 	for _, a := range l.agents {
-		if a.MachineID == nil && a.Archived == nil && a.TerminalID != "" && a.Name != nil && slices.Contains(target.names, *a.Name) {
+		if a.MachineID == nil && a.Archived == nil && a.SessionTransfer == nil && a.TerminalID != "" && a.Name != nil && slices.Contains(target.names, *a.Name) {
 			target.agents = append(target.agents, herdrapi.McpAgentTarget{TerminalID: a.TerminalID})
 		}
 	}
@@ -600,6 +604,7 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 		out = append(out, l)
 	}
 	var over []MCPConnection
+	var ended []shareLinkRecord
 	listed := map[string]bool{}
 	for _, c := range connections {
 		listed[c.CID] = true
@@ -608,6 +613,10 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 			add(SharedLink{ID: c.CID, Name: c.Label, ClientName: c.ClientName, Machines: c.Machines, CreatedMs: c.CreatedMs, LastUsedMs: c.LastUsedMs})
 		case c.EndReason == mcpExpiredInvite && c.ClientName == "":
 			over = append(over, c)
+		default:
+			if r, known := byID[c.CID]; known {
+				ended = append(ended, r)
+			}
 		}
 	}
 	for _, i := range invites {
@@ -622,10 +631,10 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 			over = append(over, MCPConnection{CID: id})
 		}
 	}
-	if len(over) > 0 && d.shareLinksCleaning.CompareAndSwap(false, true) {
+	if len(over)+len(ended) > 0 && d.shareLinksCleaning.CompareAndSwap(false, true) {
 		go func() {
 			defer d.shareLinksCleaning.Store(false)
-			d.cleanShareLinks(over)
+			d.cleanShareLinks(over, ended)
 		}()
 	}
 	return append(out, d.recordedLinks(records, session.AccountID)...), nil
@@ -633,13 +642,23 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 
 // cleanShareLinks revokes the grants of shares that are over. The grants have
 // no ttl_secs of their own: herdr would end the connection made from the link
-// with it. A machine out of reach is tried again with the next list.
-func (d *Desk) cleanShareLinks(over []MCPConnection) {
+// with it. A machine out of reach is tried again with the next list. ended were
+// used and then ended at the gateway, which keeps them for their app's name.
+func (d *Desk) cleanShareLinks(over []MCPConnection, ended []shareLinkRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	for _, c := range over {
 		if err := d.StopSharedLink(ctx, c.CID, c.Machines); err != nil {
 			log.Printf("share-link: clean up %s: %v", c.CID, err)
+		}
+	}
+	for _, r := range ended {
+		err := d.revokeShareGrants(ctx, r.Grants)
+		if err == nil {
+			err = d.dropShareLink(r.ID)
+		}
+		if err != nil {
+			log.Printf("share-link: clean up %s: %v", r.ID, err)
 		}
 	}
 }
@@ -701,8 +720,5 @@ func (d *Desk) endSharedLink(ctx context.Context, id string, machines []MCPConne
 			return slices.ContainsFunc(grants, func(g shareLinkGrant) bool { return g.GrantID == m.GrantID })
 		})
 	}
-	if err := d.MCPConnectionRevoke(ctx, id, machines); err != nil {
-		return err
-	}
-	return d.dropShareLink(id)
+	return d.MCPConnectionRevoke(ctx, id, machines)
 }

@@ -1206,7 +1206,7 @@ func (d *Desk) MCPConnectionRevoke(ctx context.Context, cid string, machines []M
 		return err
 	}
 	if status == http.StatusOK || status == http.StatusNotFound {
-		return nil
+		return d.dropShareLink(cid) // a share, if it was one, is over
 	}
 	return mcpGatewayError(status, raw)
 }

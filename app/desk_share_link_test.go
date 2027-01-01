@@ -469,6 +469,42 @@ func TestSharesOfAnAccountNotSignedInAreListedAndEnded(t *testing.T) {
 	}
 }
 
+// Removed under AI apps, or ended at the gateway: nothing of it is listed after
+// signing out, and a grant left behind is taken away.
+func TestAnEndedAIAppIsNotListedAfterSigningOut(t *testing.T) {
+	for name, end := range map[string]func(*testing.T, *shareFixture){
+		"removed under AI apps": func(t *testing.T, f *shareFixture) {
+			machines := []MCPConnectionMachine{{HostID: "host-a", GrantID: "grant-host-a-1", MachineLabel: "Studio Mac", AgentCount: 1}}
+			if err := f.desk.MCPConnectionRevoke(context.Background(), testInviteID, machines); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"ended at the gateway": func(t *testing.T, f *shareFixture) {
+			f.gateway.connections = []map[string]any{{"cid": testInviteID, "label": "Taylor", "client_name": "Claude", "machines": []any{}, "created_ms": 1, "ended_ms": 2, "end_reason": "idle"}}
+			if links, err := f.desk.SharedLinks(context.Background()); err != nil || len(links) != 0 {
+				t.Fatalf("links %+v, %v", links, err)
+			}
+			waitFor(t, "the clean-up", func() bool { return !f.desk.shareLinksCleaning.Load() && len(f.records(t)) == 0 })
+			if f.gateway.called("DELETE /v1/mcp/connections/" + testInviteID) {
+				t.Error("the ended connection, which names its app in the chat, was deleted")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupShare(t)
+			if _, err := f.share(t); err != nil {
+				t.Fatal(err)
+			}
+			end(t, f)
+			_ = f.desk.account.SignOut(context.Background())
+			links, err := f.desk.SharedLinks(context.Background())
+			if err != nil || len(links) != 0 || f.grantsLeft() != 0 {
+				t.Fatalf("links %+v, %d grants, %v", links, f.grantsLeft(), err)
+			}
+		})
+	}
+}
+
 // Ended while its account was signed out, or given up while the gateway was
 // down: the link is withdrawn with the next list, and is not shown meanwhile.
 func TestAnEndedShareIsWithdrawnWithTheNextList(t *testing.T) {
