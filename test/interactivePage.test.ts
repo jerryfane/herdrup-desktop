@@ -98,6 +98,13 @@ describe("web page sandbox asset resolution", () => {
 });
 
 describe("page-to-app message schema (SPEC-step3-4 section 8.10)", () => {
+  test("passes on a page's real height, and only valid values of it", () => {
+    const height = (more: object) => parsePageHostMessage({ __herdrupPage: 1, type: "height", height: 200, ...more });
+    expect(height({ content: 64, resized: true })).toEqual({ type: "height", height: 200, content: 64, resized: true });
+    expect(height({ content: 99999 })).toMatchObject({ content: 4096 });
+    for (const bad of [Number.NaN, -1, "64", null]) expect(height({ content: bad })).toEqual({ type: "height", height: 200 });
+  });
+
   test("accepts alive, clamped height, and sanitized crashed", () => {
     expect(parsePageHostMessage({ __herdrupPage: 1, type: "alive" })).toEqual({
       type: "alive",
@@ -730,7 +737,7 @@ describe("inline agent page in reply", () => {
       expect(inlineFrame.getAttribute("sandbox")).toBe("allow-scripts");
       expect(inlineFrame.style.height).toBe("200px");
 
-      // Height messages clamp to [120, chatCap] and notify onHeightChange.
+      // Height messages are limited to chatCap and notify onHeightChange.
       const fakeWin = {};
       inlineFrame.contentWindow = fakeWin;
       const sendHeight = (h: number) => doc.defaultView.dispatchEvent(
@@ -889,4 +896,154 @@ describe("inline agent page in reply", () => {
       G.HTMLElement = saved.HTMLElement;
     }
   });
+
+  test("a page with two possible places runs from the one where the agent's machine has it", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { chatFileFromPath, setChatFileSource } = await import("../src/chatFiles");
+    const { openInlinePageViewer } = await import("../src/chatFileViewers");
+    const { READ_ERRORS } = await import("../src/chatFilePolicy");
+    const { G, saved } = setupFakeDom();
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+
+    const there = new Set(["src/page.html"]);
+    setChatFileSource({
+      async stat(file) {
+        if (!there.has(file.path)) throw new Error(READ_ERRORS.notFound);
+        return { size: 10, mime: "text/html", version: "v1" };
+      },
+      async readRange() { throw new Error("unused"); },
+    });
+    const opened: string[] = [];
+    const webFetcher = (page: { path: string }) => {
+      opened.push(page.path);
+      return { readFile: () => new Promise<never>(() => {}) };
+    };
+    const file = chatFileFromPath("shop/src/page.html", { paneId: "p1", viewToken: "view-1", otherPath: "src/page.html" });
+    const show = () => {
+      const host = doc.createElement("div");
+      const viewer = openInlinePageViewer(file, { webFetcher, runawayTimeoutMs: 0 });
+      host.append(viewer.element as unknown as InstanceType<typeof FakeElement>);
+      doc.body.append(host);
+      return { host, viewer };
+    };
+
+    try {
+      const found = show();
+      await Bun.sleep(5);
+      expect(opened).toEqual(["src/page.html"]);
+      found.viewer.dispose();
+
+      // At neither place: it says so, and another try finds the page once it is there.
+      there.clear();
+      opened.length = 0;
+      const missing = show();
+      await Bun.sleep(5);
+      expect(opened).toEqual([]);
+      const retry = missing.host.all().find((n) => n.tagName === "button" && n.textContent === "Try again")!;
+      there.add("shop/src/page.html");
+      retry.click();
+      await Bun.sleep(5);
+      expect(opened).toEqual(["shop/src/page.html"]);
+      missing.viewer.dispose();
+
+      // Hidden before the answer: nothing starts.
+      opened.length = 0;
+      show().viewer.dispose();
+      await Bun.sleep(5);
+      expect(opened).toEqual([]);
+    } finally {
+      setChatFileSource(null);
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  });
+
+  test("the frame follows the page's real height both ways and comes to rest", async () => {
+    const { FakeDocument, FakeElement } = await import("./fakeDom");
+    const { chatFileFromPath } = await import("../src/chatFiles");
+    const { openInteractivePageViewer } = await import("../src/interactivePageViewer");
+    const { G, saved } = setupFakeDom();
+    const doc = new FakeDocument();
+    G.document = doc;
+    G.window = doc.defaultView;
+    G.HTMLElement = FakeElement;
+
+    /** Runs a page whose height is `content(frame)`: it reports again whenever its frame changed. */
+    const run = async (content: (frame: number) => number) => {
+      const heights: number[] = [];
+      const win = {};
+      const viewer = openInteractivePageViewer(chatFileFromPath("/work/a.html", { paneId: "p1" }), {
+        inline: true,
+        viewToken: "view-1",
+        runawayTimeoutMs: 0,
+        maxInlineHeight: () => 420,
+        onHeightChange: (h) => { heights.push(h); if (heights.length < 50) setTimeout(() => report(true), 0); },
+        desktopBridge: {
+          async openInteractivePage() {
+            return { token: "tok", url: "herdrup-page://tok/index.html", origin: "herdrup-page://tok", entryPath: "index.html", version: "v1" };
+          },
+          async resumeInteractivePage() { throw new Error("unused"); },
+          async closeInteractivePage() {},
+        },
+      });
+      doc.body.append(viewer.element as unknown as InstanceType<typeof FakeElement>);
+      await Bun.sleep(0);
+      const frame = doc.body.querySelector("iframe") as unknown as { contentWindow: unknown; style: { height: string } };
+      frame.contentWindow = win;
+      const now = () => parseInt(frame.style.height);
+      let last = "";
+      const report = (resized = false) => {
+        const data = { __herdrupPage: 1, type: "height", height: Math.max(now(), content(now())), content: content(now()), resized };
+        const key = `${data.height}/${data.content}`;
+        if (key === last) return;
+        last = key;
+        doc.defaultView.dispatchEvent(Object.assign(new Event("message"), { source: win, origin: "null", data }));
+      };
+      report();
+      return { heights, now, change(next: typeof content) { content = next; report(); }, dispose() { viewer.dispose(); viewer.element.remove(); } };
+    };
+
+    try {
+      const page = await run(() => 64);
+      expect(page.now()).toBe(200); // not at once: a page that still loads would jump
+      await Bun.sleep(300);
+      expect(page.now()).toBe(64);
+      page.change(() => 300);
+      expect(page.now()).toBe(300);
+      page.change(() => 2000);
+      expect(page.now()).toBe(420);
+      page.change(() => 90);
+      page.change(() => 300); // smaller for a moment only
+      await Bun.sleep(300);
+      expect(page.now()).toBe(300);
+      page.change(() => 90);
+      await Bun.sleep(300);
+      expect(page.now()).toBe(90);
+      page.dispose();
+
+      // Pages that take their height from the frame stop moving it.
+      for (const content of [
+        (frame: number) => frame, // 100vh
+        (frame: number) => frame + 16, // 100vh and the body's margin
+        (frame: number) => Math.round(frame / 2), // 50vh
+        (frame: number) => (frame < 150 ? 200 : 100), // another layout in a low frame
+      ]) {
+        const follower = await run(content);
+        await Bun.sleep(1200);
+        const count = follower.heights.length;
+        expect(count).toBeLessThan(8);
+        await Bun.sleep(300);
+        expect(follower.heights.length).toBe(count);
+        follower.dispose();
+      }
+    } finally {
+      G.document = saved.document;
+      G.window = saved.window;
+      G.HTMLElement = saved.HTMLElement;
+    }
+  }, 15000);
 });

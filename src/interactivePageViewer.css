@@ -24,7 +24,7 @@
 }
 
 .ipv-root--inline .ipv-frame {
-  min-height: 120px;
+  min-height: 0;
   overscroll-behavior: auto;
 }
 

@@ -1,11 +1,10 @@
 import { ChatFilePreview } from "./chatFilePreview";
-import { READ_ERRORS, SECRET_FILE_MESSAGE } from "./chatFilePolicy";
+import { SECRET_FILE_MESSAGE } from "./chatFilePolicy";
 import { decodeBase64, shareChatFile } from "./chatFileReader";
-import { renderViewerError } from "./chatFileViewers";
+import { locatingViewer } from "./chatFileViewers";
 import {
  chatFileFromPath,
  isSecretFilePath,
- locateChatFile,
  openViewer as defaultOpenViewer,
  setActiveChatFileToken,
  setActiveCommentSender,
@@ -599,33 +598,15 @@ export class ChatTools {
  private mountFileViewer(tab: Extract<PanelTab, { kind: "file" }>) {
   setActiveChatFileToken(this.viewToken);
   if (tab.file.otherPath) {
-   this.locateFile(tab);
+   // The tab keeps both paths until one is known, so that another try asks for both again.
+   tab.viewer = locatingViewer(tab.file, path => this.findChatFile(path), found => this.placeFile(tab, this.bindViewToken(found)));
+   tab.slot.replaceChildren(tab.viewer.element);
    return;
   }
   const factory = this.actions.openViewer ?? defaultOpenViewer;
   const viewer = factory(tab.file);
   tab.slot.replaceChildren(viewer.element);
   this.useFileViewer(tab, viewer);
- }
-
- /** Says that the file opens until the agent's machine has told at which of its two paths it is. */
- private locateFile(tab: Extract<PanelTab, { kind: "file" }>) {
-  const status = part("div", "tool-empty");
-  status.setAttribute("role", "status");
-  status.append(part("span", "", `Opening ${nameOf(tab.file.path)}…`));
-  const closed = new AbortController();
-  tab.viewer = { element: status, controls: () => [], onControlsChanged() {}, dispose: () => closed.abort() };
-  tab.slot.replaceChildren(status);
-  // The tab keeps both paths until one is known, so that another try asks for both again.
-  const failed = (err: unknown) => {
-   if (closed.signal.aborted) return;
-   status.className = "cf-viewer";
-   renderViewerError(status, "This file could not be opened.", err, { onRetry: () => this.locateFile(tab) });
-  };
-  void locateChatFile(tab.file, path => this.findChatFile(path)).then(found => {
-   if (!found) failed(new Error(READ_ERRORS.notFound));
-   else if (!closed.signal.aborted) this.placeFile(tab, this.bindViewToken(found));
-  }, failed);
  }
 
  /** Shows `file` in `tab`, or in the tab of its own path where `tab` is. Never opens a closed panel. */

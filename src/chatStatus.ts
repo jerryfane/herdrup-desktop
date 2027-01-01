@@ -2,7 +2,7 @@
 // a tap opens its to-do, reviews, checks and helpers above it. It replaces those cards in the chat.
 import { ciCheckIsFinished, ciCheckStatus, nextTask, planDone, reviewIsFinished, type PlanItem, type TranscriptCiCheck, type TranscriptReview, type TranscriptSubagent } from "./interactionModel";
 import { chatMoves } from "./chatMotion";
-import { placeRows } from "./chatTail";
+import { placeRows } from "./placeRows";
 import { motionMode, SPEC } from "./motion";
 
 export interface ChatStatusFacts {

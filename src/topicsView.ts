@@ -8,7 +8,8 @@ import type { AgentTopicSuggestionInfo, TopicSession, TopicsUpdate } from "./myg
 import { errorText } from "./errors";
 import { ConversationColumn } from "./conversationColumn";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
-import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows } from "./chatTail";
+import { ChatTail, disclosures, drawnRows, openDisclosures } from "./chatTail";
+import { placeRows } from "./placeRows";
 import { agentRowSignature, isAgentRow, isOwnSent, type AgentMessageView } from "./agentMessages";
 import { ChatStatus } from "./chatStatus";
 import { CHAT_SEND_FOLLOW_MS, ColdCiPollBudget, isDocumentHidden, reconcileOutgoing, selectChatPollDelay, type ColdCiSnapshot, type Outgoing } from "./chatPoll";
