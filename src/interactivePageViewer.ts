@@ -68,17 +68,19 @@ const DEFAULT_RUNAWAY_TIMEOUT_MS = 12_000;
 /** Enough to see that a page is there when it has nothing to show. */
 const INLINE_MIN_HEIGHT_PX = 40;
 const INLINE_LEAST_MAX_HEIGHT_PX = 120;
-/** How long a page must want to be smaller before it is: one that loads does not jump. Doubles
- *  up to the second value while the page keeps changing, and resets once it has been quiet. */
+/** How long a page must want to be smaller before it is: one that loads does not jump. Doubles with every time,
+ *  so that a page that moves by itself (slides, an animation) does not move its frame forever. */
 const INLINE_SHRINK_DELAY_MS = 200;
-const INLINE_SHRINK_LONGEST_DELAY_MS = 4000;
+const INLINE_SHRINK_LONGEST_DELAY_MS = 60_000;
+/** The same while the user is in the page: what gets smaller then is mostly a fold or a tab they closed. */
+const INLINE_SHRINK_LONGEST_DELAY_IN_USE_MS = 2000;
 /** The least time between two steps up, so that a page that opens slowly does not take one per frame. Doubles
  *  up to the second value while the page keeps growing. */
 const INLINE_GROW_PAUSE_MS = 500;
 const INLINE_GROW_LONGEST_PAUSE_MS = 4000;
 /** What a page says this soon after a step is its answer to it, even where an older sandbox does not say so. */
 const INLINE_ANSWER_MS = 250;
-/** A page that follows its frame may move there slowly (a CSS transition). */
+/** What it says this soon may be one: a page can follow its frame slowly (a script, a CSS transition). */
 const INLINE_FOLLOW_MS = 1000;
 const INLINE_DEFAULT_HEIGHT_PX = 200;
 const INLINE_FALLBACK_MAX_HEIGHT_PX = 540;
@@ -156,16 +158,18 @@ export function openInteractivePageViewer(
   /** The height last given to the inline frame, before and after the limits. */
   let inlineHeight = INLINE_DEFAULT_HEIGHT_PX;
   let appliedInlineHeight = 0;
-  /** When the frame last got another height, when the page last reported one, and whether it has yet to say that it fits. */
+  /** When the frame last got another height, and whether the page has yet to say that it fits. */
   let steppedAt = -Infinity;
-  let lastReportAt = -Infinity;
   let awaitingFit = false;
-  /** fitInline: the height before the last step, if that went down. */
+  /** fitInline: the height before the last steps down. */
   let heightBeforeShrink = 0;
-  /** fitInline: the page seems to follow its frame, so it is not made smaller until the page changes by itself. */
-  let keepHeight = false;
-  /** fitInline: consecutive steps up that were answers to our own steps. */
-  let grewAgain = 0;
+  /** fitInline: what the page wanted when it got its earlier height back. It stays there unless it still wants that. */
+  let restoredAt = 0;
+  /** fitInline: the frame's last step in px (0 once the page has changed by itself), how far the page moved per px
+   *  of the step before, and how many times in a row that was the same. */
+  let lastStep = 0;
+  let lastShare = 0;
+  let sameShares = 0;
   let shrinkDelay = INLINE_SHRINK_DELAY_MS;
   let growPause = INLINE_GROW_PAUSE_MS;
   /** fitInline: the tallest the page has been while a step up waits. */
@@ -214,6 +218,7 @@ export function openInteractivePageViewer(
     const px = `${clamped}px`;
     if (clamped === appliedInlineHeight && activeFrame.style.height === px) return;
     if (appliedInlineHeight) {
+      lastStep = clamped - appliedInlineHeight;
       steppedAt = performance.now();
       awaitingFit = true;
     }
@@ -226,37 +231,43 @@ export function openInteractivePageViewer(
     if (fitTimer !== null) clearTimeout(fitTimer);
     fitTimer = null;
     steppedAt = -Infinity;
-    lastReportAt = -Infinity;
     awaitingFit = false;
     heightBeforeShrink = 0;
-    keepHeight = false;
-    grewAgain = 0;
+    restoredAt = 0;
+    lastStep = 0;
+    lastShare = 0;
+    sameShares = 0;
     shrinkDelay = INLINE_SHRINK_DELAY_MS;
     growPause = INLINE_GROW_PAUSE_MS;
     growTo = 0;
   }
 
+  /** How many times in a row the page will have moved by the same share of its frame's last step, if it is this
+   *  tall now. What loads, and what a user opens, does not do that; a page that follows its frame does nothing else. */
+  function countSameShares(content: number): number {
+    const moved = content - inlineHeight;
+    return Math.abs(moved - lastShare * lastStep) <= Math.max(2, Math.abs(moved) / 20) ? sameShares + 1 : 0;
+  }
+
+  function stepInline(content: number) {
+    sameShares = countSameShares(content);
+    lastShare = (content - inlineHeight) / lastStep;
+    applyInlineHeight(content);
+  }
+
   /** Gives the frame the page's real height. A page may take its height from the frame (50vh, another
-   *  layout in a low frame), so every step is a trial, and what the page says next is its answer:
-   *  a page that moved along with a smaller frame gets the earlier height back, and one still
-   *  taller than a larger frame gets one step more (two when an older sandbox does not say why).
-   *  Steps in both directions back off while the page keeps changing and reset once it is quiet. */
+   *  layout in a low frame), so every step is a trial, and what the page says next is its answer: one that
+   *  moves at once with a smaller frame, or by the same share of every step, follows its frame. It stays as
+   *  tall as it was, or as it got. */
   function fitInline(content: number, resized: boolean) {
     if (!options.inline || !activeFrame) return;
-    const now = performance.now();
-    const sinceStep = now - steppedAt;
-    const quiet = now - Math.max(steppedAt, lastReportAt);
-    lastReportAt = now;
+    const sinceStep = performance.now() - steppedAt;
     const answer = resized || (awaitingFit && sinceStep < INLINE_ANSWER_MS);
-    if (!answer) {
-      grewAgain = 0;
-      if (sinceStep > INLINE_FOLLOW_MS) {
-        keepHeight = false;
-        heightBeforeShrink = 0;
-      }
-      if (quiet > Math.max(INLINE_FOLLOW_MS, shrinkDelay)) {
-        shrinkDelay = INLINE_SHRINK_DELAY_MS;
-      }
+    const maybeAnswer = answer || sinceStep < INLINE_FOLLOW_MS;
+    if (!maybeAnswer) {
+      restoredAt = 0;
+      heightBeforeShrink = 0;
+      lastStep = 0;
     }
     if (growTo) {
       // A step up is waiting already.
@@ -265,47 +276,42 @@ export function openInteractivePageViewer(
     }
     if (fitTimer !== null) clearTimeout(fitTimer);
     fitTimer = null;
-    if (heightBeforeShrink && (answer || (content < inlineHeight && sinceStep < INLINE_FOLLOW_MS))) {
-      const step = clampInline(heightBeforeShrink) - appliedInlineHeight;
-      // Less than a twentieth of the step is rounding, or a margin in vh.
-      if (Math.abs(content - inlineHeight) > Math.max(1, step / 20)) {
-        keepHeight = true;
-        applyInlineHeight(heightBeforeShrink);
-        heightBeforeShrink = 0;
-        return;
-      }
+    const step = clampInline(heightBeforeShrink) - appliedInlineHeight;
+    // Less than a twentieth of the step is rounding, or a margin in vh.
+    const movedAlong = answer && heightBeforeShrink > 0 && Math.abs(content - inlineHeight) > Math.max(1, step / 20);
+    if (movedAlong || (content < inlineHeight && countSameShares(content) >= 2)) {
+      restoredAt = content;
+      applyInlineHeight(Math.max(content, heightBeforeShrink, inlineHeight));
+      heightBeforeShrink = 0;
+      return;
     }
     const change = clampInline(content) - appliedInlineHeight;
     if (!change) {
       awaitingFit = false;
-      grewAgain = 0;
     } else if (change > 0) {
-      if (answer && grewAgain >= (resized ? 1 : 2)) return;
-      if (heightBeforeShrink && sinceStep < INLINE_FOLLOW_MS) keepHeight = true;
-      grewAgain = answer ? grewAgain + 1 : 0;
       growTo = content;
       const grow = () => {
         const height = growTo;
         fitTimer = null;
         growTo = 0;
+        // Once more than for a step down: equal rows that load can look the same, and nothing would show the last one.
+        if (lastStep > 0 && countSameShares(height) >= 3) return;
         heightBeforeShrink = 0;
-        applyInlineHeight(height);
+        stepInline(height);
       };
-      if (sinceStep < growPause) {
-        fitTimer = setTimeout(grow, growPause - sinceStep);
-        growPause = Math.min(INLINE_GROW_LONGEST_PAUSE_MS, growPause * 2);
-      } else {
-        growPause = INLINE_GROW_PAUSE_MS;
-        grow();
-      }
-    } else if (!keepHeight) {
-      const delay = shrinkDelay;
+      const wait = growPause - sinceStep;
+      growPause = maybeAnswer || wait > 0 ? Math.min(INLINE_GROW_LONGEST_PAUSE_MS, growPause * 2) : INLINE_GROW_PAUSE_MS;
+      if (wait > 0) fitTimer = setTimeout(grow, wait);
+      else grow();
+    } else if (!restoredAt || content === restoredAt) {
+      const longest = document.activeElement === activeFrame ? INLINE_SHRINK_LONGEST_DELAY_IN_USE_MS : INLINE_SHRINK_LONGEST_DELAY_MS;
+      shrinkDelay = Math.min(longest, shrinkDelay);
       fitTimer = setTimeout(() => {
         fitTimer = null;
-        shrinkDelay = Math.min(INLINE_SHRINK_LONGEST_DELAY_MS, shrinkDelay * 2);
-        heightBeforeShrink = inlineHeight;
-        applyInlineHeight(content);
-      }, delay);
+        shrinkDelay *= 2;
+        heightBeforeShrink ||= inlineHeight;
+        stepInline(content);
+      }, restoredAt ? Math.max(INLINE_FOLLOW_MS, shrinkDelay) : shrinkDelay);
     }
   }
 
