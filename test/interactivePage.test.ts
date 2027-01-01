@@ -1063,7 +1063,7 @@ describe("inline agent page in reply", () => {
         "another layout in a low frame": await rest((frame) => (frame < 160 ? 180 : 110)),
       }).toEqual({
         "100vh": [200],
-        "100vh and a margin": [200, 216, 232],
+        "100vh and a margin": [200, 216, 232, 248],
         "50vh": [200, 100, 200],
         "50vh and a heading": [200, 150, 200],
         "another layout in a low frame": [200, 110, 200],
@@ -1109,6 +1109,47 @@ describe("inline agent page in reply", () => {
       vi.advanceTimersByTime(600);
       expect(page.now()).toBe(90);
       page.dispose();
+
+      // #1807: a follower that shrinks late after first saying it fits restores its height instead of collapsing.
+      const late = await run(() => 100);
+      vi.advanceTimersByTime(200);
+      vi.advanceTimersByTime(300);
+      late.change(() => Math.round(late.now() / 2));
+      vi.advanceTimersByTime(20_000);
+      const lateHeight = late.now();
+      late.dispose();
+
+      // #1808: an older sandbox (no `resized`, silent when it fits) still reaches the final height while loading.
+      let loaded = 250;
+      const legacy = await run(() => loaded);
+      vi.advanceTimersByTime(100);
+      loaded = 300;
+      legacy.change(() => loaded);
+      vi.advanceTimersByTime(500);
+      loaded = 380;
+      legacy.change(() => loaded);
+      vi.advanceTimersByTime(5_000);
+      const legacyHeight = legacy.now();
+      legacy.dispose();
+
+      // #1809: closing folds repeatedly after quiet periods stays prompt instead of backing off forever.
+      const folds = await run(() => 300);
+      const closedHeights: number[] = [];
+      for (let i = 0; i < 8; i++) {
+        vi.advanceTimersByTime(2_000);
+        folds.change(() => 100);
+        vi.advanceTimersByTime(300);
+        closedHeights.push(folds.now());
+        vi.advanceTimersByTime(2_000);
+        folds.change(() => 300);
+      }
+      folds.dispose();
+
+      expect({ lateHeight, legacyHeight, closedHeights }).toEqual({
+        lateHeight: 200,
+        legacyHeight: 380,
+        closedHeights: [100, 100, 100, 100, 100, 100, 100, 100],
+      });
     } finally {
       vi.useRealTimers();
       G.document = saved.document;

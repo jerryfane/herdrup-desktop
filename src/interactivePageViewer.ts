@@ -68,8 +68,10 @@ const DEFAULT_RUNAWAY_TIMEOUT_MS = 12_000;
 /** Enough to see that a page is there when it has nothing to show. */
 const INLINE_MIN_HEIGHT_PX = 40;
 const INLINE_LEAST_MAX_HEIGHT_PX = 120;
-/** How long a page must want to be smaller before it is: one that loads does not jump. Doubles with every time. */
+/** How long a page must want to be smaller before it is: one that loads does not jump. Doubles
+ *  up to the second value while the page keeps changing, and resets once it has been quiet. */
 const INLINE_SHRINK_DELAY_MS = 200;
+const INLINE_SHRINK_LONGEST_DELAY_MS = 4000;
 /** The least time between two steps up, so that a page that opens slowly does not take one per frame. Doubles
  *  up to the second value while the page keeps growing. */
 const INLINE_GROW_PAUSE_MS = 500;
@@ -154,17 +156,17 @@ export function openInteractivePageViewer(
   /** The height last given to the inline frame, before and after the limits. */
   let inlineHeight = INLINE_DEFAULT_HEIGHT_PX;
   let appliedInlineHeight = 0;
-  /** When the frame last got another height, and whether the page has yet to say that it fits. */
+  /** When the frame last got another height, when the page last reported one, and whether it has yet to say that it fits. */
   let steppedAt = -Infinity;
+  let lastReportAt = -Infinity;
   let awaitingFit = false;
   /** fitInline: the height before the last step, if that went down. */
   let heightBeforeShrink = 0;
   /** fitInline: the page seems to follow its frame, so it is not made smaller until the page changes by itself. */
   let keepHeight = false;
-  /** fitInline: the page was still taller after a step up, and got one more. */
-  let grewAgain = false;
-  /** fitInline: steps down since the page was loaded. */
-  let shrinks = 0;
+  /** fitInline: consecutive steps up that were answers to our own steps. */
+  let grewAgain = 0;
+  let shrinkDelay = INLINE_SHRINK_DELAY_MS;
   let growPause = INLINE_GROW_PAUSE_MS;
   /** fitInline: the tallest the page has been while a step up waits. */
   let growTo = 0;
@@ -224,11 +226,12 @@ export function openInteractivePageViewer(
     if (fitTimer !== null) clearTimeout(fitTimer);
     fitTimer = null;
     steppedAt = -Infinity;
+    lastReportAt = -Infinity;
     awaitingFit = false;
     heightBeforeShrink = 0;
     keepHeight = false;
-    grewAgain = false;
-    shrinks = 0;
+    grewAgain = 0;
+    shrinkDelay = INLINE_SHRINK_DELAY_MS;
     growPause = INLINE_GROW_PAUSE_MS;
     growTo = 0;
   }
@@ -236,15 +239,24 @@ export function openInteractivePageViewer(
   /** Gives the frame the page's real height. A page may take its height from the frame (50vh, another
    *  layout in a low frame), so every step is a trial, and what the page says next is its answer:
    *  a page that moved along with a smaller frame gets the earlier height back, and one still
-   *  taller than a larger frame gets one step more. Only a change of the page's own starts this again,
-   *  and each step down waits twice as long as the one before, so that no page moves its frame forever. */
+   *  taller than a larger frame gets one step more (two when an older sandbox does not say why).
+   *  Steps in both directions back off while the page keeps changing and reset once it is quiet. */
   function fitInline(content: number, resized: boolean) {
     if (!options.inline || !activeFrame) return;
-    const sinceStep = performance.now() - steppedAt;
+    const now = performance.now();
+    const sinceStep = now - steppedAt;
+    const quiet = now - Math.max(steppedAt, lastReportAt);
+    lastReportAt = now;
     const answer = resized || (awaitingFit && sinceStep < INLINE_ANSWER_MS);
     if (!answer) {
-      grewAgain = false;
-      if (sinceStep > INLINE_FOLLOW_MS) keepHeight = false;
+      grewAgain = 0;
+      if (sinceStep > INLINE_FOLLOW_MS) {
+        keepHeight = false;
+        heightBeforeShrink = 0;
+      }
+      if (quiet > Math.max(INLINE_FOLLOW_MS, shrinkDelay)) {
+        shrinkDelay = INLINE_SHRINK_DELAY_MS;
+      }
     }
     if (growTo) {
       // A step up is waiting already.
@@ -253,7 +265,7 @@ export function openInteractivePageViewer(
     }
     if (fitTimer !== null) clearTimeout(fitTimer);
     fitTimer = null;
-    if (answer && heightBeforeShrink) {
+    if (heightBeforeShrink && (answer || (content < inlineHeight && sinceStep < INLINE_FOLLOW_MS))) {
       const step = clampInline(heightBeforeShrink) - appliedInlineHeight;
       // Less than a twentieth of the step is rounding, or a margin in vh.
       if (Math.abs(content - inlineHeight) > Math.max(1, step / 20)) {
@@ -266,11 +278,11 @@ export function openInteractivePageViewer(
     const change = clampInline(content) - appliedInlineHeight;
     if (!change) {
       awaitingFit = false;
-      grewAgain = false;
+      grewAgain = 0;
     } else if (change > 0) {
-      if (answer && grewAgain) return;
+      if (answer && grewAgain >= (resized ? 1 : 2)) return;
       if (heightBeforeShrink && sinceStep < INLINE_FOLLOW_MS) keepHeight = true;
-      grewAgain = answer;
+      grewAgain = answer ? grewAgain + 1 : 0;
       growTo = content;
       const grow = () => {
         const height = growTo;
@@ -287,12 +299,13 @@ export function openInteractivePageViewer(
         grow();
       }
     } else if (!keepHeight) {
+      const delay = shrinkDelay;
       fitTimer = setTimeout(() => {
         fitTimer = null;
-        shrinks++;
+        shrinkDelay = Math.min(INLINE_SHRINK_LONGEST_DELAY_MS, shrinkDelay * 2);
         heightBeforeShrink = inlineHeight;
         applyInlineHeight(content);
-      }, INLINE_SHRINK_DELAY_MS * 2 ** shrinks);
+      }, delay);
     }
   }
 
