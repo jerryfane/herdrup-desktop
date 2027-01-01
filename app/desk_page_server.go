@@ -218,18 +218,18 @@ func interactivePageContentRulesJSON() string {
 //  1. Embeds the single shared environment guard (internal/pageguard/guard.js,
 //     also synced to sandbox/guard.js for web) to strip WebRTC constructors and
 //     sendBeacon and guard child frames (SPEC-step3-4 section 9.1).
-//  2. Reports only bounded height, alive heartbeat, and error/crash signals via
-//     window.parent.postMessage (SPEC-step3-4 section 8.10).
+//  2. Reports only bounded height (internal/pageguard/height.js), alive heartbeat, and
+//     error/crash signals via window.parent.postMessage (SPEC-step3-4 section 8.10).
 //  3. Answers which element a comment points at (internal/pageguard/picker.js).
 var pageHardeningScript = `<script>(function(){` +
 	pageguard.GuardJS +
 	pageguard.PickerJS +
+	pageguard.HeightJS +
 	`__herdrupInstallPicker("*");` +
 	`function send(m){try{if(window.parent&&window.parent!==window){window.parent.postMessage(m,"*");}}catch(_){}}` +
-	`var lastH=0;` +
-	`function reportH(){try{var d=document.documentElement;var b=document.body;var h=Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);if(h>0&&h!==lastH){lastH=h;send({__herdrupPage:1,type:"height",height:h});}}catch(_){}}` +
+	`__herdrupReportHeight(send);` +
 	`window.addEventListener("error",function(ev){send({__herdrupPage:1,type:"crashed",reason:String(ev&&ev.message||"script error").slice(0,160)});});` +
-	`window.addEventListener("DOMContentLoaded",function(){send({__herdrupPage:1,type:"alive"});reportH();if(typeof ResizeObserver==="function"&&document.documentElement){try{new ResizeObserver(reportH).observe(document.documentElement);}catch(_){}}});` +
+	`window.addEventListener("DOMContentLoaded",function(){send({__herdrupPage:1,type:"alive"});});` +
 	`setInterval(function(){send({__herdrupPage:1,type:"alive"});},4000);` +
 	`})();</script>`
 

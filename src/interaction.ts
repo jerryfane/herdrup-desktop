@@ -34,7 +34,8 @@ import type { ReplyImageLoader } from "./chatReplyImage";
 import { findPattern, markMatches, openToMatch } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
-import { ChatTail, disclosures, drawnRows, openDisclosures, placeRows, workingDots } from "./chatTail";
+import { ChatTail, disclosures, drawnRows, openDisclosures, workingDots } from "./chatTail";
+import { placeRows } from "./placeRows";
 import { relayRow } from "./chatRelay";
 import { composerDrafts, unsentLine, type ComposerView, type DraftSend, type PaneDraft } from "./composerDraft";
 import { canAnswer, chooser, guestQuestion, opensAgentDetails, opensOwnerDetails, refusesResize, typesInTerminal, waitingForOwner, withheldFromCaller } from "./guestAnswersModel";
@@ -1833,6 +1834,7 @@ class Detail {
    setActiveChatFileToken(this.token);
    return openInlinePageViewer(file, {
     viewToken: this.token,
+    resolveFile: path => this.tools?.findChatFile(path),
     maxInlineHeight: () => Math.max(120, Math.round((this.chatScroll.clientHeight || window.innerHeight || 600) * 0.6)),
     onHeightChange: () => { this.keepChatPlace(); this.followChat(); this.noteChatPlace(); },
    });
@@ -5094,6 +5096,7 @@ class Detail {
       while (old.firstChild && old.firstChild !== strip) old.firstChild.remove();
       while (node.firstChild) old.insertBefore(node.firstChild, strip);
       attachReplyFileCards(old, meta, openFile, undefined, this.inlinePages);
+      this.messageTexts.set(old, row.entry.text ?? "");
       old.dataset.signature = signature;
       for (const [key, d] of disclosures(old, row.id)) d.open = opened.has(key);
       return old;
@@ -6559,13 +6562,16 @@ class Detail {
   }, { once: true });
   dialog.showModal();
  }
+ /** What each message copies now: a reply whose page runs inside it keeps its element when its text changes. */
+ private readonly messageTexts = new WeakMap<HTMLElement, string>();
  bindMessageMenu(element: HTMLElement, text: string, markdown: boolean, offersMarkdown = false) {
+  this.messageTexts.set(element, text);
   element.tabIndex = 0; element.setAttribute("aria-haspopup", "menu");
   const readSelection = menuSelectionReader(element);
   const open = () => {
    const id = crypto.randomUUID();
    const selection = readSelection();
-   this.messageMenu = { id, text, markdown, selection };
+   this.messageMenu = { id, text: this.messageTexts.get(element) ?? text, markdown, selection };
    void Desk.chatMenu(id, offersMarkdown).catch(error => {
     if (!this.disposed && this.messageMenu?.id === id) { this.messageMenu = null; this.setStatus(errorText(error)); }
    });

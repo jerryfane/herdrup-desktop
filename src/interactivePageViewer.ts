@@ -65,7 +65,11 @@ export interface InteractivePageViewerOptions {
 }
 
 const DEFAULT_RUNAWAY_TIMEOUT_MS = 12_000;
-const INLINE_MIN_HEIGHT_PX = 120;
+/** Enough to see that a page is there when it has nothing to show. */
+const INLINE_MIN_HEIGHT_PX = 40;
+const INLINE_LEAST_MAX_HEIGHT_PX = 120;
+/** How long a page must want to be smaller before it is: one that loads does not jump. */
+const INLINE_SHRINK_DELAY_MS = 200;
 const INLINE_DEFAULT_HEIGHT_PX = 200;
 const INLINE_FALLBACK_MAX_HEIGHT_PX = 540;
 
@@ -139,8 +143,14 @@ export function openInteractivePageViewer(
   let activeFrame: HTMLIFrameElement | null = null;
   let staticFallbackEl: HTMLElement | null = null;
   let hasReportedAlive = false;
-  let lastReportedHeight: number | null = null;
+  /** The height last given to the inline frame, before and after the limits. */
+  let inlineHeight = INLINE_DEFAULT_HEIGHT_PX;
   let appliedInlineHeight = 0;
+  /** fitInline: its last step, how often the page answered with the same one, and whether a smaller frame was too small. */
+  let fitStep = 0;
+  let fitRepeats = 0;
+  let fitBounced = false;
+  let fitTimer: ReturnType<typeof setTimeout> | null = null;
   let lastBundle: SandboxBundle | null = null;
   let webDispose: (() => void) | null = null;
   let desktopMessageListener: ((ev: MessageEvent) => void) | null = null;
@@ -166,21 +176,61 @@ export function openInteractivePageViewer(
   function resolveMaxInlineHeight(): number {
     const custom = options.maxInlineHeight?.();
     if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) {
-      return Math.max(INLINE_MIN_HEIGHT_PX, Math.round(custom));
+      return Math.max(INLINE_LEAST_MAX_HEIGHT_PX, Math.round(custom));
     }
     const winH = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 0;
-    if (winH > 0) return Math.max(INLINE_MIN_HEIGHT_PX, Math.round(winH * 0.6));
+    if (winH > 0) return Math.max(INLINE_LEAST_MAX_HEIGHT_PX, Math.round(winH * 0.6));
     return INLINE_FALLBACK_MAX_HEIGHT_PX;
+  }
+
+  function clampInline(rawHeight: number): number {
+    return Math.max(INLINE_MIN_HEIGHT_PX, Math.min(resolveMaxInlineHeight(), Math.round(rawHeight)));
   }
 
   function applyInlineHeight(rawHeight: number) {
     if (!options.inline || !activeFrame) return;
-    const clamped = Math.max(INLINE_MIN_HEIGHT_PX, Math.min(resolveMaxInlineHeight(), Math.round(rawHeight)));
+    inlineHeight = rawHeight;
+    const clamped = clampInline(rawHeight);
     const px = `${clamped}px`;
     if (clamped === appliedInlineHeight && activeFrame.style.height === px) return;
     appliedInlineHeight = clamped;
     activeFrame.style.height = px;
     options.onHeightChange?.(clamped);
+  }
+
+  function resetFit() {
+    if (fitTimer !== null) clearTimeout(fitTimer);
+    fitTimer = null;
+    fitStep = 0;
+    fitRepeats = 0;
+    fitBounced = false;
+  }
+
+  /** Gives the frame the page's real height: more at once, less after a moment. A page may take its
+   *  height from the frame (100vh), so an answer to our own step is followed only while it leads somewhere. */
+  function fitInline(content: number, resized: boolean) {
+    if (!options.inline || !activeFrame) return;
+    if (fitTimer !== null) clearTimeout(fitTimer);
+    fitTimer = null;
+    if (!resized) resetFit();
+    const change = clampInline(content) - appliedInlineHeight;
+    if (!change) return;
+    const apply = () => {
+      fitTimer = null;
+      fitStep = clampInline(content) - appliedInlineHeight;
+      applyInlineHeight(content);
+    };
+    if (change > 0) {
+      if (fitStep < 0) fitBounced = true;
+      // The same step again and again: the page is always that much taller than its frame. An opening
+      // fold can look the same, so the last step is tried once more when it is quiet.
+      fitRepeats = resized && Math.abs(change - fitStep) <= 1 ? fitRepeats + 1 : 0;
+      if (fitRepeats < 2) apply();
+      else if (fitRepeats === 2) fitTimer = setTimeout(apply, INLINE_SHRINK_DELAY_MS);
+      return;
+    }
+    if (fitBounced || (fitStep < 0 && change * 2 < fitStep - 1)) return;
+    fitTimer = setTimeout(apply, INLINE_SHRINK_DELAY_MS);
   }
 
   function clearRunawayTimer() {
@@ -235,7 +285,7 @@ export function openInteractivePageViewer(
 
   function teardownFrame() {
     clearRunawayTimer();
-    lastReportedHeight = null;
+    resetFit();
     appliedInlineHeight = 0;
     if (webDispose) {
       webDispose();
@@ -271,8 +321,8 @@ export function openInteractivePageViewer(
     } else if (msg.type === "height") {
       hasReportedAlive = true;
       armRunawayTimer();
-      lastReportedHeight = msg.height;
-      applyInlineHeight(msg.height);
+      if (msg.content === undefined) applyInlineHeight(msg.height);
+      else fitInline(msg.content, msg.resized === true);
     } else if (msg.type === "crashed") {
       clearRunawayTimer();
       failed = true;
@@ -429,7 +479,7 @@ export function openInteractivePageViewer(
   const syncNarrowPanel = () => {
     if (disposed) return;
     if (options.inline && activeFrame) {
-      applyInlineHeight(lastReportedHeight ?? INLINE_DEFAULT_HEIGHT_PX);
+      applyInlineHeight(inlineHeight);
     }
     const next = measureNarrowPanel();
     if (next === narrowPanel) return;

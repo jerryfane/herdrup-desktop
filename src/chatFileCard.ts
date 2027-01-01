@@ -221,13 +221,8 @@ export function buildChatFileCard(
   return item;
 }
 
-/** Render a deduplicated list of file cards for a reply (one card per unique path). */
-export function renderChatFileCards(
-  files: readonly ChatFile[],
-  onOpen: (file: ChatFile) => void,
-  inline?: InlinePageController,
-  replyContainer?: HTMLElement,
-): HTMLElement | null {
+/** The files that get a card: each path once, no secrets. */
+export function uniqueCardFiles(files: readonly ChatFile[]): ChatFile[] {
   const seen = new Set<string>();
   const unique: ChatFile[] = [];
   for (const f of files) {
@@ -236,12 +231,26 @@ export function renderChatFileCards(
     seen.add(f.path);
     unique.push(f);
   }
-  if (unique.length === 0) return null;
+  return unique;
+}
 
+/** The list of cards for files that uniqueCardFiles let through. */
+export function buildChatFileCards(
+  files: readonly ChatFile[],
+  onOpen: (file: ChatFile) => void,
+  inline?: InlinePageController,
+  replyContainer?: HTMLElement,
+): HTMLElement {
   const list = document.createElement("div");
   list.className = "cf-card-list";
-  for (const f of unique) {
+  for (const f of files) {
     list.append(buildChatFileCard(f, onOpen, undefined, inline, replyContainer));
   }
   return list;
+}
+
+/** Render a deduplicated list of file cards (one card per unique path). */
+export function renderChatFileCards(files: readonly ChatFile[], onOpen: (file: ChatFile) => void): HTMLElement | null {
+  const unique = uniqueCardFiles(files);
+  return unique.length ? buildChatFileCards(unique, onOpen) : null;
 }

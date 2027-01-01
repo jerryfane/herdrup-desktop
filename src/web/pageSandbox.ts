@@ -29,7 +29,9 @@ export interface PageAssetFetcher {
 /** Strict page-to-app message schema (SPEC-step3-4 section 8.10). */
 export type PageHostMessage =
   | { type: "alive" }
-  | { type: "height"; height: number }
+  /** `content`: the real height of a loaded page, also in a taller frame; an older
+   *  sandbox sends none. `resized`: it changed right after the frame was resized. */
+  | { type: "height"; height: number; content?: number; resized?: boolean }
   | { type: "crashed"; reason: string };
 
 const ALLOWED_ASSET_MIMES: Record<string, string> = {
@@ -194,7 +196,10 @@ export function parsePageHostMessage(raw: unknown): PageHostMessage | null {
     case "height": {
       const h = obj.height;
       if (typeof h !== "number" || !Number.isFinite(h) || h < 0) return null;
-      return { type: "height", height: Math.max(120, Math.min(4096, Math.round(h))) };
+      const height = Math.max(120, Math.min(4096, Math.round(h)));
+      const content = obj.content;
+      if (typeof content !== "number" || !Number.isFinite(content) || content < 0) return { type: "height", height };
+      return { type: "height", height, content: Math.min(4096, Math.round(content)), resized: obj.resized === true };
     }
     case "crashed": {
       const reason = sanitizeUntrustedString(obj.reason, 160) || "The page encountered an error.";

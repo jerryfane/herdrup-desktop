@@ -80,10 +80,9 @@
       "(" + window.__herdrupInstallPicker.toString() + ')("*");' +
       "var send=window[" + keyLit + "];try{delete window[" + keyLit + "];}catch(_){}" +
       "if(typeof send!=='function')send=function(){};" +
-      "var lastH=0;" +
-      "function reportH(){try{var d=document.documentElement;var b=document.body;var h=Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0);if(h>0&&h!==lastH){lastH=h;send({__herdrupPage:1,type:'height',height:h});}}catch(_){}}" +
+      "(" + window.__herdrupReportHeight.toString() + ")(send);" +
       "window.addEventListener('error',function(ev){send({__herdrupPage:1,type:'crashed',reason:String(ev&&ev.message||'script error').slice(0,160)});});" +
-      "window.addEventListener('DOMContentLoaded',function(){send({__herdrupPage:1,type:'alive'});reportH();if(typeof ResizeObserver==='function'&&document.documentElement){try{new ResizeObserver(reportH).observe(document.documentElement);}catch(_){}}});" +
+      "window.addEventListener('DOMContentLoaded',function(){send({__herdrupPage:1,type:'alive'});});" +
       "setInterval(function(){send({__herdrupPage:1,type:'alive'});},4000);" +
       "})();</" + "script>"
     );
