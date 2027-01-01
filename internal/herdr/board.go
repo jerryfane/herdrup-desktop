@@ -276,6 +276,7 @@ func BuildBoard(agents []herdrapi.AgentInfo, v View) Board {
 				r.WakeError = msg
 			}
 		}
+		r.SetupRequired = v.SetupRequired[e.info.PaneID]
 		if !Matches(r.Match, v.Query) {
 			continue
 		}
@@ -287,7 +288,6 @@ func BuildBoard(agents []herdrapi.AgentInfo, v View) Board {
 			n++
 		}
 		b.Sections[n-1].Rows = append(b.Sections[n-1].Rows, r)
-		r.SetupRequired = v.SetupRequired[e.info.PaneID]
 		members = append(members, member{r, e.group, completed(e.info)})
 	}
 	b.Total = len(live)

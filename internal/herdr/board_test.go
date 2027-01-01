@@ -202,3 +202,12 @@ func TestRowMatchIsWhatSearchLooksIn(t *testing.T) {
 		t.Errorf("match %q, want %q", got, want)
 	}
 }
+
+// The page reads the open chat's row from the sections.
+func TestBuildBoardSaysWhatAnAgentNeedsInItsSection(t *testing.T) {
+	b := BuildBoard([]herdrapi.AgentInfo{agent(t, `{"pane_id":"p1","agent_status":"blocked"}`)},
+		View{SetupRequired: map[string]string{"p1": "sign_in"}})
+	if got := b.Sections[0].Rows[0].SetupRequired; got != "sign_in" {
+		t.Errorf("row needs %q, want sign_in", got)
+	}
+}
