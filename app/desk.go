@@ -354,7 +354,7 @@ type Desk struct {
 
 	// mcpAddsMu is held while machines are added to a connection, and guards
 	// mcp-adds.json (desk_mcp_machines.go).
-	mcpAddsMu sync.Mutex
+	mcpAddsMu storeLock
 
 	mu                 sync.Mutex
 	pendingGuestInvite string

@@ -16,7 +16,8 @@ function __herdrupReportHeight(send) {
   function lowest(el, low) {
     for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
       var style = getComputedStyle(c);
-      if (style.display === "none") continue;
+      // What a closed fold holds still has a box.
+      if (style.display === "none" || (style.display !== "contents" && c.checkVisibility && !c.checkVisibility())) continue;
       var box = c.getBoundingClientRect();
       var fixed = style.position === "fixed";
       low = Math.max(low, fixed ? box.height : box.bottom);

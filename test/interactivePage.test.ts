@@ -975,7 +975,8 @@ describe("inline agent page in reply", () => {
     };
     const win = Object.assign(new EventTarget(), { innerHeight: 200 });
     const root = Object.assign(el(51), { scrollHeight: 200 });
-    const body = Object.assign(el(51, {}, el(35), el(200, { position: "fixed", height: 30 }, el(195))), { scrollHeight: 51 });
+    const inClosedFold = Object.assign(el(150), { checkVisibility: () => false });
+    const body = Object.assign(el(51, {}, el(35), inClosedFold, el(200, { position: "fixed", height: 30 }, el(195))), { scrollHeight: 51 });
     const doc = { readyState: "complete", documentElement: root, body };
     let observed = () => {};
     const sent: { content: number; resized: boolean }[] = [];
@@ -1013,7 +1014,7 @@ describe("inline agent page in reply", () => {
 
     /** Runs a page whose height is `content(frame)`. It reports again whenever its frame changed, and does
      *  not know why: in a browser its ResizeObserver can run before the resize event. */
-    const run = async (content: (frame: number) => number) => {
+    const run = async (content: (frame: number) => number, late = 0) => {
       const heights: number[] = [];
       const win = {};
       const viewer = openInteractivePageViewer(chatFileFromPath("/work/a.html", { paneId: "p1" }), {
@@ -1021,7 +1022,7 @@ describe("inline agent page in reply", () => {
         viewToken: "view-1",
         runawayTimeoutMs: 0,
         maxInlineHeight: () => 420,
-        onHeightChange: (h) => { heights.push(h); if (heights.length < 50) setTimeout(() => report(), 0); },
+        onHeightChange: (h) => { heights.push(h); if (heights.length < 50) setTimeout(() => report(), late); },
         desktopBridge: {
           async openInteractivePage() {
             return { token: "tok", url: "herdrup-page://tok/index.html", origin: "herdrup-page://tok", entryPath: "index.html", version: "v1" };
@@ -1044,14 +1045,14 @@ describe("inline agent page in reply", () => {
         doc.defaultView.dispatchEvent(Object.assign(new Event("message"), { source: win, origin: "null", data }));
       };
       report();
-      return { heights, now, change(next: typeof content) { content = next; report(); }, dispose() { viewer.dispose(); viewer.element.remove(); } };
+      return { heights, now, click() { doc.activeElement = frame as unknown as InstanceType<typeof FakeElement>; }, change(next: typeof content) { content = next; report(); }, dispose() { viewer.dispose(); viewer.element.remove(); } };
     };
 
     try {
       // Pages that take their height from the frame stop moving it, and keep room for what they show.
-      const rest = async (content: (frame: number) => number) => {
-        const follower = await run(content);
-        vi.advanceTimersByTime(20_000);
+      const rest = async (content: (frame: number) => number, late = 0) => {
+        const follower = await run(content, late);
+        vi.advanceTimersByTime(40_000);
         follower.dispose();
         return follower.heights;
       };
@@ -1061,23 +1062,19 @@ describe("inline agent page in reply", () => {
         "50vh": await rest((frame) => Math.round(frame / 2)),
         "50vh and a heading": await rest((frame) => 50 + Math.round(frame / 2)),
         "another layout in a low frame": await rest((frame) => (frame < 160 ? 180 : 110)),
+        "100vh and a margin, late": await rest((frame) => frame + 16, 300),
+        "50vh, late": await rest((frame) => Math.round(frame / 2), 450),
+        "another layout in a low frame, late": await rest((frame) => (frame < 160 ? 180 : 110), 450),
       }).toEqual({
         "100vh": [200],
-        "100vh and a margin": [200, 216, 232],
+        "100vh and a margin": [200, 216, 232, 248, 264],
         "50vh": [200, 100, 200],
         "50vh and a heading": [200, 150, 200],
         "another layout in a low frame": [200, 110, 200],
+        "100vh and a margin, late": [200, 216, 232, 248, 264],
+        "50vh, late": [200, 100, 50, 40, 200],
+        "another layout in a low frame, late": [200, 110, 180, 110, 180],
       });
-
-      // Another layout in a low frame, which it reaches slowly.
-      const slow = await run(() => 110);
-      vi.advanceTimersByTime(600);
-      slow.change(() => 180);
-      vi.advanceTimersByTime(600);
-      slow.change(() => 110);
-      vi.advanceTimersByTime(20_000);
-      expect(slow.heights).toEqual([200, 110, 180]);
-      slow.dispose();
 
       // One that never stops changing is not followed for long.
       const restless = await run(() => 80);
@@ -1088,6 +1085,41 @@ describe("inline agent page in reply", () => {
       expect(restless.heights.length).toBeLessThan(5);
       expect(restless.now()).toBe(260);
       restless.dispose();
+
+      // Nor one that does it slowly.
+      const slides = await run(() => 80);
+      const turn = (times: number) => {
+        for (let i = 0; i < times; i++) {
+          vi.advanceTimersByTime(3_000);
+          slides.change(i % 2 ? () => 80 : () => 260);
+        }
+      };
+      turn(20);
+      slides.heights.length = 0;
+      turn(20);
+      expect(slides.heights.length).toBeLessThan(3);
+      slides.dispose();
+
+      // Equal rows that load are all shown, also where the first step was as large.
+      const rows = await run(() => 240);
+      for (const height of [280, 320, 360]) {
+        vi.advanceTimersByTime(600);
+        rows.change(() => height);
+      }
+      vi.advanceTimersByTime(10_000);
+      expect(rows.now()).toBe(360);
+      rows.dispose();
+
+      // Folds closed soon after each other are not a page that follows its frame.
+      const folded = await run(() => 400);
+      vi.advanceTimersByTime(3_000);
+      for (const height of [300, 200, 100]) {
+        folded.change(() => height);
+        vi.advanceTimersByTime(600);
+      }
+      vi.advanceTimersByTime(3_000);
+      expect(folded.now()).toBe(100);
+      folded.dispose();
 
       const page = await run(() => 64);
       expect(page.now()).toBe(200); // not at once: a page that still loads would jump
@@ -1109,6 +1141,36 @@ describe("inline agent page in reply", () => {
       vi.advanceTimersByTime(600);
       expect(page.now()).toBe(90);
       page.dispose();
+
+      // An older sandbox (no `resized`, silent when it fits) still reaches the final height while loading.
+      let loaded = 250;
+      const legacy = await run(() => loaded);
+      vi.advanceTimersByTime(100);
+      loaded = 300;
+      legacy.change(() => loaded);
+      vi.advanceTimersByTime(500);
+      loaded = 380;
+      legacy.change(() => loaded);
+      vi.advanceTimersByTime(5_000);
+      const legacyHeight = legacy.now();
+      legacy.dispose();
+
+      // While the user is in the page, a fold they close is followed soon, also the tenth time.
+      const folds = await run(() => 300);
+      folds.click();
+      const closedHeights: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        vi.advanceTimersByTime(2_500);
+        folds.change(() => 100);
+        vi.advanceTimersByTime(2_100);
+        closedHeights.push(folds.now());
+        vi.advanceTimersByTime(2_000);
+        folds.change(() => 300);
+      }
+      folds.dispose();
+
+      expect(legacyHeight).toBe(380);
+      expect(closedHeights).toEqual(Array(10).fill(100));
     } finally {
       vi.useRealTimers();
       G.document = saved.document;

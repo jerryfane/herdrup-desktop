@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jerryfane/herdrup-desktop/internal/bridge"
 	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
@@ -26,8 +27,13 @@ type addGateway struct {
 	conn   MCPConnection
 	posted []mcpApproveMachinePayload
 	// refuse answers an add with this code; lose makes the add and answers 500.
+	// With both, the first add is lost and the next one refused.
 	refuse string
 	lose   bool
+	// onAdd runs before an add is answered, onList after the list is made.
+	onAdd    func()
+	onList   func()
+	listDown bool
 }
 
 func (g *addGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -35,9 +41,20 @@ func (g *addGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer g.mu.Unlock()
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/mcp/connections":
-		_ = json.NewEncoder(w).Encode([]MCPConnection{g.conn})
+		if g.listDown {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		raw, _ := json.Marshal([]MCPConnection{g.conn})
+		if g.onList != nil {
+			g.onList()
+		}
+		_, _ = w.Write(raw)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/mcp/connections/conn-1/machines":
-		if g.refuse != "" {
+		if g.onAdd != nil {
+			g.onAdd()
+		}
+		if g.refuse != "" && (!g.lose || g.posted != nil) {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": g.refuse})
 			return
@@ -206,14 +223,146 @@ func TestMCPConnectionAddMachineRefusedRevokesTheGrant(t *testing.T) {
 
 // The gateway made the change but its answer was lost: the grant is in use.
 func TestMCPConnectionAddMachineKeepsTheGrantOfALostAnswer(t *testing.T) {
+	for name, second := range map[string]string{"both lost": "", "second refused": "rate_limited"} {
+		t.Run(name, func(t *testing.T) {
+			box := addableBox()
+			d, gw, _ := addDesk(t, box)
+			gw.lose, gw.refuse = true, second
+			if err := addBox(d, machineID(addOther)); err != nil {
+				t.Error(err)
+			}
+			if live := liveGrants(box); len(live) != 1 || gw.conn.Machines[1].GrantID != live[0] {
+				t.Fatalf("live %v, gateway has %+v", live, gw.conn.Machines)
+			}
+			if left, _ := d.readMCPAdds(); len(left) != 0 {
+				t.Fatalf("unfinished %+v", left)
+			}
+		})
+	}
+}
+
+// Another device shares the same machine at the same time: its grant ends ours,
+// and undoing ours must leave it, also before the gateway knows it.
+func TestMCPConnectionAddMachineUndoLeavesAnotherDevicesGrant(t *testing.T) {
+	for name, listed := range map[string]bool{"added": true, "being added": false} {
+		t.Run(name, func(t *testing.T) {
+			box := addableBox()
+			d, gw, _ := addDesk(t, box)
+			gw.refuse = "duplicate_host"
+			var theirs herdrapi.ResponseResultMcpGrantCreated
+			gw.onAdd = func() {
+				if err := box.Call(context.Background(), "mcp.grant.create", herdrapi.McpGrantCreateParams{DevicePub: addKey}, &theirs); err != nil {
+					t.Error(err)
+				}
+				if listed {
+					gw.conn.Machines = append(gw.conn.Machines, MCPConnectionMachine{HostID: "host-box", GrantID: theirs.GrantID})
+				}
+			}
+			if err := addBox(d, machineID(addOther)); err == nil || !strings.Contains(err.Error(), "another device") {
+				t.Fatalf("got %v", err)
+			}
+			if live := liveGrants(box); !slices.Equal(live, []string{theirs.GrantID}) {
+				t.Fatalf("live %v, want %s", live, theirs.GrantID)
+			}
+			if left, _ := d.readMCPAdds(); len(left) != 0 {
+				t.Fatalf("unfinished %+v", left)
+			}
+		})
+	}
+}
+
+// Without the gateway's list nobody knows whether the grant is in use: it stays
+// until the list is there.
+func TestMCPConnectionAddMachineUndoWaitsForTheList(t *testing.T) {
 	box := addableBox()
 	d, gw, _ := addDesk(t, box)
-	gw.lose = true
-	if err := addBox(d, machineID(addOther)); err != nil {
+	gw.refuse = "too_many_machines"
+	gw.onAdd = func() { gw.listDown = true }
+	if err := addBox(d, machineID(addOther)); err == nil || !strings.Contains(err.Error(), "Linux Box") {
+		t.Fatalf("got %v", err)
+	}
+	if live := liveGrants(box); len(live) != 1 {
+		t.Fatalf("live %v", live)
+	}
+	gw.listDown = false
+	d.settleMCPAdds()
+	if left, _ := d.readMCPAdds(); len(left) != 0 || len(liveGrants(box)) != 0 {
+		t.Fatalf("unfinished %+v, live %v", left, liveGrants(box))
+	}
+}
+
+// The app stopped after the grant was made, before it knew the grant's ID.
+func TestMCPAddsSettleAfterACrash(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup      func(d *Desk, gw *addGateway, box *fakeMCPTransport)
+		live, left int
+	}{
+		"not in use": {func(*Desk, *addGateway, *fakeMCPTransport) {}, 0, 0},
+		"in use since the grants were listed": {func(_ *Desk, gw *addGateway, box *fakeMCPTransport) {
+			box.onCall = func(method string) {
+				if method == "mcp.grant.list" {
+					gw.mu.Lock()
+					defer gw.mu.Unlock()
+					gw.conn.Machines = append(gw.conn.Machines, MCPConnectionMachine{HostID: "host-box", GrantID: "g-box"})
+				}
+			}
+		}, 1, 0},
+		"the account changed": {func(d *Desk, gw *addGateway, _ *fakeMCPTransport) {
+			gw.onList = func() { _ = d.account.SignOut(context.Background()) }
+		}, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			box := addableBox()
+			box.grants = []herdrapi.McpGrantInfo{{GrantID: "g-box", DevicePub: addKey}}
+			box.activeGrant = map[string]bool{"g-box": true}
+			d, gw, _ := addDesk(t, box)
+			if err := d.writeMCPAdds([]mcpAddRecord{{Account: "acct-1", CID: "conn-1", DevicePub: addKey, Machine: machineID(addOther)}}); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(d, gw, box)
+			d.settleMCPAdds()
+			if left, _ := d.readMCPAdds(); len(left) != tc.left || len(liveGrants(box)) != tc.live {
+				t.Fatalf("unfinished %+v, live %v", left, liveGrants(box))
+			}
+		})
+	}
+}
+
+// The cleanup waits for a slow machine: an add gives up with its caller.
+func TestMCPConnectionAddMachineDoesNotWaitOutTheCleanup(t *testing.T) {
+	box := addableBox()
+	d, _, _ := addDesk(t, box)
+	if err := d.writeMCPAdds([]mcpAddRecord{{Account: "acct-1", CID: "conn-1", DevicePub: addKey, Machine: machineID(addOther)}}); err != nil {
 		t.Fatal(err)
 	}
-	if live := liveGrants(box); len(live) != 1 || gw.conn.Machines[1].GrantID != live[0] {
-		t.Fatalf("live %v, gateway has %+v", live, gw.conn.Machines)
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	box.onCall = func(string) {
+		once.Do(func() { close(asked) })
+		<-answer
+	}
+	settled := make(chan struct{})
+	go func() { d.settleMCPAdds(); close(settled) }()
+	<-asked
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	added := make(chan error, 1)
+	go func() {
+		added <- d.MCPConnectionAddMachines(ctx, "conn-1", "", []MCPConnectSelection{{MachineID: machineID(addOther), Agents: []string{"b1"}}})
+	}()
+	select {
+	case err := <-added:
+		if err == nil || !strings.Contains(err.Error(), "still being finished") {
+			t.Errorf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the add still waits for the cleanup")
+	}
+	close(answer)
+	<-settled
+	// It works once the cleanup is over.
+	if err := addBox(d, machineID(addOther)); err != nil {
+		t.Fatal(err)
 	}
 }
 
