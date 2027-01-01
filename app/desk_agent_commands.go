@@ -29,15 +29,14 @@ func (d *Desk) AgentCommands(ctx context.Context, token string) (*herdrapi.Respo
 	return &list, nil
 }
 
-// RunAgentCommand runs one "/" command, a line the agent's list names.
+// RunAgentCommand runs one "/" command, a line the agent's list names. Leaving
+// the chat doesn't end the wait for its answer: the agent already has it.
 func (d *Desk) RunAgentCommand(ctx context.Context, token, command string) (*herdrapi.ResponseResultAgentCommandRun, error) {
 	v, target, err := d.commandView(token)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := viewRequest(ctx, v.ctx)
-	defer cancel()
-	run, err := v.client.AgentCommandRun(ctx, herdrapi.AgentCommandRunParams{Target: target, Command: command})
+	run, err := v.client.AgentCommandRun(context.WithoutCancel(ctx), herdrapi.AgentCommandRunParams{Target: target, Command: command})
 	if err != nil {
 		return nil, err
 	}

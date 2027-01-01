@@ -3751,7 +3751,10 @@ export const Desk = {
    * all write only to the agent whose menu opened the confirmation.
    */
   runAgentAction: bind<[string, AgentActionOrigin | null, AgentActionCommand], string>("Desk.RunAgentAction", (paneID: string, origin: AgentActionOrigin | null, command: AgentActionCommand) => [paneID, origin, command]),
-  /** RunAgentCommand runs one "/" command, a line the agent's list names. */
+  /**
+   * RunAgentCommand runs one "/" command, a line the agent's list names. Leaving
+   * the chat doesn't end the wait for its answer: the agent already has it.
+   */
   runAgentCommand: bind<[string, string], ResponseResultAgentCommandRun | null>("Desk.RunAgentCommand", (token: string, command: string) => [token, command]),
   /**
    * SaveMachine updates the saved profile without opening a connection. A running

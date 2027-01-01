@@ -18,11 +18,11 @@ const list: CommandList = {
     { name: "model", description: "Switch", kind: "models" },
   ],
   models: [
-    { id: "anthropic/opus", name: "Opus 5.6", provider: "anthropic", provider_name: "Claude", thinking: ["low", "high", "xhigh"] },
-    { id: "openai/gpt", name: "GPT 6", provider: "openai", provider_name: "ChatGPT", thinking: ["low"] },
-    { id: "anthropic/sonnet", name: "Sonnet 5.5", provider: "anthropic", provider_name: "Claude", thinking: [] },
+    { id: "anthropic/claude-opus-5-6", name: "Opus 5.6", provider: "anthropic", provider_name: "Claude", thinking: ["low", "high", "xhigh"] },
+    { id: "openai-codex/gpt-6-sol", name: "GPT 6", provider: "openai", provider_name: "ChatGPT", thinking: ["low"] },
+    { id: "anthropic/claude-sonnet-5-5", name: "Sonnet 5.5", provider: "anthropic", provider_name: "Claude", thinking: [] },
   ],
-  current: { model: "anthropic/opus", thinking: "xhigh" },
+  current: { model: "anthropic/claude-opus-5-6", thinking: "xhigh" },
 };
 const names = (items: { name: string }[]) => items.map(item => item.name);
 const command = (name: string) => list.commands.find(c => c.name === name)!;
@@ -50,7 +50,7 @@ test("typing: names that start with it first, then names and shown texts that ho
 test("models filter by name, provider and id, in omp's order", () => {
   expect(names(findModels(list, ""))).toEqual(["Opus 5.6", "GPT 6", "Sonnet 5.5"]);
   expect(names(findModels(list, "claude"))).toEqual(["Opus 5.6", "Sonnet 5.5"]);
-  expect(slashStep("/model sonnet 5", list)).toMatchObject({ kind: "models", models: [{ id: "anthropic/sonnet" }] });
+  expect(slashStep("/model sonnet 5", list)).toMatchObject({ kind: "models", models: [{ id: "anthropic/claude-sonnet-5-5" }] });
   // No match stays open, to say so.
   expect(slashStep("/model zzz", list)).toMatchObject({ kind: "models", models: [] });
 });

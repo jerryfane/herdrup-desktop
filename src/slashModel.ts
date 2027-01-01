@@ -51,23 +51,30 @@ export function modelName(id: string, list: CommandList): string {
   return list.models.find(model => model.id === id)?.name ?? id.slice(id.indexOf("/") + 1);
 }
 
-/** The items whose name starts with the typed text, then those that hold it anywhere. */
-function search<T>(items: readonly T[], typed: string, name: (item: T) => string, all: (item: T) => string): T[] {
+/** The item typed out in full (one of its exact names), those whose first name starts with the
+ *  typed text, then those that hold it anywhere. */
+function search<T>(items: readonly T[], typed: string, names: (item: T) => string[], all: (item: T) => string): T[] {
   const query = typed.trim().toLowerCase();
   if (query === "") return [...items];
-  const starts = items.filter(item => name(item).toLowerCase().startsWith(query));
-  return [...starts, ...items.filter(item => !starts.includes(item) && all(item).toLowerCase().includes(query))];
+  const rank = (item: T) => {
+    const [first, ...others] = names(item).map(name => name.toLowerCase());
+    if (first === query || others.includes(query)) return 0;
+    return first!.startsWith(query) ? 1 : all(item).toLowerCase().includes(query) ? 2 : 3;
+  };
+  const found: T[][] = [[], [], [], []];
+  for (const item of items) found[rank(item)]!.push(item);
+  return [...found[0]!, ...found[1]!, ...found[2]!];
 }
 
 /** The useful ones in their order, then the rest A to Z; filtered by the typed name. */
 export function findCommands(list: CommandList, typed: string): AgentCommand[] {
   const rank = (command: AgentCommand) => USEFUL_RANK.get(command.name) ?? USEFUL.length;
   const ordered = [...list.commands].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  return search(ordered, typed, command => command.name, command => `${command.name} ${commandText(command)}`);
+  return search(ordered, typed, command => [command.name], command => `${command.name} ${commandText(command)}`);
 }
 
 export function findModels(list: CommandList, typed: string): AgentModel[] {
-  return search(list.models, typed, model => model.name, model => `${model.name} ${model.provider_name} ${model.id}`);
+  return search(list.models, typed, model => [model.name, model.id], model => `${model.name} ${model.provider_name} ${model.id}`);
 }
 
 /** The levels the current model takes, as /effort offers them, with its Off and Auto. Without a
@@ -129,4 +136,12 @@ export function knownCommand(text: string, list: CommandList): AgentCommand | nu
   const line = text.trim();
   const typed = line.length <= MAX_COMMAND ? parseSlash(line) : null;
   return typed && (list.commands.find(command => command.name === typed.name) ?? null);
+}
+
+/** Whether a command of the list has all it takes to run: a model the list holds, a level, the
+ *  free text it can't go without. */
+export function canRun(text: string, command: AgentCommand, list: CommandList): boolean {
+  const rest = parseSlash(text.trim())?.rest?.trim() ?? "";
+  if (command.kind === "models") return list.models.some(model => model.id === rest);
+  return rest !== "" || (command.kind !== "thinking" && !needsMore(command));
 }

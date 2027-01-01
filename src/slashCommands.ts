@@ -5,8 +5,9 @@
 // slashModel.ts.
 import "./slashCommands.css";
 import { errorText, herdrErrorCode } from "./errors";
+import type { DraftSend } from "./composerDraft";
 import { Desk, type AgentCommand } from "./mygo";
-import { chooseCommand, commandText, currentValue, knownCommand, levelName, modelName, parseSlash, slashStep, type CommandList } from "./slashModel";
+import { canRun, chooseCommand, commandText, currentValue, knownCommand, levelName, modelName, parseSlash, slashStep, type CommandList } from "./slashModel";
 
 /** The chat page "/" works in. */
 export interface SlashPage {
@@ -18,8 +19,11 @@ export interface SlashPage {
   offered(): boolean;
   working(): boolean;
   openTerminal(): void;
-  /** Sends the box's text as a normal message. */
+  /** Sends the box's text, as its button does. */
   send(): void;
+  /** Takes a command out of the agent's draft until its run ends, as a send does: one that fails
+   *  puts it back. Null: the draft couldn't be stored, the text stays. */
+  reserve(line: string): DraftSend | null;
   /** The composer's layout, after the list changed height. */
   relayout(): void;
   /** Id of the chat's last row, which a new card follows. */
@@ -52,6 +56,10 @@ function button(cls: string, action: () => void, ...content: (string | Node)[]):
   const node = el("button", cls, ...content); node.type = "button"; node.onclick = action; return node;
 }
 
+/** A second press this soon is a double press: it was meant for what the first one chose, not for
+ *  what took its place under the finger. */
+const DOUBLE_PRESS_MS = 300;
+
 /** The last list of each agent opened since the app started. */
 const known = new Map<string, CommandList>();
 
@@ -69,11 +77,15 @@ export class SlashCommands {
   private dismissed = true;
   /** The command waiting for "This stops the answer", with the box's text it was asked for. */
   private asking: { line: string; text: string } | null = null;
-  private drawn = "";
+  /** What the list was last drawn from; null while it is closed. */
+  private drawn: readonly unknown[] | null = null;
+  private pickedAt = -DOUBLE_PRESS_MS;
+  private runs = 0;
+  /** The last run whose answer told what the agent runs on. */
+  private answered = 0;
   private items: Item[] = [];
   private active = 0;
   private cards: Card[] = [];
-  private cardSeq = 0;
   private readonly life = new AbortController();
 
   constructor(private readonly page: SlashPage) {
@@ -105,17 +117,17 @@ export class SlashCommands {
     if (!parseSlash(text)) this.dismissed = false;
     if (this.asking && (this.asking.text !== text || !this.page.working())) this.asking = null;
     const wanted = offered && !this.dismissed && parseSlash(text) !== null;
-    if (wanted && this.drawn === "") void this.load();
-    const state = wanted ? JSON.stringify([text, this.asking, this.list, this.loading, this.failed]) : "";
-    if (state === this.drawn) return;
+    if (wanted && !this.drawn) void this.load();
+    const state = wanted ? [text, this.asking, this.list, !this.list && this.failed] : null;
+    if (state === this.drawn || (state && this.drawn && state.every((part, i) => part === this.drawn![i]))) return;
     this.drawn = state;
     this.items = [];
     this.drawer.replaceChildren(...(wanted ? this.draw(text) : []));
     this.drawer.hidden = !this.drawer.childElementCount;
     this.page.input.setAttribute("aria-controls", this.drawer.id);
-    this.items.forEach(({ node, choose }, i) => {
+    this.items.forEach(({ node }, i) => {
       node.id = `slash-item-${i}`; if (!(node instanceof HTMLButtonElement)) node.setAttribute("role", "option");
-      node.onclick = choose;
+      node.onclick = () => this.pick(i);
       node.onmousemove = () => this.point(i, false);
     });
     this.point(this.active, true);
@@ -128,7 +140,7 @@ export class SlashCommands {
   submit(): boolean {
     const text = this.page.input.value;
     if (!this.page.offered() || !parseSlash(text.trim())) return false;
-    if (this.items.length) { this.items[this.active]!.choose(); return true; }
+    if (this.items.length) { this.pick(this.active); return true; }
     if (!this.list) {
       // Whether it is a command isn't known yet; without a list it is a message.
       if (this.failed) return false;
@@ -139,6 +151,7 @@ export class SlashCommands {
     }
     const command = knownCommand(text, this.list);
     if (!command) return false;
+    if (!canRun(text, command, this.list)) { this.dismissed = false; this.page.relayout(); return true; }
     this.request(text.trim(), command);
     return true;
   }
@@ -163,6 +176,13 @@ export class SlashCommands {
     this.page.input.focus();
   }
 
+  private pick(index: number) {
+    const now = performance.now();
+    if (now - this.pickedAt < DOUBLE_PRESS_MS) return;
+    this.pickedAt = now;
+    this.items[index]!.choose();
+  }
+
   private dismiss() { this.dismissed = true; this.asking = null; this.page.relayout(); }
 
   /** Writes the box as typing does: its draft is kept and its layout follows. */
@@ -175,8 +195,14 @@ export class SlashCommands {
   private load(): Promise<void> {
     if (!this.loading) {
       this.loading = true; this.failed = "";
+      const answered = this.answered;
       this.reading = Desk.agentCommands(this.page.token).then(list => {
-        if (list) { this.list = list; known.set(this.page.agent, list); }
+        if (!list) return;
+        // A command answered meanwhile: what it says is on is newer than what the list says.
+        const fresh = this.list && answered !== this.answered ? { ...list, current: this.list.current } : list;
+        // The same list stays as drawn, where the reader has scrolled it.
+        if (JSON.stringify(fresh) !== JSON.stringify(this.list)) this.list = fresh;
+        known.set(this.page.agent, fresh);
       }, error => { this.failed = herdrErrorCode(error) === "agent_commands_unavailable" ? "omp didn't give its list." : errorText(error); }).then(() => {
         this.loading = false;
         if (!this.life.signal.aborted) this.page.relayout();
@@ -195,7 +221,7 @@ export class SlashCommands {
     else if (step) this.point((this.active + step + this.items.length) % this.items.length, true);
     else if (event.key === "Tab") { const text = this.items[this.active]!.complete; if (text) this.write(text); }
     // A held Enter must not answer the question it just opened.
-    else if (event.key === "Enter") { if (!event.repeat) this.items[this.active]!.choose(); }
+    else if (event.key === "Enter") { if (!event.repeat) this.pick(this.active); }
     else return;
     event.preventDefault(); event.stopImmediatePropagation();
   }
@@ -292,21 +318,31 @@ export class SlashCommands {
   }
 
   private run(line: string) {
-    const list = this.list!, working = this.page.working();
-    const node = el("div", "slash-card"); node.dataset.id = `slash:${++this.cardSeq}`; node.setAttribute("role", "status");
+    const send = this.page.reserve(line);
+    if (!send) return;
+    const list = this.list!, working = this.page.working(), turn = ++this.runs;
+    const node = el("div", "slash-card"); node.dataset.id = `slash:${turn}`; node.setAttribute("role", "status");
     this.cards.push({ node, after: this.page.lastRow() });
     const show = (...content: (string | Node)[]) => { node.replaceChildren(...content); if (!this.life.signal.aborted) this.page.showCard(); };
     const answer = (text: string, terminal = false) => show(el("div", "slash-result",
       el("div", "slash-output", text), el("small", "", line),
       ...(terminal ? [button("slash-button", () => this.page.openTerminal(), icon("terminal"), "Open in Terminal")] : [])));
-    this.write("");
+    /** It didn't run: its text is back, and its list stays closed over the reason. */
+    const failed = (text: string, terminal = false) => {
+      if (this.page.input.value === line && !this.life.signal.aborted) this.dismiss();
+      answer(text, terminal);
+    };
     answer("Running…");
-    void Desk.runAgentCommand(this.page.token, line).then(run => {
-      if (!run) return;
+    void send.dispatch(text => Desk.runAgentCommand(this.page.token, text)).then(outcome => {
+      if (!outcome.sent) { failed("That didn't run: the draft couldn't be saved."); return; }
+      const run = outcome.value!;
+      if (turn > this.answered) {
+        this.answered = turn;
+        this.list = { ...this.list!, current: { ...this.list!.current, ...run.current } };
+        known.set(this.page.agent, this.list);
+      }
       // A model or a level that is on now says so in a line of its own.
       const kind = list.commands.find(command => line.startsWith(`/${command.name} `))?.kind, value = line.slice(line.indexOf(" ") + 1);
-      this.list = { ...this.list!, current: { ...this.list!.current, ...run.current } };
-      known.set(this.page.agent, this.list);
       const on = run.status === "done" && (kind === "models" && run.current.model === value ? modelName(value, list)
         : kind === "thinking" && run.current.thinking === value ? levelName(value) : "");
       if (on) show(el("div", "slash-note", icon("tick"), el("span", "", el("b", "", on), kind === "models" ? (working ? " takes over from the next step" : " answers from now on") : (working ? " thinking from the next step" : " thinking from now on"))));
@@ -314,10 +350,8 @@ export class SlashCommands {
       else answer(run.output || (run.status === "done" ? "Done." : "omp has it, but hasn't answered yet."));
     }, error => {
       const code = herdrErrorCode(error);
-      if (code === "agent_not_ready") {
-        answer("Nothing was run: something is open in the terminal, or has text typed in it.", true);
-        if (this.page.input.value === "" && !this.life.signal.aborted) { this.dismissed = true; this.write(line); }
-      } else answer(code ? `That didn't run: ${errorText(error)}` : `No answer came back; it may have run. ${errorText(error)}`);
+      if (code === "agent_not_ready") failed("Nothing was run: something is open in the terminal, or has text typed in it.", true);
+      else failed(code && code !== "timeout" ? `That didn't run: ${errorText(error)}` : `No answer came back; it may have run. ${errorText(error)}`);
     });
   }
 }

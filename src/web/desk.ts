@@ -1862,9 +1862,10 @@ export function createGuestDesk(env: DeskEnv) {
    return v.active.client.call<ResponseResultAgentCommands>("agent.commands.list", { target: viewTarget(v) }, "agent_commands", "agent_commands", within(v));
   },
 
+  // Not bound to the view: leaving the chat doesn't stop a command the agent already has.
   async runAgentCommand(token: string, command: string) {
    const v = commandView(token);
-   return v.active.client.call<ResponseResultAgentCommandRun>("agent.commands.run", { target: viewTarget(v), command }, "agent_command_run", "agent_commands", within(v));
+   return v.active.client.call<ResponseResultAgentCommandRun>("agent.commands.run", { target: viewTarget(v), command }, "agent_command_run", "agent_commands");
   },
 
   async reviewTranscript(token: string, review: string, topic: string, after: string, before: string, heldFrom: string): Promise<string> {

@@ -4255,6 +4255,13 @@ class Detail {
     working: () => this.agentWorking(),
     openTerminal: () => { void this.chooseMode("terminal"); },
     send: () => { void this.sendPrompt(); },
+    reserve: line => {
+     this.input.value = line; this.saveDraft();
+     const send = this.draft.reserve(line);
+     if (send.outcome === "reserved") return send;
+     this.composerNote("Couldn't save the draft; not run.", "send");
+     return null;
+    },
     relayout: () => this.relayout(),
     lastRow: () => this.chatRows().at(-1)?.id ?? "",
     showCard: () => { if (this.mode === "chat") { this.chatFollowing = true; this.drawChat(); } },
