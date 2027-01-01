@@ -117,8 +117,9 @@ export function sharePeople(guests: readonly Guest[]): { people: Person[]; ungro
 
 type SharedChats = { machine: Machine; people: Person[]; ungrouped: Guest[]; invites: Invite[] }[];
 /** Groups all shares by the person's name. A connection no share is known for (untied) counts only
- *  under a name something else is shared with: it may be the owner's own app. */
-function sharersByName(machines: SharedChats, links: readonly SharedLink[]): Sharer[] {
+ *  under a name something else is shared with: it may be the owner's own app. complete: every
+ *  machine answered, so a chat link that isn't listed was opened. */
+function sharersByName(machines: SharedChats, links: readonly SharedLink[], complete: boolean): Sharer[] {
   const sharers = new Map<string, Sharer>();
   const of = (name: string) => {
     let sharer = sharers.get(name);
@@ -137,7 +138,7 @@ function sharersByName(machines: SharedChats, links: readonly SharedLink[]): Sha
     of(invite.name).unopened.push({ chat: { machine, invite }, app, createdMs: invite.created_ms ?? 0,
       text: `Link not opened${link && !app ? " in the browser" : ""} yet${expires(invite.expires_ms)}` });
   }
-  for (const app of waiting.values()) of(app.name).unopened.push({ app, createdMs: app.createdMs, text: `Link not opened${app.guestInviteId ? " in an AI app" : ""} yet${expires(app.expiresMs)}` });
+  for (const app of waiting.values()) of(app.name).unopened.push({ app, createdMs: app.createdMs, text: `Link not opened${app.guestInviteId ? " in an AI app" : ""} yet${expires(app.expiresMs)}${app.guestInviteId && !complete ? ". Its chat part couldn't be checked" : ""}` });
   const connected = links.filter(link => !link.open);
   for (const link of [...connected.filter(link => link.known), ...connected.filter(link => !link.known)]) {
     if (!link.known && !sharers.has(link.name)) continue;
@@ -296,21 +297,24 @@ export class GuestSettings {
     // meanwhile).
     this.closeMenu?.();
     const token = this.token, at = ++this.generation;
-    if (deskOffers("sharedLinks", "stopSharedLink")) void this.loadLinks(token, at);
-    const results = await Promise.all(this.machines.map(async machine => {
+    const chats = Promise.all(this.machines.map(async machine => {
       try { return { ...JSON.parse(await Desk.settingsGuestMachine(token, machine.alias)), machine } as Result; }
       catch (error) { return { machine, error: errorText(error) } as Result; }
     }));
+    if (deskOffers("sharedLinks", "stopSharedLink")) void this.loadLinks(token, at, chats);
+    const results = await chats;
     if (token !== this.token || at !== this.generation) return;
     this.results = results; this.loaded = true; this.render();
   }
-  private async loadLinks(token: string, at: number) {
+  private async loadLinks(token: string, at: number, chats: Promise<unknown>) {
     const current = () => token === this.token && at === this.generation;
     let links = this.links, failure = "";
     try { links = await Desk.sharedLinks(); } catch (error) { failure = errorText(error); }
     if (!current()) return;
     this.links = links; this.linksError = failure; this.linksLoaded = true; this.render();
     let changed = false;
+    await chats; // who is listed depends on them
+    if (!current()) return;
     await Promise.all(this.sharers().flatMap(sharer => sharer.apps).map(async link => {
       try {
         const states = await Desk.mcpConnectionEditState(link.machines);
@@ -328,11 +332,15 @@ export class GuestSettings {
     const machines = link.machines.map(machine => machine.machine_label).filter(Boolean).join(", ");
     return (this.agentsOf(link).join(", ") || `${count} agent${count === 1 ? "" : "s"}`) + (machines ? ` on ${machines}` : "");
   }
+  /** The machines whose shared access couldn't be read; an older one without sharing has none. */
+  private failures() { return this.results.filter(result => result.error && (!result.machine.alias || !result.missingFeature)); }
   private sharers() {
+    // Without the chats a link's state is wrong, and ending it would leave its chat part out.
+    if (!this.loaded) return [];
     const now = Date.now();
     return sharersByName(this.results.map(({ machine, listing }) => ({ machine, ...sharePeople(listing?.guests ?? []),
       invites: (listing?.invites ?? []).filter(invite => !invite.used_by && (invite.expires_ms === undefined || invite.expires_ms > now)) })),
-    this.links.filter(link => !link.open || !link.expiresMs || link.expiresMs > now));
+    this.links.filter(link => !link.open || !link.expiresMs || link.expiresMs > now), !this.failures().length);
   }
   /** machine null: a change of the person's name or of an AI app part, on no one machine. */
   private key(machine: Machine | null, id: string) { return JSON.stringify([this.token, machine && machine.alias, id]); }
@@ -342,7 +350,7 @@ export class GuestSettings {
     this.closeMenu?.(); this.deviceControls.clear();
     const sharers = this.sharers(), people = sharers.filter(hasAccess).sort((a, b) => (b.lastUsedMs ?? 0) - (a.lastUsedMs ?? 0));
     const unopened = sharers.filter(sharer => !hasAccess(sharer)).flatMap(({ name, unopened }) => unopened.map(link => ({ name, link }))).sort((a, b) => b.link.createdMs - a.link.createdMs);
-    const failures = this.results.filter(result => result.error && (!result.machine.alias || !result.missingFeature));
+    const failures = this.failures();
     const summary: string[] = [], count = people.length, waiting = `${unopened.length} unopened link${unopened.length === 1 ? "" : "s"}`;
     const allShares = people.flatMap(sharer => [...sharer.chats.flatMap(({ machine, person }) => person.guests.map(guest => ({ machine, guest }))), ...sharer.ungrouped]);
     if (count) summary.push(`${count} ${count === 1 ? "person" : "people"}`);
@@ -421,12 +429,14 @@ export class GuestSettings {
     stop.disabled = !this.linksLoaded || this.revoking.has(this.key(null, "sharer:" + name)); stop.onclick = () => this.confirmStop(sharer);
     this.content.append(stop, note(`Ends everything you share with ${name}.`));
     if (this.linksError) this.content.append(note(`Couldn't load who uses AI apps: ${this.linksError}`));
+    for (const result of this.failures()) this.content.append(note(`${result.machine.label}: ${result.error}`));
     this.playSlide();
   }
   private appRow(sharer: Sharer, link: SharedLink) {
     const row = el("div", "settings-guest-top settings-guest-invite"), lines = el("div", "settings-row-lines");
     lines.append(el("div", "settings-row-label", appName(link)), el("div", "settings-row-subtitle", this.linkDetail(link)),
-      presence(link.lastUsedMs || null, "", link.lastUsedMs ? undefined : "not used yet"));
+      link.recorded ? el("div", "settings-row-subtitle", "Sign in to the HerdrUp account you shared it with to see if it is used.")
+        : presence(link.lastUsedMs || null, "", link.lastUsedMs ? undefined : "not used yet"));
     const remove = button("Remove", () => this.confirm(`Remove ${appName(link)}?`, `${sharer.name} can no longer use ${this.linkDetail(link)} from this AI app.`, "Remove", [], () => {
       void this.act(null, "link:" + link.id, () => this.stopLink(link));
     }));
@@ -548,6 +558,8 @@ export class GuestSettings {
       ...ungrouped.map(({ machine, guest }) => line("Chat", `${agentName(guest)} on ${machine.label}`)),
       ...apps.map(link => untied(link) ? choice(link) : line(appName(link), this.linkDetail(link))),
       ...unopened.map(link => line(link.text, this.unopenedDetail(link))),
+      ...(this.linksError ? [note(`Couldn't check AI apps: ${this.linksError}. Any that aren't listed here keep their access.`)] : []),
+      ...this.failures().map(({ machine, error }) => note(`Couldn't check ${machine.label}: ${error}. Anything shared there that isn't listed here stays shared.`)),
     ];
     this.confirm(`Stop sharing with ${name}?`, `${name} loses all of this right away${own ? ", except what you leave unticked" : ""}, and open sessions close. To come back, ${name} needs a new link.`, "Stop sharing", listed, () => {
       void this.act(null, "sharer:" + name, token => this.tryAll([

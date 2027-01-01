@@ -59,15 +59,21 @@ type shareLinkRecord struct {
 	GuestInviteID string           `json:"guest_invite_id,omitempty"`
 	CreatedMs     int64            `json:"created_ms"`
 	Grants        []shareLinkGrant `json:"grants"`
+	// Abandoned: ended, but the gateway could not be told. The next Shared list
+	// of its account does.
+	Abandoned bool `json:"abandoned,omitempty"`
 }
 
 // SharedLink is the AI app part of one share: a link nobody opened yet (Open),
-// or the connection made from it. Known: made on this computer.
+// or the connection made from it. Known: made on this computer. Recorded: its
+// account is not signed in here, so only this computer's record says it exists
+// and nobody knows whether it was opened.
 type SharedLink struct {
 	ID            string                 `json:"id"`
 	Name          string                 `json:"name"`
 	Open          bool                   `json:"open"`
 	Known         bool                   `json:"known"`
+	Recorded      bool                   `json:"recorded,omitempty"`
 	ClientName    string                 `json:"clientName,omitempty"`
 	Agents        []string               `json:"agents"`
 	Machines      []MCPConnectionMachine `json:"machines"`
@@ -426,16 +432,24 @@ func (d *Desk) createShareGrant(ctx context.Context, machine Machine, target sha
 func (d *Desk) undoShareLink(record shareLinkRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*mcpMachineTimeout)
 	defer cancel()
-	if status, _, err := d.mcpInviteDo(ctx, http.MethodDelete, record.ID, nil); err != nil {
-		log.Printf("share-link: withdraw invite: %v", err)
-	} else if status != http.StatusOK && status != http.StatusNotFound {
-		log.Printf("share-link: withdraw invite: HTTP %d", status)
+	status, _, err := d.mcpInviteDo(ctx, http.MethodDelete, record.ID, nil)
+	withdrawn := err == nil && (status == http.StatusOK || status == http.StatusNotFound)
+	if !withdrawn {
+		log.Printf("share-link: withdraw invite: HTTP %d, %v", status, err)
 	}
 	if len(record.Grants) == 0 {
 		return
 	}
 	if err := d.revokeShareGrants(ctx, record.Grants); err != nil {
 		log.Printf("share-link: undo: %v", err)
+	} else {
+		record.Grants = nil
+	}
+	if !withdrawn || len(record.Grants) > 0 {
+		record.Abandoned = true
+		if err := d.putShareLink(record); err != nil {
+			log.Printf("share-link: remember share to undo: %v", err)
+		}
 		return
 	}
 	if err := d.dropShareLink(record.ID); err != nil {
@@ -481,30 +495,70 @@ func (d *Desk) mcpInviteDo(ctx context.Context, method, id string, body any) (in
 	return status, raw, err
 }
 
-// SharedLinks lists the AI app part of every share: links nobody opened yet and
-// live connections. A connection not made on this computer has Known false; the
-// page can only tell it by its name. It also starts taking away what expired
-// links left on the machines.
+// recordedLinks are the shares made on this computer under an account other
+// than the one signed in ("" for none). The gateway does not list them here,
+// but their grants still give access, and can be ended without it.
+func (d *Desk) recordedLinks(records []shareLinkRecord, accountID string) []SharedLink {
+	out := []SharedLink{}
+	saved, err := d.savedMachines()
+	if err != nil {
+		log.Printf("share-link: machine names: %v", err)
+	}
+	for _, r := range records {
+		if r.Account == accountID || r.Abandoned {
+			continue
+		}
+		machines := make([]MCPConnectionMachine, 0, len(r.Grants))
+		for _, g := range r.Grants {
+			hub, inner, _ := parseMCPMachineID(g.MachineID)
+			label := d.lookupMCPMachineLabel(g.MachineID)
+			if i := slices.IndexFunc(saved, func(m Machine) bool { return machineID(m) == hub }); inner == "" && i >= 0 {
+				label = inviteLabel(saved[i])
+			}
+			machines = append(machines, MCPConnectionMachine{HostID: g.HostID, MachineLabel: label, GrantID: g.GrantID, AgentCount: len(r.Agents)})
+		}
+		out = append(out, SharedLink{ID: r.ID, Name: r.Name, Known: true, Recorded: true, Agents: nonNil(r.Agents),
+			Machines: machines, GuestInviteID: r.GuestInviteID, CreatedMs: r.CreatedMs})
+	}
+	return out
+}
+
+// SharedLinks lists the AI app part of every share: links nobody opened yet,
+// live connections, and what this computer shared under another account or
+// before signing out (Recorded). A connection not made on this computer has
+// Known false; the page can only tell it by its name. It also starts taking
+// away what links that are over left on the machines.
 func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 	session, err := d.account.Current()
 	if err != nil {
 		return nil, err
 	}
-	if session == nil {
-		return []SharedLink{}, nil
-	}
 	records, err := d.shareLinkRecords()
 	if err != nil {
 		return nil, err
 	}
+	// After a restart only the record knows the machines behind others.
+	for _, r := range records {
+		for _, g := range r.Grants {
+			if d.lookupMCPHostMachine(g.HostID) == "" {
+				d.rememberMCPHostMachine(g.HostID, g.MachineID)
+			}
+		}
+	}
+	if session == nil {
+		return d.recordedLinks(records, ""), nil
+	}
 	// Invites before connections: a link opened in between shows up as a
 	// connection, never as missing from both.
 	status, raw, err := d.mcpInviteDo(ctx, http.MethodGet, "", nil)
+	if errors.Is(err, shareReasonSignedOut) { // the sign-in was ended elsewhere
+		return d.recordedLinks(records, ""), nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	if status == http.StatusNotFound {
-		return []SharedLink{}, nil // a gateway from before invites
+		return d.recordedLinks(records, session.AccountID), nil // a gateway from before invites
 	}
 	if status != http.StatusOK {
 		return nil, mcpGatewayError(status, raw)
@@ -526,20 +580,16 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 
 	byID := make(map[string]shareLinkRecord, len(records))
 	for _, r := range records {
-		if r.Account != session.AccountID {
-			continue
-		}
-		byID[r.ID] = r
-		// After a restart only the record knows the machines behind others.
-		for _, g := range r.Grants {
-			if d.lookupMCPHostMachine(g.HostID) == "" {
-				d.rememberMCPHostMachine(g.HostID, g.MachineID)
-			}
+		if r.Account == session.AccountID {
+			byID[r.ID] = r
 		}
 	}
 	out := make([]SharedLink, 0, len(invites)+len(connections))
 	add := func(l SharedLink) {
 		r, known := byID[l.ID]
+		if r.Abandoned && len(r.Grants) == 0 {
+			return // gives nothing any more
+		}
 		if known {
 			l.Name = r.Name // the connection can be renamed under AI apps
 		}
@@ -568,7 +618,7 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 	}
 	settled := time.Now().Add(-shareLinkSettle).UnixMilli()
 	for id, r := range byID {
-		if !listed[id] && r.CreatedMs < settled {
+		if r.Abandoned || !listed[id] && r.CreatedMs < settled {
 			over = append(over, MCPConnection{CID: id})
 		}
 	}
@@ -578,7 +628,7 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 			d.cleanShareLinks(over)
 		}()
 	}
-	return out, nil
+	return append(out, d.recordedLinks(records, session.AccountID)...), nil
 }
 
 // cleanShareLinks revokes the grants of shares that are over. The grants have
@@ -588,7 +638,7 @@ func (d *Desk) cleanShareLinks(over []MCPConnection) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	for _, c := range over {
-		if err := d.endSharedLink(ctx, c.CID, c.Machines); err != nil {
+		if err := d.StopSharedLink(ctx, c.CID, c.Machines); err != nil {
 			log.Printf("share-link: clean up %s: %v", c.CID, err)
 		}
 	}
@@ -597,12 +647,29 @@ func (d *Desk) cleanShareLinks(over []MCPConnection) {
 // StopSharedLink ends the AI app part of one share, opened or not: the link is
 // withdrawn first so that nobody opens it meanwhile, then its grants are
 // revoked and the connection made from it is removed. The entry stays listed
-// when a machine cannot be reached, so it can be tried again.
+// when a machine cannot be reached, so it can be tried again. Without the
+// share's account its grants alone are revoked: nobody can use an agent with
+// what is left, and the gateway is told when that account is signed in again.
 func (d *Desk) StopSharedLink(ctx context.Context, id string, machines []MCPConnectionMachine) error {
 	if !mcpIDPattern.MatchString(id) {
 		return errors.New("invalid share ID")
 	}
+	session, err := d.account.Current()
+	if err != nil {
+		return err
+	}
+	records, err := d.shareLinkRecords()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(records, func(r shareLinkRecord) bool { return r.ID == id })
+	if i >= 0 && (session == nil || session.AccountID != records[i].Account) {
+		return d.endRecordedLink(ctx, records[i])
+	}
 	status, raw, err := d.mcpInviteDo(ctx, http.MethodDelete, id, nil)
+	if i >= 0 && errors.Is(err, shareReasonSignedOut) {
+		return d.endRecordedLink(ctx, records[i])
+	}
 	if err != nil {
 		return err
 	}
@@ -610,6 +677,14 @@ func (d *Desk) StopSharedLink(ctx context.Context, id string, machines []MCPConn
 		return mcpGatewayError(status, raw)
 	}
 	return d.endSharedLink(ctx, id, machines)
+}
+
+func (d *Desk) endRecordedLink(ctx context.Context, record shareLinkRecord) error {
+	if err := d.revokeShareGrants(ctx, record.Grants); err != nil {
+		return fmt.Errorf("couldn't take the access away on %w", err)
+	}
+	record.Grants, record.Abandoned = nil, true
+	return d.putShareLink(record)
 }
 
 func (d *Desk) endSharedLink(ctx context.Context, id string, machines []MCPConnectionMachine) error {

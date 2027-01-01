@@ -2339,13 +2339,16 @@ export interface SessionPill {
 
 /**
  * SharedLink is the AI app part of one share: a link nobody opened yet (Open),
- * or the connection made from it. Known: made on this computer.
+ * or the connection made from it. Known: made on this computer. Recorded: its
+ * account is not signed in here, so only this computer's record says it exists
+ * and nobody knows whether it was opened.
  */
 export interface SharedLink {
   id: string;
   name: string;
   open: boolean;
   known: boolean;
+  recorded?: boolean;
   clientName?: string;
   agents: string[];
   machines: MCPConnectionMachine[];
@@ -3805,10 +3808,11 @@ export const Desk = {
    */
   sharedConnections: bind<[], Access[]>("Desk.SharedConnections", () => []),
   /**
-   * SharedLinks lists the AI app part of every share: links nobody opened yet and
-   * live connections. A connection not made on this computer has Known false; the
-   * page can only tell it by its name. It also starts taking away what expired
-   * links left on the machines.
+   * SharedLinks lists the AI app part of every share: links nobody opened yet,
+   * live connections, and what this computer shared under another account or
+   * before signing out (Recorded). A connection not made on this computer has
+   * Known false; the page can only tell it by its name. It also starts taking
+   * away what links that are over left on the machines.
    */
   sharedLinks: bind<[], SharedLink[]>("Desk.SharedLinks", () => []),
   /** SiteBrowserBack navigates back in an embedded native browser tab. */
@@ -3904,7 +3908,9 @@ export const Desk = {
    * StopSharedLink ends the AI app part of one share, opened or not: the link is
    * withdrawn first so that nobody opens it meanwhile, then its grants are
    * revoked and the connection made from it is removed. The entry stays listed
-   * when a machine cannot be reached, so it can be tried again.
+   * when a machine cannot be reached, so it can be tried again. Without the
+   * share's account its grants alone are revoked: nobody can use an agent with
+   * what is left, and the gateway is told when that account is signed in again.
    */
   stopSharedLink: bind<[string, MCPConnectionMachine[]], void>("Desk.StopSharedLink", (id: string, machines: MCPConnectionMachine[]) => [id, machines]),
   stopTerminal: bind<[string, string], void>("Desk.StopTerminal", (token: string, streamID: string) => [token, streamID]),

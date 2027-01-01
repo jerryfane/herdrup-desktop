@@ -649,6 +649,45 @@ test("one row per name: chat and AI apps together, an unopened link once for its
   });
 });
 
+// #1799 review: links that arrived before the chats showed Cancel link, which then ended only the AI app part.
+test("nothing shows, or can be ended, before the chats are known too", async () => {
+  const gate = Promise.withResolvers<void>();
+  await withPage({ guests: [], invites: [invite("i1", "zoe")], links: [link("l1", "zoe", { open: true, guestInviteId: "i1", expiresMs: expires })] }, async ({ root, calls }) => {
+    expect(root.textContent).toContain("Loading…");
+    expect(root.textContent).not.toContain("zoe");
+    gate.resolve();
+    await settle();
+    expect(root.textContent).toContain("Link not opened yet, expires 5 Mar");
+    click(root.button("Cancel link for zoe"));
+    await settle();
+    expect(calls.map(c => c.method)).toEqual(["stopSharedLink", "revokeGuestAccess"]);
+  }, { settingsGuestMachine: () => gate.promise });
+});
+
+test("with a machine that didn't answer, a link and Stop sharing say what couldn't be checked", async () => {
+  const links = [link("l1", "zoe", { open: true, guestInviteId: "i1", expiresMs: expires }), link("c1", "Nike", { clientName: "Claude", guestInviteId: "i2" })];
+  await withPage({ guests: [], error: "box is offline", links }, async ({ root, body }) => {
+    expect(root.textContent).toContain("Link not opened in an AI app yet, expires 5 Mar. Its chat part couldn't be checked");
+    click(root.having("settings-guest-open")[0]!);
+    expect(root.textContent).toContain("hetzner: box is offline");
+    click(root.button("Stop sharing"));
+    expect(body.having("settings-guest-confirm")[0]!.textContent).toContain("Couldn't check hetzner: box is offline. Anything shared there that isn't listed here stays shared.");
+  });
+});
+
+test("an AI app shared under an account not signed in here is listed and ended, and its use isn't made up", async () => {
+  const links = [link("c1", "Nike", { recorded: true, guestInviteId: "used" })];
+  await withPage({ guests: [nike("nike-1", "enyo", 800_000)], links }, async ({ root, body, calls }) => {
+    click(root.having("settings-guest-open")[0]!);
+    expect(root.textContent).toContain("Sign in to the HerdrUp account you shared it with to see if it is used.");
+    expect(root.textContent).not.toContain("not used yet");
+    click(root.button("Stop sharing"));
+    click(body.having("settings-guest-confirm")[0]!.button("Stop sharing"));
+    await settle(); await settle();
+    expect(calls.map(c => c.method)).toEqual(["stopSharedLink", "revokeGuestPerson"]);
+  });
+});
+
 test("an AI app connected elsewhere shows only under a name something is shared with", async () => {
   const links = [link("own", "My laptop", { known: false }), link("far", "Nike", { known: false, clientName: "ChatGPT", agents: [] })];
   await withPage({ guests: [nike("nike-1", "enyo", 800_000)], links }, async ({ root }) => {

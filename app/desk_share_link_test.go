@@ -28,14 +28,15 @@ const (
 
 // shareGateway is the gateway's invites and connections, as McpGateway answers.
 type shareGateway struct {
-	mu          sync.Mutex
-	calls       []string
-	finish      map[string]any // the PUT body
-	postStatus  int
-	postError   string
-	putStatus   int
-	invites     []map[string]any
-	connections []map[string]any
+	mu           sync.Mutex
+	calls        []string
+	finish       map[string]any // the PUT body
+	postStatus   int
+	postError    string
+	putStatus    int
+	deleteStatus int
+	invites      []map[string]any
+	connections  []map[string]any
 }
 
 func (g *shareGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +62,12 @@ func (g *shareGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(200, map[string]any{"ok": true, "expires_ms": 2})
+	case "DELETE /v1/mcp/invites/" + testInviteID:
+		if g.deleteStatus != 0 {
+			reply(g.deleteStatus, map[string]any{"error": "down"})
+			return
+		}
+		reply(200, map[string]any{"ok": true})
 	case "GET /v1/mcp/invites":
 		reply(200, nonNilMaps(g.invites))
 	case "GET /v1/mcp/connections":
@@ -413,6 +420,83 @@ func TestStopSharedLinkWithdrawsFirstAndKeepsWhatFailed(t *testing.T) {
 	}
 }
 
+// A share outlives the sign-in it was made with: signed out, or under another
+// account, it is still listed and still ended on its machine. The gateway is
+// told once its account is back, and the share is not listed again.
+func TestSharesOfAnAccountNotSignedInAreListedAndEnded(t *testing.T) {
+	for name, signOut := range map[string]bool{"signed out": true, "another account": false} {
+		t.Run(name, func(t *testing.T) {
+			f := setupShare(t)
+			d := f.desk
+			if _, err := f.share(t); err != nil {
+				t.Fatal(err)
+			}
+			if signOut {
+				_ = d.account.SignOut(context.Background())
+			} else {
+				r := f.records(t)[0]
+				r.Account = "acct-2"
+				if err := d.putShareLink(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			links, err := d.SharedLinks(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(links) != 1 || links[0].Name != "Taylor" || !links[0].Known || !links[0].Recorded || links[0].Open || len(links[0].Machines) != 1 || links[0].Machines[0].MachineLabel == "" {
+				t.Fatalf("links %+v", links)
+			}
+
+			f.mcp.revokeErr = io.ErrUnexpectedEOF
+			if err := d.StopSharedLink(context.Background(), testInviteID, links[0].Machines); err == nil {
+				t.Fatal("a grant that could not be revoked was reported as stopped")
+			}
+			if links, _ = d.SharedLinks(context.Background()); len(links) != 1 {
+				t.Fatalf("what is still shared is no longer listed: %+v", links)
+			}
+			f.mcp.revokeErr = nil
+			if err := d.StopSharedLink(context.Background(), testInviteID, links[0].Machines); err != nil {
+				t.Fatal(err)
+			}
+			if f.grantsLeft() != 0 || f.gateway.called("DELETE /v1/mcp/invites/"+testInviteID) {
+				t.Fatalf("%d grants left, calls %v", f.grantsLeft(), f.gateway.calls)
+			}
+			if links, _ = d.SharedLinks(context.Background()); len(links) != 0 {
+				t.Fatalf("a stopped share is listed: %+v", links)
+			}
+		})
+	}
+}
+
+// Ended while its account was signed out, or given up while the gateway was
+// down: the link is withdrawn with the next list, and is not shown meanwhile.
+func TestAnEndedShareIsWithdrawnWithTheNextList(t *testing.T) {
+	f := setupShare(t)
+	f.guestErr = true
+	f.gateway.deleteStatus = 503
+	if _, err := f.share(t); err == nil {
+		t.Fatal("a share without a chat invite succeeded")
+	}
+	if f.grantsLeft() != 0 || len(f.records(t)) != 1 {
+		t.Fatalf("%d grants left, records %v", f.grantsLeft(), f.records(t))
+	}
+	f.gateway.deleteStatus = 0
+	f.gateway.calls = nil
+	f.gateway.invites = []map[string]any{{"invite_id": testInviteID, "label": "Taylor", "from": "Sam", "machines": []any{}, "created_ms": 5, "expires_ms": 9}}
+	links, err := f.desk.SharedLinks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 0 {
+		t.Fatalf("an ended share is listed: %+v", links)
+	}
+	waitFor(t, "the withdrawal", func() bool { return !f.desk.shareLinksCleaning.Load() && len(f.records(t)) == 0 })
+	if !f.gateway.called("DELETE /v1/mcp/invites/" + testInviteID) {
+		t.Fatalf("calls %v", f.gateway.calls)
+	}
+}
+
 func TestSharedLinksTellSharesFromOtherConnections(t *testing.T) {
 	f := setupShare(t)
 	if _, err := f.share(t); err != nil {
@@ -458,7 +542,7 @@ func TestSharedLinksCleanUpAfterExpiredLinks(t *testing.T) {
 	for _, r := range []shareLinkRecord{
 		{ID: "orphan", Account: "acct-1", CreatedMs: hourAgo, Grants: []shareLinkGrant{{HostID: "host-a", GrantID: "g-orphan", MachineID: id}}},
 		{ID: "fresh", Account: "acct-1", CreatedMs: time.Now().UnixMilli(), Grants: []shareLinkGrant{{HostID: "host-a", GrantID: "g-fresh", MachineID: id}}},
-		{ID: "other", Account: "acct-2", CreatedMs: hourAgo, Grants: []shareLinkGrant{{HostID: "host-a", GrantID: "g-other", MachineID: id}}},
+		{ID: "other", Account: "acct-2", CreatedMs: hourAgo, Abandoned: true, Grants: []shareLinkGrant{{HostID: "host-a", GrantID: "g-other", MachineID: id}}},
 	} {
 		if err := d.putShareLink(r); err != nil {
 			t.Fatal(err)
