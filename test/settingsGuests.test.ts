@@ -71,7 +71,7 @@ type Calls = { method: string; args: unknown[] }[];
  *  answers.settingsGuestList (default: at once; reads names them in order); every write is
  *  recorded, then answered as answers says (default: done). Put back afterwards. */
 type Answer = (...args: unknown[]) => Promise<void>;
-async function withPage(listing: { guests: Guest[]; invites?: unknown[]; listedInvites?: unknown[]; links?: SharedLink[]; entries?: unknown[]; error?: string; listed?: unknown }, run: (page: { card: GuestSettings; root: FakeElement; body: FakeElement; calls: Calls; reads: string[]; titles: (string | null)[]; summary: string[]; reported: unknown[] }) => Promise<void>, answers: Record<string, Answer> = {}) {
+async function withPage(listing: { guests: Guest[]; invites?: unknown[]; listedInvites?: unknown[]; links?: SharedLink[]; signedOut?: boolean; onPi?: Guest[]; entries?: unknown[]; error?: string; listed?: unknown }, run: (page: { card: GuestSettings; root: FakeElement; body: FakeElement; calls: Calls; reads: string[]; titles: (string | null)[]; summary: string[]; reported: unknown[] }) => Promise<void>, answers: Record<string, Answer> = {}) {
   const names = ["settingsGuestMachine", "settingsGuestList", "revokeGuestPerson", "removeGuestDevice", "revokeGuestAccess", "setGuestGramSharing", "sharedLinks", "stopSharedLink", "mcpConnectionEditState"] as const;
   const saved = { document: Reflect.get(globalThis, "document"), localStorage: Reflect.get(globalThis, "localStorage"), innerWidth: Reflect.get(globalThis, "innerWidth"), innerHeight: Reflect.get(globalThis, "innerHeight"),
     addEventListener: Reflect.get(globalThis, "addEventListener"), removeEventListener: Reflect.get(globalThis, "removeEventListener"), HTMLElement: Reflect.get(globalThis, "HTMLElement"), desk: Object.fromEntries(names.map(n => [n, Desk[n]])) };
@@ -89,7 +89,7 @@ async function withPage(listing: { guests: Guest[]; invites?: unknown[]; listedI
         await answers.settingsGuestMachine?.(token, machine);
         // A guest.list that failed comes as Go's SettingsGuestMachine says it: no listing, its error.
         if (machine === "" && listing.error) return JSON.stringify({ error: listing.error, entries: null });
-        return JSON.stringify(machine === "" ? { listing: { guests: listing.guests, invites: listing.invites ?? [] }, entries: listing.entries ?? [] } : { listing: { guests: [], invites: [] }, entries: [] });
+        return JSON.stringify(machine === "" ? { listing: { guests: listing.guests, invites: listing.invites ?? [] }, entries: listing.entries ?? [] } : { listing: { guests: machine === "pi" ? listing.onPi ?? [] : [], invites: [] }, entries: [] });
       },
       // guest.list alone: one that failed throws; listed (when set) answers as its guests, whatever
       // their shape.
@@ -100,12 +100,12 @@ async function withPage(listing: { guests: Guest[]; invites?: unknown[]; listedI
         return JSON.stringify({ guests: machine !== "" ? [] : "listed" in listing ? listing.listed : listing.guests, invites: machine !== "" ? [] : listing.listedInvites ?? listing.invites ?? [] });
       },
       revokeGuestPerson: record("revokeGuestPerson"), removeGuestDevice: record("removeGuestDevice"), revokeGuestAccess: record("revokeGuestAccess"), setGuestGramSharing: record("setGuestGramSharing"),
-      sharedLinks: async () => { await answers.sharedLinks?.(); return listing.links ?? []; }, stopSharedLink: record("stopSharedLink"), mcpConnectionEditState: async () => [],
+      sharedLinks: async () => { await answers.sharedLinks?.(); return { links: listing.links ?? [], signedIn: !listing.signedOut }; }, stopSharedLink: record("stopSharedLink"), mcpConnectionEditState: async () => [],
     });
     const titles: (string | null)[] = [], summary: string[] = [], reported: unknown[] = [];
     const glyph = (name: string) => { const g = new FakeElement("span"); g.className = "glyph"; g.dataset.symbol = name; return g as unknown as HTMLElement; };
     const card = new GuestSettings(error => { reported.push(error); }, value => summary.push(value), glyph, title => titles.push(title));
-    card.setMachines("hetzner", [], []);
+    card.setMachines("hetzner", [], [], "");
     card.setScope("tok");
     await settle();
     await run({ card, root: card.root as unknown as FakeElement, body, calls, reads, titles, summary, reported });
@@ -715,7 +715,7 @@ test("while a machine just added hasn't answered, nothing can be stopped or canc
   await withPage({ guests: [nike("nike-1", "enyo", 800_000)], links }, async ({ card, root, body, calls, reported }) => {
     click(root.having("settings-guest-open")[0]!);
     click(root.button("Stop sharing"));
-    card.setMachines("hetzner", [], [{ alias: "pi", label: "pi" } as never]);
+    card.setMachines("hetzner", [], [{ alias: "pi", label: "pi" } as never], "");
     click(body.having("settings-guest-confirm")[0]!.button("Stop sharing")); await settle();
     expect(calls).toEqual([]);
     expect((reported[0] as Error).message).toContain("Nothing was stopped");
@@ -727,6 +727,47 @@ test("while a machine just added hasn't answered, nothing can be stopped or canc
     expect(root.button("Cancel link for zoe").disabled).toBe(false);
     expect(root.textContent).not.toContain("couldn't be checked");
   }, { settingsGuestMachine: async (_token, alias) => { if (alias === "pi") await gate.promise; } });
+});
+
+// #1799 third review.
+test("a share that appears while the Stop sharing dialog is open is listed and asked about first", async () => {
+  await withPage({ guests: [], links: [link("c1", "Nike", { clientName: "Claude" })], onPi: [nike("nike-2", "beta", 800_000)] }, async ({ card, root, body, calls, reported }) => {
+    click(root.having("settings-guest-open")[0]!);
+    click(root.button("Stop sharing"));
+    card.setMachines("hetzner", [], [{ alias: "pi", label: "pi" } as never], ""); await settle();
+    click(body.having("settings-guest-confirm")[0]!.button("Stop sharing")); await settle();
+    expect(calls).toEqual([]);
+    const again = body.having("settings-guest-confirm")[0]!;
+    expect(again.textContent).toContain("This list just changed.");
+    expect(again.textContent).toContain("beta on pi");
+    click(again.button("Stop sharing")); await settle();
+    expect(calls.map(c => c.method)).toEqual(["stopSharedLink", "revokeGuestPerson"]);
+    expect(reported).toEqual([]);
+  });
+});
+
+test("until the machine list has loaded nothing can be ended, and a list that failed to load is named", async () => {
+  await withPage({ guests: [], links: [link("l1", "zoe", { open: true, guestInviteId: "on-pi", expiresMs: expires })] }, async ({ card, root }) => {
+    card.setMachines("hetzner", [], [], null);
+    expect(root.button("Cancel link for zoe").disabled).toBe(true);
+    expect(root.textContent).toContain("Its chat part couldn't be checked");
+    card.setMachines("hetzner", [], [], "no answer");
+    expect(root.button("Cancel link for zoe").disabled).toBe(false);
+    expect(root.textContent).toContain("other machines: no answer");
+    expect(root.textContent).toContain("Its chat part couldn't be checked");
+  });
+});
+
+test("signed out, the page and Stop sharing say that AI apps of another computer are not shown", async () => {
+  await withPage({ guests: [nike("nike-1", "enyo", 800_000)], signedOut: true }, async ({ root, body }) => {
+    const missing = "Sign in to HerdrUp to see AI apps shared from another computer.";
+    expect(root.textContent).toContain(missing);
+    click(root.having("settings-guest-open")[0]!);
+    expect(root.textContent).toContain(missing);
+    click(root.button("Stop sharing"));
+    expect(body.having("settings-guest-confirm")[0]!.textContent).toContain(missing + " Any that aren't listed here keep their access.");
+  });
+  await withPage({ guests: [], signedOut: true }, async ({ root }) => { expect(root.textContent).not.toContain("Sign in to HerdrUp"); });
 });
 
 test("Cancel link on a link shared under an account not signed in here ends its AI app part too", async () => {

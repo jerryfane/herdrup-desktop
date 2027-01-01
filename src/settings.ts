@@ -126,6 +126,8 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
   let latencyTimer: number | undefined;
   let state: ConnState | null = null, board: BoardUpdate | null = null, machine: Machine | null = null, share: ShareSettings | null = null;
   let statuses: SavedMachineStatus[] = [], peers: PeerSummary[] = [], federationError = "";
+  /** Why the machine list may lack one: null while it is loading, "" when it is whole. */
+  let machinesProblem: string | null = null;
   let machineNameNodes: HTMLElement[] = [], connectionNodes: HTMLElement[] = [];
   /** Settings → Machines' Access in a browser (admittedAccess), kept current as the link goes: its
    *  row, the value it shows, and its group (hidden with nothing in it). null on any other page. */
@@ -234,7 +236,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       if (at !== generation || !visible) { void Desk.closeSettings(token); return; }
       const host = offers();
       if (host.accounts) accounts.setScope(token);
-      if (host.sharedAccess) { guests.setMachines(name(), statuses, peers); guests.setScope(token); }
+      if (host.sharedAccess) { guests.setMachines(name(), statuses, peers, machinesProblem); guests.setScope(token); }
       if (host.serverUpdate) updates.setScope(token, name());
       const version = await Desk.settingsMachineVersion(token);
       if (at !== generation || !visible || settingsToken !== token) return;
@@ -706,7 +708,7 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     modal.append(agentGuideFooter(federationAgentPrompt, glyph, report, () => modal.close())); modal.showModal();
   }
   async function refresh() {
-    const at = ++generation; busy = ""; federationError = "";
+    const at = ++generation; busy = ""; federationError = ""; machinesProblem = null;
     closeScope();
     // A share's Settings reads nothing of a machine: there is none of this device's own.
     if (share) { renderIndex(); renderPage(); return; }
@@ -720,12 +722,13 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
     peers = remotePeers.status === "fulfilled" ? remotePeers.value : [];
     if (machines.status === "rejected") federationError = String(machines.reason);
     if (saved.status === "rejected") report(saved.reason);
-    guests.setMachines(name(), statuses, peers);
+    machinesProblem = federationError || (remotePeers.status === "rejected" ? String(remotePeers.reason) : "");
+    guests.setMachines(name(), statuses, peers, machinesProblem);
     renderIndex(); renderPage();
   }
   events.machineStatusChanged.on(next => {
     if (!visible || share) return;
-    statuses = next; federationError = ""; guests.setMachines(name(), statuses, peers);
+    statuses = next; federationError = ""; if (machinesProblem) machinesProblem = ""; guests.setMachines(name(), statuses, peers, machinesProblem);
     if (selected === "machines") renderPage();
   });
   let peerRead = 0;
@@ -736,7 +739,8 @@ export function initSettings(sidebar: HTMLElement, detail: HTMLElement, symbol: 
       if (at !== generation || request !== peerRead || JSON.stringify(next) === JSON.stringify(peers)) return;
       peers = next;
       statuses = statuses.map(saved => ({ ...saved, peer: peers.find(peer => peer.alias === saved.profileID) ?? null }));
-      guests.setMachines(name(), statuses, peers);
+      if (machinesProblem) machinesProblem = federationError;
+      guests.setMachines(name(), statuses, peers, machinesProblem);
       if (selected === "machines") renderPage();
     }).catch(error => { if (at === generation) report(error); });
   });

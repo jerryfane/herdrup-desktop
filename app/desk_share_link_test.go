@@ -253,7 +253,7 @@ func TestShareLinkOfAnAgentBehindAnotherMachine(t *testing.T) {
 		},
 		"expired": func(t *testing.T, f *shareFixture) {
 			f.gateway.connections = []map[string]any{{"cid": testInviteID, "label": "Taylor", "client_name": "", "machines": []any{}, "created_ms": 1, "ended_ms": 2, "end_reason": mcpExpiredInvite}}
-			if _, err := f.desk.SharedLinks(context.Background()); err != nil {
+			if _, err := listedLinks(f.desk); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, "the clean-up", func() bool { return !f.desk.shareLinksCleaning.Load() })
@@ -440,10 +440,11 @@ func TestSharesOfAnAccountNotSignedInAreListedAndEnded(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			links, err := d.SharedLinks(context.Background())
-			if err != nil {
-				t.Fatal(err)
+			list, err := d.SharedLinks(context.Background())
+			if err != nil || list.SignedIn == signOut {
+				t.Fatalf("signed in %v, %v", list.SignedIn, err)
 			}
+			links := list.Links
 			if len(links) != 1 || links[0].Name != "Taylor" || !links[0].Known || !links[0].Recorded || links[0].Open || len(links[0].Machines) != 1 || links[0].Machines[0].MachineLabel == "" {
 				t.Fatalf("links %+v", links)
 			}
@@ -452,7 +453,7 @@ func TestSharesOfAnAccountNotSignedInAreListedAndEnded(t *testing.T) {
 			if err := d.StopSharedLink(context.Background(), testInviteID, links[0].Machines); err == nil {
 				t.Fatal("a grant that could not be revoked was reported as stopped")
 			}
-			if links, _ = d.SharedLinks(context.Background()); len(links) != 1 {
+			if links, _ = listedLinks(d); len(links) != 1 {
 				t.Fatalf("what is still shared is no longer listed: %+v", links)
 			}
 			f.mcp.revokeErr = nil
@@ -462,7 +463,7 @@ func TestSharesOfAnAccountNotSignedInAreListedAndEnded(t *testing.T) {
 			if f.grantsLeft() != 0 || f.gateway.called("DELETE /v1/mcp/invites/"+testInviteID) {
 				t.Fatalf("%d grants left, calls %v", f.grantsLeft(), f.gateway.calls)
 			}
-			if links, _ = d.SharedLinks(context.Background()); len(links) != 0 {
+			if links, _ = listedLinks(d); len(links) != 0 {
 				t.Fatalf("a stopped share is listed: %+v", links)
 			}
 		})
@@ -481,7 +482,7 @@ func TestAnEndedAIAppIsNotListedAfterSigningOut(t *testing.T) {
 		},
 		"ended at the gateway": func(t *testing.T, f *shareFixture) {
 			f.gateway.connections = []map[string]any{{"cid": testInviteID, "label": "Taylor", "client_name": "Claude", "machines": []any{}, "created_ms": 1, "ended_ms": 2, "end_reason": "idle"}}
-			if links, err := f.desk.SharedLinks(context.Background()); err != nil || len(links) != 0 {
+			if links, err := listedLinks(f.desk); err != nil || len(links) != 0 {
 				t.Fatalf("links %+v, %v", links, err)
 			}
 			waitFor(t, "the clean-up", func() bool { return !f.desk.shareLinksCleaning.Load() && len(f.records(t)) == 0 })
@@ -497,7 +498,7 @@ func TestAnEndedAIAppIsNotListedAfterSigningOut(t *testing.T) {
 			}
 			end(t, f)
 			_ = f.desk.account.SignOut(context.Background())
-			links, err := f.desk.SharedLinks(context.Background())
+			links, err := listedLinks(f.desk)
 			if err != nil || len(links) != 0 || f.grantsLeft() != 0 {
 				t.Fatalf("links %+v, %d grants, %v", links, f.grantsLeft(), err)
 			}
@@ -520,7 +521,7 @@ func TestAnEndedShareIsWithdrawnWithTheNextList(t *testing.T) {
 	f.gateway.deleteStatus = 0
 	f.gateway.calls = nil
 	f.gateway.invites = []map[string]any{{"invite_id": testInviteID, "label": "Taylor", "from": "Sam", "machines": []any{}, "created_ms": 5, "expires_ms": 9}}
-	links, err := f.desk.SharedLinks(context.Background())
+	links, err := listedLinks(f.desk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +544,7 @@ func TestSharedLinksTellSharesFromOtherConnections(t *testing.T) {
 		{"cid": "own-app", "label": "Claude", "client_name": "Claude", "machines": []any{}, "created_ms": 1, "last_used_ms": 3},
 		{"cid": "old", "label": "Old", "client_name": "Claude", "machines": []any{}, "created_ms": 1, "ended_ms": 2, "end_reason": "revoked"},
 	}
-	links, err := f.desk.SharedLinks(context.Background())
+	links, err := listedLinks(f.desk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +558,7 @@ func TestSharedLinksTellSharesFromOtherConnections(t *testing.T) {
 	// Opened, and renamed on the AI apps page: still Taylor's.
 	f.gateway.invites = nil
 	f.gateway.connections = []map[string]any{{"cid": testInviteID, "label": "Renamed", "client_name": "Orca", "machines": []any{}, "created_ms": 6, "last_used_ms": 7}}
-	links, err = f.desk.SharedLinks(context.Background())
+	links, err = listedLinks(f.desk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +590,7 @@ func TestSharedLinksCleanUpAfterExpiredLinks(t *testing.T) {
 		"cid": "expired", "label": "Taylor", "client_name": "", "created_ms": 1, "ended_ms": 2, "end_reason": "expired_unredeemed",
 		"machines": []any{map[string]any{"host_id": "host-a", "grant_id": "g-expired", "machine_label": "Studio Mac", "agent_count": 1}},
 	}}
-	links, err := d.SharedLinks(context.Background())
+	links, err := listedLinks(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,4 +604,9 @@ func TestSharedLinksCleanUpAfterExpiredLinks(t *testing.T) {
 	if !f.gateway.called("DELETE /v1/mcp/connections/expired") || len(f.records(t)) != 2 {
 		t.Fatalf("calls %v, records %v", f.gateway.calls, f.records(t))
 	}
+}
+
+func listedLinks(d *Desk) ([]SharedLink, error) {
+	list, err := d.SharedLinks(context.Background())
+	return list.Links, err
 }

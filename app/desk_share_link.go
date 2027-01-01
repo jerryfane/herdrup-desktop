@@ -83,6 +83,13 @@ type SharedLink struct {
 	LastUsedMs    int64                  `json:"lastUsedMs,omitempty"`
 }
 
+// SharedLinkList is what SharedLinks found. Without SignedIn nobody was asked
+// for the AI apps shared on another computer, so they are missing.
+type SharedLinkList struct {
+	Links    []SharedLink `json:"links"`
+	SignedIn bool         `json:"signedIn"`
+}
+
 func (d *Desk) shareLinksPath() string { return filepath.Join(d.dir, "share-links.json") }
 
 func (d *Desk) readShareLinks() ([]shareLinkRecord, error) {
@@ -532,14 +539,14 @@ func (d *Desk) recordedLinks(records []shareLinkRecord, accountID string) []Shar
 // before signing out (Recorded). A connection not made on this computer has
 // Known false; the page can only tell it by its name. It also starts taking
 // away what links that are over left on the machines.
-func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
+func (d *Desk) SharedLinks(ctx context.Context) (SharedLinkList, error) {
 	session, err := d.account.Current()
 	if err != nil {
-		return nil, err
+		return SharedLinkList{}, err
 	}
 	records, err := d.shareLinkRecords()
 	if err != nil {
-		return nil, err
+		return SharedLinkList{}, err
 	}
 	// After a restart only the record knows the machines behind others.
 	for _, r := range records {
@@ -550,22 +557,22 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 		}
 	}
 	if session == nil {
-		return d.recordedLinks(records, ""), nil
+		return SharedLinkList{Links: d.recordedLinks(records, "")}, nil
 	}
 	// Invites before connections: a link opened in between shows up as a
 	// connection, never as missing from both.
 	status, raw, err := d.mcpInviteDo(ctx, http.MethodGet, "", nil)
 	if errors.Is(err, shareReasonSignedOut) { // the sign-in was ended elsewhere
-		return d.recordedLinks(records, ""), nil
+		return SharedLinkList{Links: d.recordedLinks(records, "")}, nil
 	}
 	if err != nil {
-		return nil, err
+		return SharedLinkList{}, err
 	}
 	if status == http.StatusNotFound {
-		return d.recordedLinks(records, session.AccountID), nil // a gateway from before invites
+		return SharedLinkList{Links: d.recordedLinks(records, session.AccountID), SignedIn: true}, nil // a gateway from before invites
 	}
 	if status != http.StatusOK {
-		return nil, mcpGatewayError(status, raw)
+		return SharedLinkList{}, mcpGatewayError(status, raw)
 	}
 	var invites []struct {
 		ID        string                 `json:"invite_id"`
@@ -575,11 +582,11 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 		ExpiresMs int64                  `json:"expires_ms"`
 	}
 	if err := json.Unmarshal(raw, &invites); err != nil {
-		return nil, fmt.Errorf("unexpected MCP gateway invites response: %w", err)
+		return SharedLinkList{}, fmt.Errorf("unexpected MCP gateway invites response: %w", err)
 	}
 	connections, err := d.MCPConnectionsList(ctx)
 	if err != nil {
-		return nil, err
+		return SharedLinkList{}, err
 	}
 
 	byID := make(map[string]shareLinkRecord, len(records))
@@ -637,7 +644,7 @@ func (d *Desk) SharedLinks(ctx context.Context) ([]SharedLink, error) {
 			d.cleanShareLinks(over, ended)
 		}()
 	}
-	return append(out, d.recordedLinks(records, session.AccountID)...), nil
+	return SharedLinkList{Links: append(out, d.recordedLinks(records, session.AccountID)...), SignedIn: true}, nil
 }
 
 // cleanShareLinks revokes the grants of shares that are over. The grants have

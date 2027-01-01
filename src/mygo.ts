@@ -2358,6 +2358,15 @@ export interface SharedLink {
   lastUsedMs?: number;
 }
 
+/**
+ * SharedLinkList is what SharedLinks found. Without SignedIn nobody was asked
+ * for the AI apps shared on another computer, so they are missing.
+ */
+export interface SharedLinkList {
+  links: SharedLink[];
+  signedIn: boolean;
+}
+
 /** SiteInfo describes one live loopback site owned by an agent pane. */
 export interface SiteInfo {
   id: string;
@@ -3814,7 +3823,7 @@ export const Desk = {
    * Known false; the page can only tell it by its name. It also starts taking
    * away what links that are over left on the machines.
    */
-  sharedLinks: bind<[], SharedLink[]>("Desk.SharedLinks", () => []),
+  sharedLinks: bind<[], SharedLinkList>("Desk.SharedLinks", () => []),
   /** SiteBrowserBack navigates back in an embedded native browser tab. */
   siteBrowserBack: bind<[string], void>("Desk.SiteBrowserBack", (tabID: string) => [tabID]),
   /**
