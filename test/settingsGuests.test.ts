@@ -71,7 +71,7 @@ type Calls = { method: string; args: unknown[] }[];
  *  answers.settingsGuestList (default: at once; reads names them in order); every write is
  *  recorded, then answered as answers says (default: done). Put back afterwards. */
 type Answer = (...args: unknown[]) => Promise<void>;
-async function withPage(listing: { guests: Guest[]; invites?: unknown[]; links?: SharedLink[]; entries?: unknown[]; error?: string; listed?: unknown }, run: (page: { card: GuestSettings; root: FakeElement; body: FakeElement; calls: Calls; reads: string[]; titles: (string | null)[]; summary: string[]; reported: unknown[] }) => Promise<void>, answers: Record<string, Answer> = {}) {
+async function withPage(listing: { guests: Guest[]; invites?: unknown[]; listedInvites?: unknown[]; links?: SharedLink[]; entries?: unknown[]; error?: string; listed?: unknown }, run: (page: { card: GuestSettings; root: FakeElement; body: FakeElement; calls: Calls; reads: string[]; titles: (string | null)[]; summary: string[]; reported: unknown[] }) => Promise<void>, answers: Record<string, Answer> = {}) {
   const names = ["settingsGuestMachine", "settingsGuestList", "revokeGuestPerson", "removeGuestDevice", "revokeGuestAccess", "setGuestGramSharing", "sharedLinks", "stopSharedLink", "mcpConnectionEditState"] as const;
   const saved = { document: Reflect.get(globalThis, "document"), localStorage: Reflect.get(globalThis, "localStorage"), innerWidth: Reflect.get(globalThis, "innerWidth"), innerHeight: Reflect.get(globalThis, "innerHeight"),
     addEventListener: Reflect.get(globalThis, "addEventListener"), removeEventListener: Reflect.get(globalThis, "removeEventListener"), HTMLElement: Reflect.get(globalThis, "HTMLElement"), desk: Object.fromEntries(names.map(n => [n, Desk[n]])) };
@@ -97,7 +97,7 @@ async function withPage(listing: { guests: Guest[]; invites?: unknown[]; links?:
         reads.push("settingsGuestList");
         await answers.settingsGuestList?.(token, machine);
         if (machine === "" && listing.error) throw new Error(listing.error);
-        return JSON.stringify({ guests: machine !== "" ? [] : "listed" in listing ? listing.listed : listing.guests, invites: [] });
+        return JSON.stringify({ guests: machine !== "" ? [] : "listed" in listing ? listing.listed : listing.guests, invites: machine !== "" ? [] : listing.listedInvites ?? listing.invites ?? [] });
       },
       revokeGuestPerson: record("revokeGuestPerson"), removeGuestDevice: record("removeGuestDevice"), revokeGuestAccess: record("revokeGuestAccess"), setGuestGramSharing: record("setGuestGramSharing"),
       sharedLinks: async () => { await answers.sharedLinks?.(); return listing.links ?? []; }, stopSharedLink: record("stopSharedLink"), mcpConnectionEditState: async () => [],
@@ -680,6 +680,33 @@ test("Stop sharing lists every entry, ends each one even when one fails, and say
     expect(reported.map(e => (e as Error).message)).toEqual(["Couldn't stop AI app (Claude): box is offline"]);
     expect(root.button("Remove AI app (Claude) from Nike").disabled).toBe(false);
   }, { stopSharedLink: async id => { if (id === "c1") throw new Error("box is offline"); } });
+});
+
+test("a link opened since the page was read ends with the chat it became, by Cancel link and by Stop sharing", async () => {
+  const unused = invite("i1", "zoe"), opened = { ...unused, used_by: "zoe-1" };
+  const ended = [{ method: "revokeGuestAccess", args: ["tok", "", "zoe-1", false] }, { method: "revokeGuestAccess", args: ["tok", "", "i1", true] }];
+  await withPage({ guests: [], invites: [unused], listedInvites: [opened] }, async ({ root, calls }) => {
+    click(root.button("Cancel link for zoe"));
+    await settle();
+    expect(calls).toEqual(ended);
+  });
+  const links = [link("c1", "zoe", { clientName: "Orca", guestInviteId: "i1" })];
+  await withPage({ guests: [], invites: [unused], listedInvites: [opened], links }, async ({ root, body, calls }) => {
+    click(root.having("settings-guest-open")[0]!);
+    click(root.button("Stop sharing"));
+    click(body.having("settings-guest-confirm")[0]!.button("Stop sharing"));
+    await settle(); await settle();
+    expect(calls).toEqual([...ended, { method: "stopSharedLink", args: ["c1", [box]] }]);
+  });
+});
+
+test("when who opened a link can't be checked, the link is reported as not stopped", async () => {
+  await withPage({ guests: [], invites: [invite("i1", "zoe")] }, async ({ root, calls, reported }) => {
+    click(root.button("Cancel link for zoe"));
+    await settle();
+    expect(calls).toEqual([]);
+    expect(reported.map(e => (e as Error).message)).toEqual(["Couldn't stop the chat link: box is offline"]);
+  }, { settingsGuestList: async () => { throw new Error("box is offline"); } });
 });
 
 test("an app only its name ties to a person is stopped only when ticked; a known share has no tick", async () => {

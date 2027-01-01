@@ -453,7 +453,15 @@ export class GuestSettings {
   }
   private unopenedStops({ chat, app }: UnopenedLink, token: string): Stop[] {
     return [...(app ? [{ what: "the AI app part", run: () => this.stopLink(app) }] : []),
-      ...(chat ? [{ what: "the chat link", run: () => Desk.revokeGuestAccess(token, chat.machine.alias, chat.invite.invite_id, true) }] : [])];
+      ...(chat ? [{ what: "the chat link", run: () => this.cancelInvite(token, chat.machine, chat.invite.invite_id) }] : [])];
+  }
+  /** Cancels a chat link, and ends the chat of whoever opened it since the page was read: herdr
+   *  deletes a used invite without touching the guest it became, and says it is done. */
+  private async cancelInvite(token: string, machine: Machine, id: string) {
+    const listing = JSON.parse(await Desk.settingsGuestList(token, machine.alias)) as Listing;
+    const guest = listing.invites?.find(invite => invite.invite_id === id)?.used_by;
+    if (guest) await Desk.revokeGuestAccess(token, machine.alias, guest, false);
+    await Desk.revokeGuestAccess(token, machine.alias, id, true);
   }
   /** Runs every step whatever the others do, then says which failed. */
   private async tryAll(stops: Stop[]) {
