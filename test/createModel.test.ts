@@ -14,9 +14,15 @@ test("the agent menu offers the installed kinds in herdr's order, the fallback o
   expect(offeredKinds([{ kind: "claude", installed: false }, { kind: "codex", installed: false }])).toEqual([]);
 });
 
-test("the composer opens on the last kind started while it is still installed, else the first", () => {
+test("the composer opens on the last kind started while it is still installed, else omp if installed, else the first", () => {
+  expect(initialKind(["omp", "claude", "codex"], null)).toBe("omp");
+  expect(initialKind(["claude", "codex", "omp"], null)).toBe("omp");
+  expect(initialKind(["omp", "claude", "codex"], "codex")).toBe("codex");
+  expect(initialKind(["claude", "omp"], "gemini")).toBe("omp");
   expect(initialKind(["claude", "codex"], "codex")).toBe("codex");
   expect(initialKind(["claude", "codex"], "gemini")).toBe("claude");
+  expect(initialKind(["claude", "codex"], null)).toBe("claude");
+  expect(initialKind([...FALLBACK_KINDS], null)).toBe("claude");
   expect(initialKind(["opencode"], null)).toBe("opencode");
   expect(initialKind([], "claude")).toBe("");
 });

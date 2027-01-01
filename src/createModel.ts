@@ -30,9 +30,11 @@ export function offeredKinds(kinds: readonly KindInfo[]): string[] {
   return kinds.filter(k => k.installed).map(k => k.kind);
 }
 
-/** The kind the composer opens with: the last one started if it is still offered, else the first. */
+/** The kind the composer opens with: the last one started if it is still offered, else omp if
+ *  installed, else the first. */
 export function initialKind(offered: readonly string[], last: string | null): string {
-  return last !== null && offered.includes(last) ? last : offered[0] ?? "";
+  if (last !== null && offered.includes(last)) return last;
+  return offered.includes("omp") ? "omp" : offered[0] ?? "";
 }
 
 /** The accounts kind can start under (herdr refuses another kind's). */
