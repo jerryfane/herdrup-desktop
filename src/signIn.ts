@@ -195,7 +195,8 @@ export class SignIn {
     }
     const said = this.said;
     if (!said) return;
-    let at = nodes.findIndex(node => node.dataset.id === said.after) + 1;
+    // Signed in before the chat's first row: above all of them.
+    let at = said.after ? nodes.findIndex(node => node.dataset.id === said.after) + 1 : Math.min(1, nodes.length);
     if (at === 0) {
       if (rows.some(row => row.id === said.after)) return;
       said.after = rows.at(-1)?.id ?? "";

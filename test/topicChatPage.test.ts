@@ -5959,6 +5959,40 @@ describe("sign-in", () => {
   expect(args("ChatPrompt")).toHaveLength(1);
  });
 
+ test("in a new chat the Signed in line stands between the message that waited and its answer", async () => {
+  let now: unknown = null;
+  await open({ "Desk.AgentSigninStatus": () => now });
+  await send("Plan the week");
+  await press("Claude");
+  now = { id: "s1", provider: "anthropic", state: "done" };
+  await look(); await board();
+  answers["Desk.ChatTranscript"] = () => topicPage({ after: "a2", entries: [ownerPrompt("u1", "Plan the week"), reply("r1", "Here is the plan")] });
+  refreshButton().click(); await settle();
+  expect(withClass(doc.body, "chat-transcript")[0]!.text()).toMatch(/Plan the week.*Signed in to Claude.*Here is the plan/s);
+ });
+
+ test("a message that waits is as wide as its text, while it still grows into place", async () => {
+  // Laid out 200 wide with 72 of text, and drawn at 96 % as it enters.
+  const scale = 0.96, saved = { rect: FakeElement.prototype.getBoundingClientRect, all: FakeElement.prototype.querySelectorAll, range: doc.createRange, style: globalThis.getComputedStyle };
+  FakeElement.prototype.querySelectorAll = function (this: FakeElement, selector: string) {
+   return selector.startsWith(".chat-user-text") ? withClass(this, "chat-user-text") : saved.all.call(this, selector);
+  };
+  FakeElement.prototype.getBoundingClientRect = function (this: FakeElement) {
+   return this.className.split(" ").includes("chat-user-text") ? { left: 0, top: 0, right: 200 * scale, bottom: 30, width: 200 * scale, height: 30 } : saved.rect.call(this);
+  };
+  doc.createRange = (() => ({ selectNodeContents() {}, getClientRects: () => [{ right: (14 + 72) * scale }] })) as unknown as typeof doc.createRange;
+  globalThis.getComputedStyle = (() => ({ paddingLeft: "14px", paddingRight: "14px", width: "200px", getPropertyValue: () => "" })) as unknown as typeof getComputedStyle;
+  try {
+   await open();
+   await send("hello");
+   const bubble = withClass(withClass(doc.body, "signin-waiting")[0]!, "chat-user-text")[0]!;
+   expect([bubble.style.width, bubble.children[0]!.style.width].map(width => Math.round(parseFloat(width!)))).toEqual([100, 72]);
+   await press("Take back"); type("");
+  } finally {
+   FakeElement.prototype.getBoundingClientRect = saved.rect; FakeElement.prototype.querySelectorAll = saved.all; doc.createRange = saved.range; globalThis.getComputedStyle = saved.style;
+  }
+ });
+
  test("a waiting message is taken back, and survives leaving the chat", async () => {
   await open();
   await send("First"); await send("Second");

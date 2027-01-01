@@ -5390,11 +5390,13 @@ class Detail {
    const content = bubble.firstElementChild as HTMLElement;
    const style = getComputedStyle(bubble), bounds = bubble.getBoundingClientRect();
    const left = parseFloat(style.paddingLeft), padding = left + parseFloat(style.paddingRight);
+   // A message that enters is drawn smaller than it is laid out (renderOutgoing).
+   const laidOut = parseFloat(style.width) || bounds.width, scale = bounds.width / laidOut || 1;
    range.selectNodeContents(content);
    let ink = 0;
-   for (const line of range.getClientRects()) ink = Math.max(ink, line.right - bounds.left - left);
-   return { bubble, content, proposal: Math.max(0, bounds.width - padding),
-    fitted: Math.min(bounds.width, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio),
+   for (const line of range.getClientRects()) ink = Math.max(ink, (line.right - bounds.left) / scale - left);
+   return { bubble, content, proposal: Math.max(0, laidOut - padding),
+    fitted: Math.min(laidOut, Math.ceil((ink + padding) * devicePixelRatio) / devicePixelRatio),
     padding };
   });
   for (const { bubble, content, proposal, fitted, padding } of measured) {
