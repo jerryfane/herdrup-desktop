@@ -1,4 +1,4 @@
-// Day and time wording for the Gram feed's separators and the sidebar rows, like Messages.
+// Day and time wording for the Gram feed's separators, its messages and the sidebar rows, like Messages.
 // Ported from herdrup 9876878 App/GramCards.swift `GramDates` (≈L115-170). Swift's
 // DateFormatter templates map to Intl options: "jmm" → hour numeric + minute 2-digit,
 // "EEEE" → long weekday, "EEEdMMM" → short weekday + day + short month, "dMMMyyyy" →
@@ -41,21 +41,25 @@ function format(date: Date, options: GramDateOptions, fields: Intl.DateTimeForma
 const TIME: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
 const WEEKDAY: Intl.DateTimeFormatOptions = { weekday: "long" };
 
-/** A feed separator: "Today" / "Yesterday" / a weekday within the week / a date, plus the time. */
-export function separator(date: Date, now: Date, options: GramDateOptions = {}): { day: string; time: string } {
-  const time = format(date, options, TIME);
+/** A feed separator: "Today" / "Yesterday" / a weekday within the week / a date. */
+export function separator(date: Date, now: Date, options: GramDateOptions = {}): string {
   switch (dayOf(date, now, options.timeZone)) {
     case "today":
-      return { day: "Today", time };
+      return "Today";
     case "yesterday":
-      return { day: "Yesterday", time };
+      return "Yesterday";
     case "thisWeek":
-      return { day: format(date, options, WEEKDAY), time };
+      return format(date, options, WEEKDAY);
     case "thisYear":
-      return { day: format(date, options, { weekday: "short", day: "numeric", month: "short" }), time };
+      return format(date, options, { weekday: "short", day: "numeric", month: "short" });
     case "earlier":
-      return { day: format(date, options, { day: "numeric", month: "short", year: "numeric" }), time };
+      return format(date, options, { day: "numeric", month: "short", year: "numeric" });
   }
+}
+
+/** A message's own time, under its bubble: hour and minute; the separator above has the day. */
+export function messageTime(date: Date, options: GramDateOptions = {}): string {
+  return format(date, options, TIME);
 }
 
 /** A sidebar row's time: the time today, then "Yesterday", a weekday, a short date. */

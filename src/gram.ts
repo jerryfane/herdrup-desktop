@@ -9,7 +9,7 @@ import { barSlot } from "./bars";
 import bubbleTail from "./bubbleTail.svg?raw";
 import { paintShape } from "./continuous";
 import { codeBlock as sharedCodeBlock } from "./codeBlock";
-import { rowTime, separator } from "./gramDates";
+import { messageTime, rowTime, separator } from "./gramDates";
 import { ComposerEditor, composerGlyph as glyph, composerRing as ring, composerAttachment, composerFileDrop, composerClipboardPaste, SavedPromptsMenu } from "./composer";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
@@ -1344,9 +1344,8 @@ function renderFeed(visible: GramMessage[], setup: boolean, arrivedUnread: reado
     const slot = el("div", "gslot");
     slot.dataset.id = m.id;
     if (sep) {
-      const s = el("div", "gseparator");
+      const s = el("div", "gseparator", sep);
       s.style.marginTop = `${gaps.separator}px`;
-      s.append(el("strong", "", sep.day), document.createTextNode(` ${sep.time}`));
       slot.append(s);
     }
     if (entry.unreadCount !== null) {
@@ -1800,6 +1799,8 @@ function messageRow(
   line.append(parts);
   if (!mine && replyBtn) line.append(replyBtn);
   row.append(line);
+  const time = timeLine(m.createdUnixMs);
+  row.append(time);
   if (mine) {
     const status = model.formatNotificationStatus(m.notification, m.statusVerb, m.statusRest, m.grabbedBy);
     if (status) {
@@ -1825,10 +1826,18 @@ function messageRow(
       } else if (statusParts.length === 1) {
         st.append(statusParts[0]!);
       }
-      row.append(st);
+      // One line under the bubble: the status, then the time at the bubble's edge.
+      time.prepend(st);
     }
   }
   return row;
+}
+
+/** The line under a message's bubble, on the bubble's side: its own time. */
+function timeLine(ms: number): HTMLElement {
+  const line = el("div", "gtime");
+  line.append(el("time", "", messageTime(new Date(ms))));
+  return line;
 }
 
 function senderLine(m: GramMessage): HTMLElement {
@@ -1872,7 +1881,7 @@ function savedRow(s: SavedGram, parsed: ParsedRowMessage): HTMLElement {
     parts.append(part);
     line.append(parts);
   }
-  row.append(line);
+  row.append(line, timeLine(s.createdUnixMs));
   return row;
 }
 

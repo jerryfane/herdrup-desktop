@@ -53,7 +53,7 @@ export type FeedMessage = {
 /** One feed row and what draws above it (herdrup `GramFeedEntry`). */
 export type FeedEntry<M extends FeedMessage> = {
   message: M;
-  /** The time separator above the row: the message's own time. */
+  /** The day separator above the row: the message's own date. */
   separator: Date | null;
   /** The "N unread" rule above the row. */
   unreadCount: number | null;
@@ -80,8 +80,8 @@ function localSameDay(a: Date, b: Date): boolean {
 
 /**
  * `rows` (oldest first) with their separators, the unread rule above `rule`'s message and their
- * sender groups. A separator goes above the first row, and above a row more than an hour after
- * the one before it or on another day. A separator or the rule breaks a group.
+ * sender groups. A separator goes above the first row, and above a row on another day than the
+ * one before it. A separator, the rule or more than an hour between two rows breaks a group.
  */
 export function feedEntries<M extends FeedMessage>(
   rows: readonly M[],
@@ -91,10 +91,11 @@ export function feedEntries<M extends FeedMessage>(
   const markers = rows.map((m, i) => {
     const date = new Date(m.createdUnixMs);
     const prev = i > 0 ? new Date(rows[i - 1]!.createdUnixMs) : null;
-    const separates = prev === null || (date.getTime() - prev.getTime()) / 1000 > 3600 || !sameDay(date, prev);
+    const separates = prev === null || !sameDay(date, prev);
     return { separator: separates ? date : null, unread: rule?.messageID === m.id ? rule.count : null };
   });
-  const breaks = (i: number) => markers[i]!.separator !== null || markers[i]!.unread !== null;
+  const breaks = (i: number) =>
+    markers[i]!.separator !== null || markers[i]!.unread !== null || rows[i]!.createdUnixMs - rows[i - 1]!.createdUnixMs > 3_600_000;
   return rows.map((message, i) => ({
     message,
     separator: markers[i]!.separator,

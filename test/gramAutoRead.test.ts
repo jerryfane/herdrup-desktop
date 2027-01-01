@@ -833,12 +833,12 @@ test("delayed-head unread open clears when fresh loaded snapshot has unreadCount
 });
 
 test("separator-only visibility below viewport does not mark unseen message read via sweep or IntersectionObserver", async () => {
-  // m1..m4 read; m5..m10 unread; m8 is >1h after m7 so m8's .gslot has a 24px .gseparator above its .grow.
-  const H = 3_600_000;
+  // m1..m4 read; m5..m10 unread; m8 is a day after m7 so m8's .gslot has a 24px .gseparator above its .grow.
+  const DAY = 86_400_000;
   const messages: GramMessage[] = [
-    msg("m10", T0 + 2 * H + 3000, true),
-    msg("m9", T0 + 2 * H + 2000, true),
-    msg("m8", T0 + 2 * H + 1000, true),
+    msg("m10", T0 + DAY + 3000, true),
+    msg("m9", T0 + DAY + 2000, true),
+    msg("m8", T0 + DAY + 1000, true),
     msg("m7", T0 + 7000, true),
     msg("m6", T0 + 6000, true),
     msg("m5", T0 + 5000, true),
