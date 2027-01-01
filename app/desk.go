@@ -349,6 +349,10 @@ type Desk struct {
 	shareLinksMu       sync.Mutex
 	shareLinksCleaning atomic.Bool
 
+	// mcpAddsMu is held while machines are added to a connection, and guards
+	// mcp-adds.json (desk_mcp_machines.go).
+	mcpAddsMu sync.Mutex
+
 	mu                 sync.Mutex
 	pendingGuestInvite string
 	// pairingLink is a herdrup://pair# link the system opened, until it is

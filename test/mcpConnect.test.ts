@@ -13,9 +13,9 @@ import {
   wrongCodeMessage,
 } from "../src/mcpConnectModel";
 import { McpSettings, type McpSettingsApi } from "../src/settingsMcp";
-import { showMcpConnectSheet, type McpConnectApi } from "../src/mcpConnect";
+import { showMcpConnectSheet, showMcpEditAgentsDialog, type McpConnectApi, type McpEditAgentsApi } from "../src/mcpConnect";
 import { FakeDocument, type FakeElement } from "./fakeDom";
-import type { MCPConnectMachineAgents, MCPConnection } from "../src/mygo";
+import type { MCPConnectMachineAgents, MCPConnection, MCPConnectionEditView } from "../src/mygo";
 
 const G = globalThis as { document?: unknown; window?: unknown; ResizeObserver?: unknown };
 const savedDoc = G.document;
@@ -760,7 +760,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
       g2: { grantId: "g2", agentCount: 1 },
       // g3 offline -> omitted, falls back to gateway's 2
     }),
-    mcpConnectionEditState: async () => [
+    mcpConnectionEditState: async () => ({ others: [], machines: [
       {
         hostId: "h1",
         grantId: "g1",
@@ -796,7 +796,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
         offline: true,
         error: "Machine is offline.",
       },
-    ],
+    ] }),
     mcpConnectionUpdateAgents: async updates => {
       sentUpdates.push(updates.map(u => ({ machineId: u.machineId, grantId: u.grantId, agents: u.agents })));
       return updates.map(u => {
@@ -888,7 +888,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
   expect(allText(root)).toContain("3 machines · 6 agents");
 
   // Empty selection on single-machine connection offers Revoke while keeping Save enabled.
-  api.mcpConnectionEditState = async () => [
+  api.mcpConnectionEditState = async () => ({ others: [], machines: [
     {
       hostId: "h1",
       grantId: "g1",
@@ -898,7 +898,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
       grantedTerminalIds: ["t1"],
       gatewayAgentCount: 1,
     },
-  ];
+  ] });
   const agentsBtn2 = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Agents")[0]!;
   agentsBtn2.onclick?.({} as MouseEvent);
   await settle();
@@ -929,7 +929,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
       last_used_ms: Date.now() - 60_000,
     },
   ];
-  api.mcpConnectionEditState = async () => [
+  api.mcpConnectionEditState = async () => ({ others: [], machines: [
     {
       hostId: "h1",
       grantId: "g-rev",
@@ -940,7 +940,7 @@ test("McpSettings shows real agent counts and edits agents across all states", a
       revoked: true,
       error: "This connection was revoked on this machine.",
     },
-  ];
+  ] });
   await settings.refresh();
   await settle();
   const agentsBtnRev = findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Agents")[0]!;
@@ -1031,7 +1031,7 @@ test("edit agents dialog blocks scrim and Escape while saving and reports failur
         last_used_ms: Date.now() - 60_000,
       },
     ],
-    mcpConnectionEditState: async () => [
+    mcpConnectionEditState: async () => ({ others: [], machines: [
       {
         hostId: "h1",
         grantId: "g1",
@@ -1055,7 +1055,7 @@ test("edit agents dialog blocks scrim and Escape while saving and reports failur
         grantedTerminalIds: ["t3"],
         gatewayAgentCount: 1,
       },
-    ],
+    ] }),
     mcpConnectionUpdateAgents: () => saveDeferred.promise,
     mcpConnectionRename: async () => {},
     mcpConnectionRevoke: async () => {},
@@ -1132,7 +1132,7 @@ test("edit agents preserves session pins on unchanged agents when saving", async
         last_used_ms: Date.now() - 60_000,
       },
     ],
-    mcpConnectionEditState: async () => [
+    mcpConnectionEditState: async () => ({ others: [], machines: [
       {
         hostId: "h1",
         grantId: "g1",
@@ -1151,7 +1151,7 @@ test("edit agents preserves session pins on unchanged agents when saving", async
         ],
         gatewayAgentCount: 2,
       },
-    ],
+    ] }),
     mcpConnectionUpdateAgents: async updates => {
       sentTargets.push(updates[0]!.targets);
       return updates.map(u => ({
@@ -1194,6 +1194,108 @@ test("edit agents preserves session pins on unchanged agents when saving", async
       { terminalId: "t3" },
     ],
   ]);
+});
+
+const editConn: MCPConnection = {
+  cid: "c1", label: "Claude", client_name: "Claude", created_ms: 1, last_used_ms: 1, can_edit_machines: true,
+  machines: [{ host_id: "h1", machine_label: "Work Mac", grant_id: "g1", agent_count: 1 }],
+};
+const editView: MCPConnectionEditView = {
+  devicePub: "key-1",
+  machines: [{
+    hostId: "h1", grantId: "g1", machineId: "m1", machineLabel: "Work Mac", gatewayAgentCount: 1, asleep: 1,
+    agents: [{ terminalId: "t1", name: "Builder" }], grantedTerminalIds: ["t1"],
+  }],
+  others: [
+    { machineId: "hub/box", machineLabel: "Linux Box", agents: [{ terminalId: "b1", name: "Reviewer" }] },
+    { machineId: "m3", machineLabel: "Studio", agents: [], asleep: 2 },
+    { machineId: "m4", machineLabel: "Old Box", agents: [], unavailable: "update_herdr" },
+  ],
+};
+
+/** The edit dialog of a connection, with the calls it makes in order. */
+async function openEdit(conn: MCPConnection, view: MCPConnectionEditView, overrides: Partial<McpEditAgentsApi> = {}) {
+  installFakeDom();
+  const calls: unknown[][] = [];
+  const dialog = await showMcpEditAgentsDialog(conn, {
+    editState: async () => view,
+    updateAgents: async updates => {
+      calls.push(["update", ...updates.map(u => [u.grantId, u.agents])]);
+      return updates.map(u => ({ machineId: u.machineId, machineLabel: u.machineLabel ?? "", grantId: u.grantId, ok: true, agentCount: u.agents.length }));
+    },
+    addMachines: async (cid, devicePub, selections) => { calls.push(["add", cid, devicePub, selections]); },
+    removeMachine: async (cid, machine) => { calls.push(["remove", cid, machine.grant_id]); },
+    ...overrides,
+  }, { onMachinesChanged: () => calls.push(["refresh"]) });
+  const root = dialog as unknown as FakeElement;
+  const boxes = () => findAll(root, el => el.tagName.toLowerCase() === "input" && el.type === "checkbox");
+  return {
+    calls, root, boxes,
+    tick(index: number, checked: boolean) {
+      const box = boxes()[index]!;
+      box.checked = checked;
+      box.onchange?.({} as Event);
+    },
+    async save() {
+      await findAll(root, el => el.tagName.toLowerCase() === "button" && el.textContent === "Save")[0]!.onclick?.({} as MouseEvent);
+    },
+  };
+}
+
+test("edit agents adds a machine the connection does not have yet", async () => {
+  const { calls, root, boxes, tick, save } = await openEdit(editConn, editView);
+  const text = allText(root);
+  expect(text.indexOf("Work Mac")).toBeLessThan(text.indexOf("Linux Box"));
+  expect(boxes().map(b => b.checked)).toEqual([true, false]);
+  expect(text).toContain("1 asleep. Wake it to share.");
+  expect(text).toContain("2 asleep. Wake them to share.");
+  expect(text).toContain("Old Box: update herdr on it to share its agents");
+  tick(1, true);
+  await save();
+  expect(calls).toEqual([["add", "c1", "key-1", [{ machineId: "hub/box", agents: ["b1"] }]], ["refresh"]]);
+  expect(root.open).toBe(false);
+});
+
+test("edit agents keeps the choice when a machine couldn't be added, and Save tries again", async () => {
+  let refuse = true;
+  const added: unknown[] = [];
+  const { calls, root, boxes, tick, save } = await openEdit(editConn, editView, {
+    addMachines: async (_cid, _key, selections) => {
+      if (refuse) throw new Error("This connection has ended.");
+      added.push(selections);
+    },
+  });
+  tick(0, false);
+  tick(1, true);
+  await save();
+  // The old machine is only taken off once the new one is there.
+  expect(calls).toEqual([]);
+  expect(root.open).toBe(true);
+  expect(allText(root)).toContain("Couldn't add Linux Box: This connection has ended.");
+  expect(boxes().map(b => b.checked)).toEqual([false, true]);
+  refuse = false;
+  await save();
+  expect(added).toHaveLength(1);
+  expect(calls).toEqual([["remove", "c1", "g1"], ["refresh"]]);
+});
+
+test("edit agents offers no other machine where it cannot be added", async () => {
+  const old = await openEdit({ ...editConn, can_edit_machines: undefined }, editView);
+  expect(allText(old.root)).not.toContain("Linux Box");
+  // Without another machine there is nothing to keep the connection for: access is emptied as before.
+  old.tick(0, false);
+  await old.save();
+  expect(old.calls).toEqual([["update", ["g1", []]]]);
+
+  const unused = await openEdit(editConn, { ...editView, devicePub: undefined });
+  expect(allText(unused.root)).not.toContain("Linux Box");
+  expect(allText(unused.root)).toContain("To add a machine, use the AI app once");
+});
+
+test("edit agents shows a machine whose access was revoked once, to be added again", async () => {
+  const revoked = { ...editView.machines[0]!, grantId: "g2", hostId: "h2", machineId: "hub/box", machineLabel: "Linux Box", agents: [], grantedTerminalIds: [], asleep: 0, revoked: true, inOthers: true };
+  const { root } = await openEdit(editConn, { ...editView, machines: [...editView.machines, revoked] });
+  expect(allText(root).split("Linux Box")).toHaveLength(2);
 });
 
 test("showMcpConnectSheet shows update-herdr and unreachable lines for unavailable machines", async () => {

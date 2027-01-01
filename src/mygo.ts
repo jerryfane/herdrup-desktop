@@ -1425,7 +1425,7 @@ export interface MCPConfig {
 
 /**
  * MCPConnectAgent is one active agent selectable for an MCP connection, or a
- * previously granted agent that is no longer running (Gone: true).
+ * previously granted agent that is asleep or no longer running (Gone: true).
  */
 export interface MCPConnectAgent {
   terminalId: string;
@@ -1433,6 +1433,7 @@ export interface MCPConnectAgent {
   title?: string;
   agent?: string;
   agentSession?: string;
+  asleep?: boolean;
   gone?: boolean;
 }
 
@@ -1454,12 +1455,14 @@ export interface MCPConnectLink {
 
 /**
  * MCPConnectMachineAgents groups selectable agents under one owner machine
- * (or a machine reached through a saved hub) for the MCP approval sheet.
+ * (or a machine reached through a saved hub) for the MCP approval sheet. Asleep
+ * counts those that must be woken first.
  */
 export interface MCPConnectMachineAgents {
   machineId: string;
   machineLabel: string;
   agents: MCPConnectAgent[];
+  asleep?: number;
   unavailable?: string;
 }
 
@@ -1479,7 +1482,11 @@ export interface MCPConnectSelection {
   agents: string[];
 }
 
-/** MCPConnection is one AI app connection from GET /v1/mcp/connections. */
+/**
+ * MCPConnection is one AI app connection from GET /v1/mcp/connections. A gateway
+ * that cannot change its machines leaves CanEditMachines false; DevicePub is
+ * empty until the AI app called it.
+ */
 export interface MCPConnection {
   cid: string;
   label: string;
@@ -1489,6 +1496,19 @@ export interface MCPConnection {
   last_used_ms: number;
   ended_ms?: number;
   end_reason?: string;
+  device_pub?: string;
+  can_edit_machines?: boolean;
+}
+
+/**
+ * MCPConnectionEditView is what the edit dialog of a connection shows: its own
+ * machines, and the others of MCPConnectListAgents, which can be added. DevicePub
+ * is the connection's key as one of its grants names it.
+ */
+export interface MCPConnectionEditView {
+  machines: MCPMachineGrantEditState[];
+  others: MCPConnectMachineAgents[];
+  devicePub?: string;
 }
 
 /** MCPConnectionMachine is one machine entry on a gateway connection. */
@@ -1531,7 +1551,8 @@ export interface MCPGrantUpdateResult {
 
 /**
  * MCPMachineGrantEditState is the live editable state for one machine in an
- * existing MCP connection.
+ * existing MCP connection. Asleep counts the agents that cannot be added until
+ * they are woken. A revoked one InOthers can be added again.
  */
 export interface MCPMachineGrantEditState {
   hostId: string;
@@ -1542,8 +1563,11 @@ export interface MCPMachineGrantEditState {
   grantedTerminalIds: string[];
   grantedTargets?: MCPAgentTarget[];
   gatewayAgentCount: number;
+  asleep?: number;
   offline?: boolean;
+  unavailable?: string;
   revoked?: boolean;
+  inOthers?: boolean;
   error?: string;
 }
 
@@ -3434,10 +3458,16 @@ export const Desk = {
    * MCPConnectListAgents lists active agents grouped by owner saved machines and
    * machines reached through a saved hub. Saved machines that are offline or need
    * a herdr update, and inner machines with agents whose herdr is too old, are
-   * returned with an empty agent list and Unavailable set. A machine reached in
-   * several ways is listed once, by a way that works, the direct one first.
+   * returned with an empty agent list and Unavailable set.
    */
   mcpConnectListAgents: bind<[], MCPConnectMachineAgents[]>("Desk.MCPConnectListAgents", () => []),
+  /**
+   * MCPConnectionAddMachines shares agents of more machines with a connection its
+   * AI app already uses. The grants are created first and then told to the gateway,
+   * all of them or none: when it refuses, they are revoked again. devicePub, from
+   * the connection's own grants, is for a gateway that does not know the key yet.
+   */
+  mcpConnectionAddMachines: bind<[string, string, MCPConnectSelection[]], void>("Desk.MCPConnectionAddMachines", (cid: string, devicePub: string, selections: MCPConnectSelection[]) => [cid, devicePub, selections]),
   /**
    * MCPConnectionEditState loads each connection machine's live grant allowlist
    * and active local agents via mcp.grant.list + agent.list. Machines that cannot
@@ -3445,7 +3475,7 @@ export const Desk = {
    * terminals that are no longer running are included with Gone: true; grants
    * confirmed revoked or absent across all reachable machines are marked Revoked: true.
    */
-  mcpConnectionEditState: bind<[MCPConnectionMachine[]], MCPMachineGrantEditState[]>("Desk.MCPConnectionEditState", (machines: MCPConnectionMachine[]) => [machines]),
+  mcpConnectionEditState: bind<[MCPConnectionMachine[]], MCPConnectionEditView>("Desk.MCPConnectionEditState", (machines: MCPConnectionMachine[]) => [machines]),
   /**
    * MCPConnectionGrantCounts queries mcp.grant.list across saved owner machines
    * (and machines behind them) in parallel and returns the live agent count (and
@@ -3453,6 +3483,12 @@ export const Desk = {
    * fall back to the gateway count.
    */
   mcpConnectionGrantCounts: bind<[], Record<string, MCPGrantSummary>>("Desk.MCPConnectionGrantCounts", () => []),
+  /**
+   * MCPConnectionRemoveMachine takes a machine off a connection that keeps others:
+   * its grant is revoked first, so that access ends even when the gateway is out of
+   * reach. Calling it again finishes the rest.
+   */
+  mcpConnectionRemoveMachine: bind<[string, MCPConnectionMachine], void>("Desk.MCPConnectionRemoveMachine", (cid: string, machine: MCPConnectionMachine) => [cid, machine]),
   /** MCPConnectionRename updates the display label of a gateway connection. */
   mcpConnectionRename: bind<[string, string], void>("Desk.MCPConnectionRename", (cid: string, label: string) => [cid, label]),
   /**
@@ -3468,7 +3504,10 @@ export const Desk = {
    * on other machines; each entry in the returned slice reports its own outcome.
    */
   mcpConnectionUpdateAgents: bind<[MCPGrantAgentUpdate[]], MCPGrantUpdateResult[]>("Desk.MCPConnectionUpdateAgents", (updates: MCPGrantAgentUpdate[]) => [updates]),
-  /** MCPConnectionsList lists the signed-in account's remote AI app connections. */
+  /**
+   * MCPConnectionsList lists the signed-in account's remote AI app connections, and
+   * cleans up after an add that was cut off.
+   */
   mcpConnectionsList: bind<[], MCPConnection[]>("Desk.MCPConnectionsList", () => []),
   /**
    * MCPConnectionsOffered reports whether AccountService /v1/health advertises

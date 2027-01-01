@@ -15,6 +15,7 @@ export interface McpPickerAgent {
   name: string;
   title?: string;
   agent?: string;
+  asleep?: boolean;
   gone?: boolean;
 }
 
@@ -22,6 +23,8 @@ export interface McpPickerMachine {
   key: string;
   machineLabel: string;
   agents: readonly McpPickerAgent[];
+  /** Agents that must be woken before they can be shared; they are not in `agents`. */
+  asleep?: number;
   offline?: boolean;
   revoked?: boolean;
   unavailable?: boolean;
@@ -70,6 +73,28 @@ export function wrongCodeMessage(attemptsLeft: number): string {
   return `Wrong code. ${attemptsLeft} attempts left.`;
 }
 
+/** One machine of `mcpConnectListAgents` as the picker shows it. */
+export function pickerMachine(m: MCPConnectMachineAgents): McpPickerMachine {
+  const machine = { key: m.machineId, machineLabel: m.machineLabel, agents: m.agents, asleep: m.asleep };
+  switch (m.unavailable) {
+    case "update_herdr":
+      return {
+        ...machine,
+        unavailable: true,
+        statusLabel: "Update herdr",
+        statusNote: `${m.machineLabel}: update herdr on it to share its agents`,
+      };
+    case "unreachable":
+      return {
+        ...machine,
+        unavailable: true,
+        statusLabel: "Offline",
+        statusNote: `${m.machineLabel} is not reachable`,
+      };
+  }
+  return machine;
+}
+
 export function selectionPayload(
   machines: readonly MCPConnectMachineAgents[],
   selected: ReadonlySet<string>,
@@ -110,7 +135,7 @@ export function filterPickerMachines(
         a.terminalId.toLowerCase().includes(q),
     );
     if (matched.length > 0) {
-      out.push({ ...m, agents: matched });
+      out.push({ ...m, agents: matched, asleep: 0 });
     }
   }
   return out;

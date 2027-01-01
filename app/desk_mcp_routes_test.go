@@ -44,11 +44,11 @@ func routesDesk(t *testing.T, transports map[string]*fakeMCPTransport, saved ...
 
 func routesEditState(t *testing.T, d *Desk) MCPMachineGrantEditState {
 	t.Helper()
-	states, err := d.MCPConnectionEditState(context.Background(), routesConn)
-	if err != nil || len(states) != 1 {
-		t.Fatalf("edit state %+v, %v", states, err)
+	view, err := d.MCPConnectionEditState(context.Background(), routesConn)
+	if err != nil || len(view.Machines) != 1 {
+		t.Fatalf("edit state %+v, %v", view, err)
 	}
-	return states[0]
+	return view.Machines[0]
 }
 
 func TestMCPConnectFindsAGrantOnAMachineWithoutAgents(t *testing.T) {
