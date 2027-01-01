@@ -1,6 +1,7 @@
 import { observeThumbVisible, openInlinePageViewer, openViewer, thumbnail, thumbnailFailed } from "./chatFileViewers";
-import { buildChatFileCard, cardPreviewWaits, createInlinePageController, renderChatFileCards, cardSubtitle, kindLabel, type InlinePageController } from "./chatFileCard";
+import { buildChatFileCard, buildChatFileCards, cardPreviewWaits, createInlinePageController, renderChatFileCards, cardSubtitle, kindLabel, uniqueCardFiles, type InlinePageController } from "./chatFileCard";
 import { isSecretFilePath, isSecretFilename } from "./chatFilePolicy";
+import { placeRows } from "./placeRows";
 import { joinTreePath, treeFolders, type TreeFolder } from "./chatTreeFiles";
 import {
   chatFileIsThere,
@@ -738,22 +739,6 @@ const foundPlaces = new Map<string, string>();
 const MAX_FOUND_PLACES = 500;
 const placeKey = (file: ChatFile): string => [file.viewToken, file.hostId, file.paneId, file.path, file.otherPath].join("\0");
 
-function placeStripItems(container: HTMLElement, nodes: readonly Node[], pinned: Node) {
- const retained = new Set<Node>(nodes);
- for (let child = container.firstChild; child;) {
-  const next = child.nextSibling;
-  if (!retained.has(child)) child.remove();
-  child = next;
- }
- const pin = pinned.parentNode === container ? pinned : null;
- let next = container.firstChild;
- for (const node of nodes) {
-  if (node === next) next = next.nextSibling;
-  else if (node === pin) next = pin.nextSibling;
-  else container.insertBefore(node, next);
- }
-}
-
 /** Append one deduplicated neutral file card per unique file named in a rendered reply. */
 export function attachReplyFileCards(
  container: HTMLElement,
@@ -766,18 +751,13 @@ export function attachReplyFileCards(
  const existingStrip = ([...container.children] as HTMLElement[]).find(
   c => c.className?.split(/\s+/).includes("cf-card-list"),
  ) ?? null;
+ const active = inline?.activeItemIn(container) ?? null;
  const files = collectReplyChatFiles(container, meta).map(file => {
-  const place = file.otherPath && foundPlaces.get(placeKey(file));
+  // The card of the running page keeps the path it was made with, wherever its file was found.
+  const place = file.path !== active?.path && file.otherPath && foundPlaces.get(placeKey(file));
   return place ? namedChatFile(place, undefined, meta) : file;
  });
- const unique: ChatFile[] = [];
- const seen = new Set<string>();
- for (const f of files) {
-  if (seen.has(f.path) || isSecretFilePath(f.path)) continue;
-  seen.add(f.path);
-  unique.push(f);
- }
- const active = inline?.activeItemIn(container) ?? null;
+ const unique = uniqueCardFiles(files);
  if (unique.length === 0) {
   if (active) inline?.hide();
   existingStrip?.remove();
@@ -786,15 +766,13 @@ export function attachReplyFileCards(
  let strip: HTMLElement;
  if (active && existingStrip && existingStrip.contains(active.item) && unique.some(f => f.path === active.path)) {
   const desired = unique.map(f => (f.path === active.path ? active.item : buildChatFileCard(f, onOpen, undefined, inline, container)));
-  placeStripItems(existingStrip, desired, active.item);
+  placeRows(existingStrip, desired, active.item);
   strip = existingStrip;
  } else {
   if (active) inline?.hide();
   existingStrip?.remove();
-  const built = renderChatFileCards(unique, onOpen, inline, container);
-  if (!built) return null;
-  container.append(built);
-  strip = built;
+  strip = buildChatFileCards(unique, onOpen, inline, container);
+  container.append(strip);
  }
  const paths = new Set(unique.map(file => file.path));
  for (const card of [...strip.children] as HTMLElement[]) {

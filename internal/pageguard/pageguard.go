@@ -14,3 +14,9 @@ var GuardJS string
 //
 //go:embed picker.js
 var PickerJS string
+
+// HeightJS tells the app how tall a page is. It only declares
+// __herdrupReportHeight: the host script calls it.
+//
+//go:embed height.js
+var HeightJS string

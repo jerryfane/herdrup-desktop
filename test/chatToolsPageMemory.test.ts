@@ -15,7 +15,7 @@ mock.module("../src/chatMarkdown", () => ({
  markdown: (text: string) => {
   const body = document.createElement("div");
   body.className = "chat-markdown";
-  body.textContent = text;
+  body.append(document.createTextNode(text));
   return body;
  },
 }));
@@ -1108,4 +1108,39 @@ test("idle state on startup or plain disconnect keeps remembered panel tabs, whi
  await settle();
  expect(toolsEl()!.hidden).toBe(false);
  expect(toolTabBtn("files").getAttribute("aria-selected")).toBe("true");
+});
+
+test("the message menu copies a reply's current text while its page runs inside it", async () => {
+ setupHandlers();
+ const agent: AgentTarget = { machineID: "m1", session: "", paneID: "pane-a" };
+ let text = "First words, see /work/page.html";
+ let menuID = "";
+ const copied: unknown[] = [];
+ answers["Desk.ChatTranscript"] = () => JSON.stringify({
+  after: "a1", session_id: "s1", entries: [{ id: "r1", kind: "reply", text, ts_ms: 1_700_000_001_000 }],
+ });
+ answers["Desk.ChatMenu"] = id => { menuID = String(id); };
+ answers["Desk.GramCopyText"] = value => { copied.push(value); };
+ await pageMod.selectInteraction(agent);
+ await settle();
+
+ const article = () => agentDetailEl().all().find(n => n.tagName === "article" && n.dataset.id === "r1")!;
+ const reply = article();
+ findAll(reply, ".cf-inline-toggle")[0]!.click();
+ await settle();
+ expect(findAll(reply, ".cf-inline-toggle")[0]!.textContent).toBe("Hide");
+
+ text = "Second words, see /work/page.html";
+ for (const mode of ["Terminal", "Chat"]) {
+  agentDetailEl().all().find(b => b.tagName === "button" && b.textContent === mode)!.click();
+  await settle();
+ }
+ expect(article()).toBe(reply);
+ expect(reply.text()).toContain("Second words");
+
+ reply.dispatchEvent(new Event("contextmenu", { cancelable: true }));
+ await settle();
+ emitEvent("chat:menu", { id: menuID, item: "Copy as Markdown" });
+ await settle();
+ expect(copied).toEqual([text]);
 });

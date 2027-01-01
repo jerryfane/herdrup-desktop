@@ -4,7 +4,7 @@
 import { agentFold, clock, holdIn, type AgentMessageView, type AgentFold } from "./agentMessages";
 import { nameFace } from "./agentPresentation";
 import { fadeIn } from "./chatMotion";
-import { placeRows } from "./chatTail";
+import { placeRows } from "./placeRows";
 import { initialTile } from "./faces";
 import { runPart, type Entry, type TeamRow, type TranscriptSubagent } from "./interactionModel";
 

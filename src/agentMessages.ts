@@ -5,7 +5,7 @@
 import { MASCOTS } from "./avatars";
 import { foldedStart } from "./chatFind";
 import { chatMoves, enterMessage, fadeIn, resizeBubble } from "./chatMotion";
-import { placeRows } from "./chatTail";
+import { placeRows } from "./placeRows";
 import { gitmootErrorReason, parseGitmootNote, UNKNOWN_SENDER, type ParsedGitmootNote } from "./gitmootNote";
 import type { AgentRow, ChatRow, Entry, Exchange, GroupRow, IncomingMessage, SentRow } from "./interactionModel";
 import type { GitmootMessage } from "./mygo";

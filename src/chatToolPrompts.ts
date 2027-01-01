@@ -1,4 +1,4 @@
-import { placeRows } from "./chatTail";
+import { placeRows } from "./placeRows";
 import { toolPrompts, type ToolPrompt } from "./chatToolsModel";
 import type { Entry } from "./interactionModel";
 

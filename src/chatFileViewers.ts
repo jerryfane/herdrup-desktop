@@ -5,7 +5,7 @@
 import { isMyGo } from "mygo-runtime";
 import { Desk } from "./mygo";
 import type { ChatFile, ChatFileKind, ChatFileViewer, ViewerControl } from "./chatFiles";
-import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath } from "./chatFiles";
+import { captureNativeCommentCrop, chatFileFromPath, getActiveCommentSender, isSecretFilePath, locateChatFile } from "./chatFiles";
 import { CommentOverlay } from "./commentOverlay";
 import {
   FileSizeLimitError,
@@ -1319,8 +1319,8 @@ function createFallbackViewer(file: ChatFile): ChatFileViewer {
     size => `${thisFile(size)} can't be viewed here. Save or share it to open it in another app.`);
 }
 
-function createWebPageFetcher(): (page: ChatFile) => PageAssetFetcher {
-  return (page: ChatFile): PageAssetFetcher => ({
+function webPageFetcher(page: ChatFile): PageAssetFetcher {
+  return {
     async readFile(fullPath, maxBytes) {
       if (fullPath === page.path) return loadFileBytes(page);
       const target = chatFileFromPath(fullPath, {
@@ -1331,12 +1331,47 @@ function createWebPageFetcher(): (page: ChatFile) => PageAssetFetcher {
         ? source.readAll(target, maxBytes)
         : readFullViaRanges(source, target, maxBytes);
     },
-  });
+  };
 }
 
+const openPageViewer = (file: ChatFile, options: InteractivePageViewerOptions): ChatFileViewer =>
+  openInteractivePageViewer(file, {
+    ...options,
+    viewToken: options.viewToken || file.viewToken || getActiveChatFileToken() || file.paneId,
+    webFetcher: options.webFetcher ?? (isMyGo() ? undefined : webPageFetcher),
+  });
+
+/** Says that the file opens until the agent's machine has told at which of its two paths it is, then
+ *  gives it to `onFound`, unless it was closed meanwhile. */
+export function locatingViewer(
+  file: ChatFile,
+  resolveFile: (path: string) => ChatFile | undefined,
+  onFound: (file: ChatFile) => void,
+): ChatFileViewer {
+  const element = el("div");
+  const closed = new AbortController();
+  const failed = (err: unknown) => {
+    if (closed.signal.aborted) return;
+    element.className = "cf-viewer";
+    renderViewerError(element, "This file could not be opened.", err, { onRetry: locate });
+  };
+  const locate = () => {
+    element.className = "tool-empty";
+    element.setAttribute("role", "status");
+    element.replaceChildren(el("span", "", `Opening ${file.path.split("/").pop() || file.path}…`));
+    void locateChatFile(file, resolveFile).then(found => {
+      if (!found) failed(new Error(READ_ERRORS.notFound));
+      else if (!closed.signal.aborted) onFound(found);
+    }, failed);
+  };
+  locate();
+  return { element, controls: () => [], onControlsChanged() {}, dispose: () => closed.abort() };
+}
+
+/** Runs a page inside a reply. With two possible paths it first asks where the file is, as the side panel does. */
 export function openInlinePageViewer(
   file: ChatFile,
-  options: Omit<InteractivePageViewerOptions, "inline"> = {},
+  options: Omit<InteractivePageViewerOptions, "inline"> & { resolveFile?: (path: string) => ChatFile | undefined } = {},
 ): ChatFileViewer {
   if (isSecretFilePath(file.path)) {
     const root = el("div", "cf-viewer cf-viewer--missing");
@@ -1348,13 +1383,19 @@ export function openInlinePageViewer(
       dispose() { root.replaceChildren(); },
     };
   }
-  const webFetcher = options.webFetcher ?? (isMyGo() ? undefined : createWebPageFetcher());
-  return openInteractivePageViewer(file, {
-    ...options,
-    inline: true,
-    viewToken: options.viewToken || file.viewToken || getActiveChatFileToken() || file.paneId,
-    webFetcher,
+  const { resolveFile, ...pageOptions } = options;
+  if (!file.otherPath) return openPageViewer(file, { ...pageOptions, inline: true });
+  let shown = locatingViewer(file, path => resolveFile?.(path), found => {
+    const status = shown.element;
+    shown = openInlinePageViewer(found, options);
+    status.replaceWith(shown.element);
   });
+  return {
+    get element() { return shown.element; },
+    controls: () => shown.controls(),
+    onControlsChanged: cb => shown.onControlsChanged(cb),
+    dispose: () => shown.dispose(),
+  };
 }
 
 // ---- Public seam entry points ----
@@ -1379,13 +1420,7 @@ export function openViewer(file: ChatFile): ChatFileViewer {
     case "video": return createMediaViewer(file, true);
     case "document": return createDocxViewer(file);
     case "slides": return createSlidesViewer(file);
-    case "page": {
-      const webFetcher = isMyGo() ? undefined : createWebPageFetcher();
-      return openInteractivePageViewer(file, {
-        viewToken: file.viewToken || getActiveChatFileToken() || file.paneId,
-        webFetcher,
-      });
-    }
+    case "page": return openPageViewer(file, {});
     case "text": return createTextViewer(file);
     case "archive": return createArchiveViewer(file);
     default: return createFallbackViewer(file);
