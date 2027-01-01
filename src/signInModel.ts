@@ -64,7 +64,7 @@ export function signInList(options: readonly AgentSigninProvider[], search: stri
   return suggestedFirst(options, options).flatMap(option => {
     const name = providerName(option.id, options), text = `${name} ${option.name} ${option.id}`.toLowerCase();
     if (!words.every(word => text.includes(word))) return [];
-    const about = option.kind === "key" ? "With a key" : option.kind === "code" ? "With a code" : "Sign in";
+    const about = option.kind === "key" ? "With a key" : option.kind === "code" ? "With a code" : "In the browser";
     return [{ id: option.id, name, look: KNOWN[option.id]?.look ?? "", about }];
   });
 }

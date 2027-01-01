@@ -10,7 +10,7 @@
 .signin-busy { margin-top: 10px; }
 .signin-problem { margin-top: 10px; color: var(--color-text); }
 .signin-label { margin: 14px 0 8px; }
-.signin-label.spare { color: var(--color-text-faint); font-size: 13px; }
+.signin-label.spare { font-size: 13px; }
 
 .signin-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
 .agent-detail .signin-tile { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; height: auto; min-height: 0; padding: 12px; border: 0; border-radius: var(--radius-card); text-align: left; font: 400 13px/17px var(--font-app); }
