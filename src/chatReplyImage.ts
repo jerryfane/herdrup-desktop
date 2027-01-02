@@ -466,6 +466,12 @@ function unavailableReason(err: unknown): string {
  return "Image unavailable";
 }
 
+/** herdr's codes that say something about the picture or its address: asking again changes nothing. */
+const ABOUT_THE_PICTURE = new Set([
+ "image_address_not_allowed", "image_too_large", "invalid_image", "image_timeout", "image_fetch_failed",
+ "image_not_referenced", "invalid_params", "transcript_web_images_unsupported",
+]);
+
 /** A web picture the agent's host fetches, with herdr's refusals in the desktop app's words
  *  (desk_web_image.go). */
 export async function webImageFromHost(answer: Promise<ChatReplyImage | null>): Promise<ChatReplyImage> {
@@ -473,7 +479,8 @@ export async function webImageFromHost(answer: Promise<ChatReplyImage | null>): 
  try { image = await answer; }
  catch (error) {
   const code = herdrErrorCode(error);
-  throw new (code && code !== "busy" ? Error : PictureUnanswered)(hostProblem(code));
+  // Any other code is trouble of herdr's own that passes, such as `busy` or `server_unavailable`.
+  throw new (code && ABOUT_THE_PICTURE.has(code) ? Error : PictureUnanswered)(hostProblem(code));
  }
  if (!image) throw new PictureUnanswered(hostProblem(null));
  return image;
