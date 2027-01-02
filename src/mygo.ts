@@ -3122,9 +3122,8 @@ export const Desk = {
    */
   chatTranscript: bind<[string, string, string, string, string], string>("Desk.ChatTranscript", (token: string, after: string, before: string, subagent: string, heldFrom: string) => [token, after, before, subagent, heldFrom]),
   /**
-   * ChatWebImage fetches a picture an agent's reply shows from the web, once the
-   * reader asks for it. The site gets no cookies, credentials or Referer, and
-   * nothing is kept on disk.
+   * ChatWebImage fetches a picture an agent's reply shows from the web. The site
+   * gets no cookies, credentials or Referer, and nothing is kept on disk.
    */
   chatWebImage: bind<[string], ChatReplyImage>("Desk.ChatWebImage", (address: string) => [address]),
   /** CheckAppUpdate checks for a newer version of the app now. */
