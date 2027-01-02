@@ -540,6 +540,7 @@ describe("hydrateReplyImages", () => {
   for (const [name, error, asks] of [
    ["dropped", new Error("the connection closed"), 2],
    ["busy", Object.assign(new Error("herdr: busy: retry"), { code: "busy" }), 2],
+   ["restarting", Object.assign(new Error("herdr: server_unavailable: closing"), { code: "server_unavailable" }), 2],
    ["refused", Object.assign(new Error("herdr: image_timeout: slow"), { code: "image_timeout" }), 1],
   ] as const) {
    let asked = 0;
