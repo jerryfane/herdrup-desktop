@@ -10,6 +10,7 @@ import {
  normalizeWebImageURL,
  type ReplyImageLoader,
  rewriteHtmlImgTags,
+ webImageFromHost,
 } from "../src/chatReplyImage";
 import type { ChatReplyImage } from "../src/mygo";
 import { FakeDocument, type FakeElement } from "./fakeDom";
@@ -57,6 +58,7 @@ test("normalizeWebImageURL takes only an https address with a host and no user, 
  expect(normalizeWebImageURL("https://img.example/a.png?x=1&y=2")).toBe("https://img.example/a.png?x=1&y=2");
  expect(normalizeWebImageURL(" HTTPS://BÜCHER.example/a b.png ")).toBe("https://xn--bcher-kva.example/a%20b.png");
  expect(normalizeWebImageURL("https://good.example\\@evil.example/a.png")).toBe("https://good.example/@evil.example/a.png");
+ expect(normalizeWebImageURL("https://img.example/100%.png?q=%20%zz")).toBe("https://img.example/100%25.png?q=%20%25zz");
  const longest = `https://img.example/${"a".repeat(4096 - "https://img.example/".length)}`;
  expect(normalizeWebImageURL(longest)).toBe(longest);
  const bad = [
@@ -94,6 +96,19 @@ describe("chatReplyImageExtension", () => {
   ]);
   expect(html).not.toContain("onerror");
   expect(html).toContain("plain <img src=\"http://img.example/d.png\"> user");
+ });
+
+ test("a web image behind a code or comment mark that is still open waits, until the reply shows what it is", () => {
+  const waits = (text: string) => (marked.parse(text, { async: false }) as string).match(/data-reply-image-(waits="1" data-reply-image-)?url/g)?.map(m => m.includes("waits"));
+  const md = "![a](https://img.example/a.png)", tag = "<img src=\"https://img.example/a.png\">";
+  for (const open of ["Use `", "Use ``", "Use <!-- ", "**Use `", "- Use `", "| a |\n|---|\n| `"]) {
+   expect(waits(open + md)).toEqual([true]);
+   expect(waits(open + tag)).toEqual([true]);
+  }
+  expect(waits(`Use \`${md}\` and ${md}`)).toEqual([false]);
+  expect(waits(`Use \`${md}\``)).toBeUndefined();
+  expect(waits(`A \\\` here ${md}`)).toEqual([false]);
+  expect(waits(`Open \` here\n\n${md}`)).toEqual([false]);
  });
 
  test("a web image still being written is no slot, whatever part of its address is there", () => {
@@ -494,6 +509,53 @@ describe("hydrateReplyImages", () => {
   expect(running.map(r => r.url.at(-5))).toEqual(["1", "2", "3", "4", "5"]);
   running[3]!.done(); running[4]!.done();
   await flush();
+ });
+
+ test("a browser page asks the chat's host with the address as written, and for the whole file only when opened", async () => {
+  const written = "https://IMG.example/a b.png?x=1&y=2", asked: string[] = [];
+  const pictures = (cacheScope: string): ReplyImageLoader => ({ ...loader().l, cacheScope, web: {
+   load: async (_url, as) => { asked.push(`thumb ${cacheScope} ${as}`); return { ...webImage, full: undefined }; },
+   loadFull: async as => { asked.push(`full ${cacheScope} ${as}`); return webImage; },
+  } });
+  const html = marked.parse("![A plot](<https://IMG.example/a b.png?x=1&amp;y=2>)", { async: false }) as string;
+  expect(html).toContain("data-reply-image-url=\"https://IMG.example/a b.png?x=1&amp;y=2\"");
+
+  const body = webReply(written, "A plot");
+  hydrateReplyImages(body as unknown as HTMLElement, pictures("one"));
+  await flush();
+  expect(asked).toEqual([`thumb one ${written}`]);
+  body.querySelector("button.chat-reply-image-btn")!.click();
+  await flush();
+  expect(asked).toEqual([`thumb one ${written}`, `full one ${written}`]);
+  (lightbox() as unknown as HTMLDialogElement).close();
+
+  // Another chat's host answers for itself.
+  hydrateReplyImages(webReply(written, "A plot") as unknown as HTMLElement, pictures("two"));
+  await flush();
+  expect(asked.at(-1)).toBe(`thumb two ${written}`);
+ });
+
+ test("a web picture that may still turn out to be code loads only when asked", async () => {
+  let asked = 0;
+  const l: ReplyImageLoader = { ...loader().l, web: { load: async () => { asked++; return webImage; } } };
+  const body = webReply("https://img.example/a.png", "A plot");
+  body.all().find(n => n.classList.contains("chat-reply-image-slot"))!.dataset.replyImageWaits = "1";
+  hydrateReplyImages(body as unknown as HTMLElement, l);
+  await flush();
+  expect(asked).toBe(0);
+  const button = body.querySelector("button")!;
+  expect(button.text()).toBe("Show image");
+  button.click();
+  await flush();
+  expect(asked).toBe(1);
+  expect(body.querySelector("button.chat-reply-image-btn")).not.toBeNull();
+ });
+
+ test("a host's refusal is worded for the reader", async () => {
+  const refused = (code: string) => webImageFromHost(Promise.reject(Object.assign(new Error(`herdr: ${code}: raw`), { code })));
+  await expect(refused("image_address_not_allowed")).rejects.toThrow("HerdrUp does not load images from this address.");
+  await expect(refused("image_timeout")).rejects.toThrow("The site took too long to answer.");
+  await expect(refused("image_not_referenced")).rejects.toThrow("The image could not be loaded.");
  });
 
  test("a browser page opens a web picture on its own, and other surfaces keep its text", async () => {

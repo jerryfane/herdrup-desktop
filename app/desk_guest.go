@@ -867,11 +867,15 @@ type GuestChat struct {
 	// guests), as AgentView.TranscriptOwnerOrigin; a desktop guest's never has it.
 	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
 	TranscriptImages      bool `json:"transcriptImages,omitempty"`
-	GitmootMessageShow    bool `json:"gitmootMessageShow,omitempty"`
-	AgentCommands         bool `json:"agentCommands,omitempty"`
-	AgentSignin           bool `json:"agentSignin,omitempty"`
-	PaneShowTool          bool `json:"paneShowTool,omitempty"`
-	GuestTools            bool `json:"guestTools,omitempty"`
+	// TranscriptWebImages: the host fetches a reply's pictures from the web
+	// (capabilities.transcript_web_images). Only browsers ask it to: this app
+	// fetches them itself (Desk.ChatWebImage).
+	TranscriptWebImages bool `json:"transcriptWebImages,omitempty"`
+	GitmootMessageShow  bool `json:"gitmootMessageShow,omitempty"`
+	AgentCommands       bool `json:"agentCommands,omitempty"`
+	AgentSignin         bool `json:"agentSignin,omitempty"`
+	PaneShowTool        bool `json:"paneShowTool,omitempty"`
+	GuestTools          bool `json:"guestTools,omitempty"`
 }
 
 // GuestChatAvailable follows the authenticated host's transcript capability.
