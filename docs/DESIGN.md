@@ -34,6 +34,9 @@ External images in transcript diagrams are blocked before the browser fetches th
 parsed and rewritten without scripts, event handlers, embedded HTML, animation or outside
 references, given the app's colours for its `var(--fg)`-style names, and shown as an image.
 Invalid diagrams stay as source text; history from an old transcript session is discarded.
+A picture from the web in a reply (`https:` only) loads once it is near the view, through the app's
+own fetch and never the page's: no cookies or Referer, public addresses only, PNG, JPEG, GIF or
+WebP up to 10 MB. The browser version shows a card that opens the picture in a new tab.
 Chat headings, quotes, rules and inline-code backgrounds use the native source's
 typography and spacing, including preserved quote line breaks. Heading ink stays
 neutral under the desktop color rule. Native Linux checks covered replies and

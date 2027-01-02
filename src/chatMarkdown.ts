@@ -20,7 +20,7 @@ import warningIcon from "../third_party/phosphor/web/warning.svg?url";
 import warningCircleIcon from "../third_party/phosphor/web/warning-circle-bold.svg?url";
 import sparkleIcon from "../third_party/phosphor/web/sparkle-bold.svg?url";
 
-// Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts), local reply
+// Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts), reply
 // images (chatReplyImage.ts) and block directives (chatDirectives.ts), kept off the
 // shared instance that Gram renders with.
 const marked = new Marked(chatMathExtension, chatReplyImageExtension, chatDirectiveExtension, TASK_BOXES, FILE_LINKS);

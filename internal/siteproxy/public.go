@@ -27,17 +27,9 @@ func (m *Manager) OpenPublicTab(origin string, opts TabOptions) (TabHandle, erro
 	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !publicIP(ip) {
 		return TabHandle{}, errors.New("use localhost:PORT for a local site")
 	}
-	// Check the actual numeric destination on every connection, including
-	// after DNS changes. Do not inherit system proxies or browser credentials.
-	dialer := net.Dialer{Timeout: 10 * time.Second, Control: func(_, addr string, _ syscall.RawConn) error {
-		ap, err := netip.ParseAddrPort(addr)
-		if err != nil || !publicIP(ap.Addr()) {
-			return errors.New("not a public website address")
-		}
-		return nil
-	}}
+	// Do not inherit system proxies or browser credentials.
 	transport := &http.Transport{
-		DialContext: dialer.DialContext, TLSHandshakeTimeout: 10 * time.Second,
+		DialContext: PublicDialer().DialContext, TLSHandshakeTimeout: 10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second, IdleConnTimeout: idleTimeout,
 		MaxConnsPerHost: maxConcurrentConns, ForceAttemptHTTP2: true,
 	}
@@ -46,6 +38,22 @@ func (m *Manager) OpenPublicTab(origin string, opts TabOptions) (TabHandle, erro
 		return TabHandle{}, err
 	}
 	return m.register(proxy), nil
+}
+
+// ErrNotPublic is the PublicDialer's refusal.
+var ErrNotPublic = errors.New("not a public website address")
+
+// PublicDialer connects only to addresses on the public internet. It checks the
+// actual numeric destination of every connection, so a name that resolves to a
+// private address, also after a DNS change, is refused.
+func PublicDialer() *net.Dialer {
+	return &net.Dialer{Timeout: 10 * time.Second, Control: func(_, addr string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(addr)
+		if err != nil || !publicIP(ap.Addr()) {
+			return ErrNotPublic
+		}
+		return nil
+	}}
 }
 
 // newPublicTab starts the tab of the website at origin, which is only a scheme and a host.

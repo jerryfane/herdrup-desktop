@@ -5,8 +5,9 @@ import { errorText } from "./errors";
 import { exportFile } from "./fileExport";
 import { attachImageZoom } from "./imageZoom";
 import { isAndroidApp } from "./platform";
+import { setBusy } from "./spinner";
 
-/** Maximum raw path string accepted, matching `herdr` `inline_images::MAX_PATH_LEN`. */
+/** Maximum raw path or web address accepted, matching `herdr` `inline_images::MAX_PATH_LEN`. */
 const MAX_PATH_LEN = 4096;
 
 /** Maximum HTML `<img>` tag scan length, matching `herdr` `MAX_HTML_TAG_BYTES`. */
@@ -18,6 +19,13 @@ const MAX_CACHE_ENTRIES = 64;
 /** Longest side, in pixels, of the inline thumbnail a reply shows. */
 const THUMBNAIL_MAX_PX = 640;
 
+/** Whether a picture from the web waits for the reader's tap; false loads it once it is near the
+ *  view (the owner's choice). Loading shows the reader's IP address to the site. */
+const WEB_IMAGES_WAIT_FOR_TAP: boolean = false;
+
+/** How many web pictures load at a time. */
+const MAX_WEB_IMAGE_LOADS = 3;
+
 export interface ReplyImageLoader {
  loadThumbnail(path: string, maxPx: number): Promise<ChatReplyImage>;
  loadFull(path: string): Promise<ChatReplyImage>;
@@ -25,6 +33,9 @@ export interface ReplyImageLoader {
  cacheScope: string;
  /** False when the connected server does not advertise `transcript_images`. */
  supported: boolean;
+ /** How a picture from the web is shown: loaded into the chat, or (a browser page, which cannot read
+  *  another site's bytes) opened on its own. Without it, it stays the text it was. */
+ web?: { load(url: string): Promise<ChatReplyImage> } | { open(url: string): void };
 }
 
 /** Normalize a raw Markdown/HTML image destination into a canonical local
@@ -83,6 +94,17 @@ export function normalizeLocalImagePath(raw: string): string | null {
  }
 
  return null;
+}
+
+/** The address of a picture on the web as a URL parser reads it: https with a host, without a user
+ *  name or password. Null for everything else. */
+export function normalizeWebImageURL(raw: string): string | null {
+ const trimmed = raw.trim();
+ if (trimmed.length > MAX_PATH_LEN || !/^https:\/\//i.test(trimmed) || /[\x00-\x1f\x7f-\x9f]/.test(trimmed)) return null;
+ let url: URL;
+ try { url = new URL(trimmed); } catch { return null; }
+ if (!url.hostname || url.username || url.password || url.href.length > MAX_PATH_LEN) return null;
+ return url.href;
 }
 
 function normalizeWindowsPath(input: string): string | null {
@@ -170,10 +192,16 @@ function slotHtml(path: string, alt: string): string {
  return `<span class="chat-reply-image-slot" data-reply-image-path="${escapeAttr(path)}" data-reply-image-alt="${escapeAttr(alt)}"></span>`;
 }
 
-/** Replace valid local `<img src="/path">` tags inside raw HTML tokens with
- *  safe `.chat-reply-image-slot` spans, skipping HTML comments and leaving
- *  non-local tags untouched for DOMPurify to strip. Linear-time single pass. */
-export function rewriteLocalHtmlImgTags(html: string): string {
+/** A web picture's slot. `text` is what shows wherever web pictures do not: the slot's own text
+ *  stays when a sanitizer drops the span. */
+function webSlotHtml(url: string, alt: string, text: string): string {
+ return `<span class="chat-reply-image-slot" data-reply-image-url="${escapeAttr(url)}" data-reply-image-alt="${escapeAttr(alt)}">${escapeAttr(text)}</span>`;
+}
+
+/** Replace valid local `<img src="/path">` and web `<img src="https://…">` tags
+ *  inside raw HTML tokens with safe `.chat-reply-image-slot` spans, skipping HTML
+ *  comments and leaving other tags untouched for DOMPurify to strip. Linear-time single pass. */
+export function rewriteHtmlImgTags(html: string): string {
  if (!/<img(?=[\s/>])/i.test(html)) return html;
  const lastGt = html.lastIndexOf(">");
  if (lastGt < 0) return html;
@@ -207,10 +235,13 @@ export function rewriteLocalHtmlImgTags(html: string): string {
    const parsed = parseHtmlImgAt(html, i);
    if (parsed.kind === "found") {
     const normalized = parsed.src !== null ? normalizeLocalImagePath(parsed.src) : null;
+    const web = parsed.src !== null && normalized === null ? normalizeWebImageURL(parsed.src) : null;
     if (normalized !== null) {
      out += slotHtml(normalized, parsed.alt);
+    } else if (web !== null) {
+     out += webSlotHtml(web, parsed.alt, "");
     } else {
-     // Preserve original tag so DOMPurify strips non-local `<img>`.
+     // Preserve original tag so DOMPurify strips any other `<img>`.
      out += html.slice(i, parsed.next);
     }
     i = parsed.next;
@@ -287,22 +318,24 @@ function parseHtmlImgAt(html: string, start: number): HtmlImgParse {
  return i >= len && !sawGt ? { kind: "no_gt_in_rest" } : { kind: "not_tag" };
 }
 
-/** Separate Marked extension for local reply images (registered alongside
+/** Separate Marked extension for local and web reply images (registered alongside
  *  `chatMathExtension` without touching `chatMath.ts` or `emStrongMask`).
  *  Emits inert `.chat-reply-image-slot` spans that pass `MESSAGE_SANITIZE_CONFIG`
  *  while raw `<img>` remains forbidden in DOMPurify. */
 export const chatReplyImageExtension: MarkedExtension = {
  renderer: {
-  image({ href, title, text }: Tokens.Image): string {
+  image({ raw, href, title, text }: Tokens.Image): string {
    const normalized = normalizeLocalImagePath(href ?? "");
    const alt = text || title || "";
    if (!normalized) {
-    return escapeAttr(alt);
+    // A reference (![alt][1]) keeps its text: its address, on a last line still being written, can be cut short.
+    const web = raw.endsWith(")") ? normalizeWebImageURL(decodeHtmlEntities(href ?? "")) : null;
+    return web ? webSlotHtml(web, alt, alt) : escapeAttr(alt);
    }
    return slotHtml(normalized, alt);
   },
   html({ text }: Tokens.HTML | Tokens.Tag): string {
-   return rewriteLocalHtmlImgTags(text);
+   return rewriteHtmlImgTags(text);
   },
  },
 };
@@ -326,6 +359,8 @@ const thumbCache = new Map<string, CachedImage>();
 const fullCache = new Map<string, CachedImage>();
 const inFlightThumbs = new Map<string, Promise<CachedImage>>();
 const inFlightFull = new Map<string, Promise<CachedImage>>();
+/** Why a web address could not be loaded, until the reader tries it again. */
+const webImageProblems = new Map<string, string>();
 
 function touchCache(cache: Map<string, CachedImage>, key: string, entry: CachedImage) {
  const prev = cache.get(key);
@@ -354,6 +389,7 @@ export function clearReplyImageCache() {
  fullCache.clear();
  inFlightThumbs.clear();
  inFlightFull.clear();
+ webImageProblems.clear();
 }
 
 function decoded({ dataBase64, ...image }: ChatReplyImage): LoadedImage {
@@ -407,6 +443,14 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
  if (slots.length === 0) return;
 
  for (const slot of slots) {
+  if (slot.dataset.replyImageUrl !== undefined) {
+   // Checked again, as for a path below.
+   const url = normalizeWebImageURL(slot.dataset.replyImageUrl);
+   slot.replaceWith(loader?.web && url
+    ? webImageFigure(url, slot.dataset.replyImageAlt ?? "", loader.web)
+    : document.createTextNode(slot.textContent ?? ""));
+   continue;
+  }
   // The renderer writes only normalized local paths, but raw HTML in a reply can write a slot of
   // its own: a path that isn't one stays text.
   const raw = slot.dataset.replyImagePath ?? "";
@@ -445,62 +489,179 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
   void loadThumbnail()
    .then(cached => {
     if (!figure.isConnected && !body.contains(figure)) return;
-    figure.dataset.state = "loaded";
-    figure.replaceChildren();
-
-    const trigger = document.createElement("button");
-    trigger.type = "button";
-    trigger.className = "chat-reply-image-btn";
-    trigger.setAttribute("aria-label", alt ? `View full image: ${alt}` : `View full image: ${cached.image.name || name}`);
-
-    const img = document.createElement("img");
-    img.className = "chat-reply-image-img";
-    img.src = cached.url;
-    img.alt = alt || cached.image.name || name;
-    img.decoding = "async";
-    if (cached.image.width && cached.image.height) {
-     img.width = cached.image.width;
-     img.height = cached.image.height;
-    }
-    trigger.append(img);
-    const entry: LightboxItem = {
-     name: cached.image.name || name,
-     alt: alt || cached.image.name || name,
-     thumbSrc: cached.url,
-     loadPreview: async () => {
-      const latest = await loadThumbnail();
-      return { url: latest.url, name: latest.image.name || name, blob: latest.blob };
-     },
-     loadFull: async () => {
-      // A GIF or WebP has no thumbnail: the chat already holds the whole file. The viewer's entry
-      // goes in fullCache all the same, as its filmstrip's previews can evict thumbCache's.
-      const fullKey = `${loader.cacheScope}\0full\0${path}`;
-      const full = await loadCached(fullCache, inFlightFull, fullKey, cached.image.full ? loadThumbnail : () => loader.loadFull(path).then(decoded));
-      return { url: full.url, name: full.image.name || name, blob: full.blob };
-     },
-    };
-    lightboxItems.set(trigger, entry);
-    trigger.addEventListener("click", ev => {
-     // An image inside a link ([![shot](/a.png)](https://…)) opens the lightbox, not the link.
-     ev.preventDefault();
-     ev.stopPropagation();
-     const { items, index } = collectReplyLightboxItems(trigger, entry);
-     openImageLightbox(items, index, trigger);
+    showPicture(figure, cached, {
+     alt, name, loadThumbnail,
+     fullKey: `${loader.cacheScope}\0full\0${path}`,
+     loadFull: () => loader.loadFull(path).then(decoded),
     });
-    figure.append(trigger);
-
-    if (alt) {
-     const caption = document.createElement("figcaption");
-     caption.className = "chat-reply-image-caption";
-     caption.textContent = alt;
-     figure.append(caption);
-    }
    })
    .catch(err => {
     if (!figure.isConnected && !body.contains(figure)) return;
     figure.dataset.state = "unavailable";
     renderFallback(figure, alt || name, unavailableReason(err));
    });
+ }
+}
+
+/** Where a shown picture's bytes come from: the chat's own copy, and the full file when that is only
+ *  a thumbnail. */
+interface PictureSource {
+ alt: string;
+ name: string;
+ loadThumbnail: () => Promise<CachedImage>;
+ fullKey: string;
+ loadFull: () => Promise<LoadedImage>;
+}
+
+/** Puts a loaded picture into its frame, with its caption. Returns the button that opens it. */
+function showPicture(figure: HTMLElement, cached: CachedImage, { alt, name, loadThumbnail, fullKey, loadFull }: PictureSource): HTMLButtonElement {
+ figure.dataset.state = "loaded";
+ figure.replaceChildren();
+
+ const trigger = document.createElement("button");
+ trigger.type = "button";
+ trigger.className = "chat-reply-image-btn";
+ trigger.setAttribute("aria-label", alt ? `View full image: ${alt}` : `View full image: ${cached.image.name || name}`);
+
+ const img = document.createElement("img");
+ img.className = "chat-reply-image-img";
+ img.src = cached.url;
+ img.alt = alt || cached.image.name || name;
+ img.decoding = "async";
+ if (cached.image.width && cached.image.height) {
+  img.width = cached.image.width;
+  img.height = cached.image.height;
+ }
+ trigger.append(img);
+ const entry: LightboxItem = {
+  name: cached.image.name || name,
+  alt: alt || cached.image.name || name,
+  thumbSrc: cached.url,
+  loadPreview: async () => {
+   const latest = await loadThumbnail();
+   return { url: latest.url, name: latest.image.name || name, blob: latest.blob };
+  },
+  loadFull: async () => {
+   // A GIF or WebP has no thumbnail: the chat already holds the whole file. The viewer's entry
+   // goes in fullCache all the same, as its filmstrip's previews can evict thumbCache's.
+   const full = await loadCached(fullCache, inFlightFull, fullKey, cached.image.full ? loadThumbnail : loadFull);
+   return { url: full.url, name: full.image.name || name, blob: full.blob };
+  },
+ };
+ lightboxItems.set(trigger, entry);
+ trigger.addEventListener("click", ev => {
+  // An image inside a link ([![shot](/a.png)](https://…)) opens the lightbox, not the link.
+  ev.preventDefault();
+  ev.stopPropagation();
+  const { items, index } = collectReplyLightboxItems(trigger, entry);
+  openImageLightbox(items, index, trigger);
+ });
+ figure.append(trigger);
+
+ if (alt) {
+  const caption = document.createElement("figcaption");
+  caption.className = "chat-reply-image-caption";
+  caption.textContent = alt;
+  figure.append(caption);
+ }
+ return trigger;
+}
+
+/** A web picture's frame: its alt text and the site it comes from until the picture is in. One that
+ *  could not be loaded says why, links to it and offers another try. */
+function webImageFigure(url: string, alt: string, web: NonNullable<ReplyImageLoader["web"]>): HTMLElement {
+ const figure = document.createElement("figure");
+ figure.className = "chat-reply-image chat-reply-image-web";
+ const from = `Image from ${new URL(url).hostname}`;
+ renderFallback(figure, alt, from);
+ const status = document.createElement("span");
+ status.className = "chat-reply-image-status";
+ status.setAttribute("role", "status");
+ const link = document.createElement("a");
+ link.className = "chat-reply-image-link";
+ link.href = url;
+ link.textContent = url;
+ link.hidden = true;
+ const button = document.createElement("button");
+ button.type = "button";
+ button.className = "chat-reply-image-action button-secondary button-large";
+ button.hidden = true;
+ figure.firstElementChild!.append(status, link, button);
+
+ const offer = (label: string, press: () => void) => {
+  button.textContent = label;
+  button.setAttribute("aria-label", `${label}: ${alt || from}`);
+  button.hidden = false;
+  button.onclick = ev => {
+   // As the picture's button: inside a link, this button is not the link.
+   ev.preventDefault();
+   ev.stopPropagation();
+   press();
+  };
+ };
+ if ("open" in web) {
+  offer("Open image", () => web.open(url));
+  return figure;
+ }
+
+ const key = `\0web\0${url}`;
+ const load = () => webImageTurn(() => web.load(url)).then(decoded);
+ const loadThumbnail = () => loadCached(thumbCache, inFlightThumbs, key, load);
+ const show = () => {
+  loadThumbnail().then(cached => {
+   const focused = document.activeElement === button;
+   const trigger = showPicture(figure, cached, { alt, name: from, loadThumbnail, fullKey: key, loadFull: load });
+   if (focused) trigger.focus();
+  }, err => {
+   webImageProblems.set(url, errorText(err));
+   showProblem();
+  });
+ };
+ const retry = () => {
+  webImageProblems.delete(url);
+  setBusy(button, true);
+  status.textContent = "Loading image…";
+  show();
+ };
+ const showProblem = () => {
+  setBusy(button, false);
+  status.textContent = webImageProblems.get(url) ?? "";
+  link.hidden = false;
+  offer("Try again", retry);
+ };
+ // An address that failed is asked again only by the reader, also when the reply is drawn again.
+ const start = () => { if (webImageProblems.has(url)) showProblem(); else show(); };
+ if (thumbCache.has(key) || webImageProblems.has(url)) start();
+ else if (WEB_IMAGES_WAIT_FOR_TAP) offer("Show image", retry);
+ else whenNear(figure, start);
+ return figure;
+}
+
+/** Calls `near` once the figure comes near the part of the chat in view. It may not be in the page yet. */
+function whenNear(figure: HTMLElement, near: () => void) {
+ if (typeof IntersectionObserver !== "function") { near(); return; }
+ // The chat scrolls inside the page: scrollMargin is the margin that reaches into it.
+ const margins: IntersectionObserverInit & { scrollMargin: string } = { rootMargin: "300px", scrollMargin: "300px" };
+ const observer = new IntersectionObserver(entries => {
+  if (!entries.some(e => e.isIntersecting)) return;
+  observer.disconnect();
+  near();
+ }, margins);
+ observer.observe(figure);
+}
+
+let webImageLoads = 0;
+const webImageQueue: (() => void)[] = [];
+
+/** Runs `load` once fewer than MAX_WEB_IMAGE_LOADS others run. */
+async function webImageTurn<T>(load: () => Promise<T>): Promise<T> {
+ if (webImageLoads < MAX_WEB_IMAGE_LOADS) webImageLoads++;
+ else await new Promise<void>(turn => { webImageQueue.push(turn); });
+ try {
+  return await load();
+ } finally {
+  const next = webImageQueue.shift();
+  if (next) next(); else webImageLoads--;
  }
 }
 
@@ -514,7 +675,8 @@ function renderFallback(figure: HTMLElement, title: string, reason: string) {
  const status = document.createElement("span");
  status.className = "chat-reply-image-status";
  status.textContent = reason;
- row.append(label, status);
+ if (title) row.append(label);
+ row.append(status);
  figure.append(row);
 }
 
