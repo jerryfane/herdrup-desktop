@@ -40,7 +40,14 @@ export interface WebImageLoader {
  load(url: string, written: string): Promise<ChatReplyImage>;
  /** Set when the agent's host fetches the picture and load may answer only a thumbnail of it. */
  loadFull?(written: string): Promise<ChatReplyImage>;
+ /** What the picture is kept under when it is this chat's alone. Without it, every chat shares the
+  *  one of the address. */
+ key?(written: string): string;
 }
+
+/** The host gave no reason: the connection broke off, or it is busy. Unlike a refusal this is not
+ *  remembered, so the picture is asked for again when the reply is drawn again, as a local one is. */
+class PictureUnanswered extends Error {}
 
 /** Normalize a raw Markdown/HTML image destination into a canonical local
  *  absolute path (matching `herdr`'s `inline_images::normalize_local_image_path`).
@@ -464,8 +471,11 @@ function unavailableReason(err: unknown): string {
 export async function webImageFromHost(answer: Promise<ChatReplyImage | null>): Promise<ChatReplyImage> {
  let image: ChatReplyImage | null;
  try { image = await answer; }
- catch (error) { throw new Error(hostProblem(herdrErrorCode(error))); }
- if (!image) throw new Error(hostProblem(null));
+ catch (error) {
+  const code = herdrErrorCode(error);
+  throw new (code && code !== "busy" ? Error : PictureUnanswered)(hostProblem(code));
+ }
+ if (!image) throw new PictureUnanswered(hostProblem(null));
  return image;
 }
 
@@ -493,7 +503,7 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
    // Checked again, as for a path below.
    const url = normalizeWebImageURL(written);
    slot.replaceWith(loader?.web && url
-    ? webImageFigure(url, written, slot, loader.web, loader.cacheScope)
+    ? webImageFigure(url, written, slot, loader.web)
     : document.createTextNode(slot.textContent ?? ""));
    continue;
   }
@@ -615,7 +625,7 @@ function showPicture(figure: HTMLElement, cached: CachedImage, { alt, name, load
 
 /** A web picture's frame: its alt text and the site it comes from until the picture is in. One that
  *  could not be loaded says why, links to it and offers another try. */
-function webImageFigure(url: string, written: string, { dataset }: HTMLElement, web: NonNullable<ReplyImageLoader["web"]>, cacheScope: string): HTMLElement {
+function webImageFigure(url: string, written: string, { dataset }: HTMLElement, web: NonNullable<ReplyImageLoader["web"]>): HTMLElement {
  const alt = dataset.replyImageAlt ?? "";
  const figure = document.createElement("figure");
  figure.className = "chat-reply-image chat-reply-image-web";
@@ -651,8 +661,7 @@ function webImageFigure(url: string, written: string, { dataset }: HTMLElement, 
   return figure;
  }
 
- // A host answers for one chat only: another chat asks its own, and may fail or not on its own.
- const key = web.loadFull ? `${cacheScope}\0web\0${written}` : `\0web\0${url}`;
+ const key = `\0web\0${web.key?.(written) ?? url}`;
  const load = () => webImageTurn(() => web.load(url, written)).then(decoded);
  const loadFull = () => web.loadFull ? web.loadFull(written).then(decoded) : load();
  const loadThumbnail = () => loadCached(thumbCache, inFlightThumbs, key, load);
@@ -662,8 +671,9 @@ function webImageFigure(url: string, written: string, { dataset }: HTMLElement, 
    const trigger = showPicture(figure, cached, { alt, name: from, loadThumbnail, fullKey: key, loadFull });
    if (focused) trigger.focus();
   }, err => {
-   webImageProblems.set(key, errorText(err));
-   showProblem();
+   const problem = errorText(err);
+   if (!(err instanceof PictureUnanswered)) webImageProblems.set(key, problem);
+   showProblem(problem);
   });
  };
  const retry = () => {
@@ -672,14 +682,17 @@ function webImageFigure(url: string, written: string, { dataset }: HTMLElement, 
   status.textContent = "Loading image…";
   show();
  };
- const showProblem = () => {
+ const showProblem = (problem: string) => {
   setBusy(button, false);
-  status.textContent = webImageProblems.get(key) ?? "";
+  status.textContent = problem;
   link.hidden = false;
   offer("Try again", retry);
  };
- // An address that failed is asked again only by the reader, also when the reply is drawn again.
- const start = () => { if (webImageProblems.has(key)) showProblem(); else show(); };
+ // An address that was refused is asked again only by the reader, also when the reply is drawn again.
+ const start = () => {
+  const problem = webImageProblems.get(key);
+  if (problem !== undefined) showProblem(problem); else show();
+ };
  if (thumbCache.has(key) || webImageProblems.has(key)) start();
  else if (dataset.replyImageWaits !== undefined) offer("Show image", retry);
  // Without asking (the owner's choice), although it shows the reader's IP address to the site.

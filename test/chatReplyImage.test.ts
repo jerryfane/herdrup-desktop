@@ -516,6 +516,7 @@ describe("hydrateReplyImages", () => {
   const pictures = (cacheScope: string): ReplyImageLoader => ({ ...loader().l, cacheScope, web: {
    load: async (_url, as) => { asked.push(`thumb ${cacheScope} ${as}`); return { ...webImage, full: undefined }; },
    loadFull: async as => { asked.push(`full ${cacheScope} ${as}`); return webImage; },
+   key: as => `${cacheScope} ${as}`,
   } });
   const html = marked.parse("![A plot](<https://IMG.example/a b.png?x=1&amp;y=2>)", { async: false }) as string;
   expect(html).toContain("data-reply-image-url=\"https://IMG.example/a b.png?x=1&amp;y=2\"");
@@ -533,6 +534,25 @@ describe("hydrateReplyImages", () => {
   hydrateReplyImages(webReply(written, "A plot") as unknown as HTMLElement, pictures("two"));
   await flush();
   expect(asked.at(-1)).toBe(`thumb two ${written}`);
+ });
+
+ test("a web picture whose host did not answer is asked for again when the reply is drawn again, a refused one is not", async () => {
+  for (const [name, error, asks] of [
+   ["dropped", new Error("the connection closed"), 2],
+   ["busy", Object.assign(new Error("herdr: busy: retry"), { code: "busy" }), 2],
+   ["refused", Object.assign(new Error("herdr: image_timeout: slow"), { code: "image_timeout" }), 1],
+  ] as const) {
+   let asked = 0;
+   const l: ReplyImageLoader = { ...loader().l, web: { load: () => webImageFromHost(asked++ ? Promise.resolve(webImage) : Promise.reject(error)) } };
+   const url = `https://img.example/${name}.png`, first = webReply(url, ""), again = webReply(url, "");
+   hydrateReplyImages(first as unknown as HTMLElement, l);
+   await flush();
+   expect(first.querySelector("button")!.text()).toBe("Try again");
+   hydrateReplyImages(again as unknown as HTMLElement, l);
+   await flush();
+   expect(asked).toBe(asks);
+   expect(again.querySelector("img") !== null).toBe(asks === 2);
+  }
  });
 
  test("a web picture that may still turn out to be code loads only when asked", async () => {
