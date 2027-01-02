@@ -40,9 +40,8 @@ var (
 
 var webImageClient = newWebImageClient(siteproxy.PublicDialer().DialContext)
 
-// ChatWebImage fetches a picture an agent's reply shows from the web, once the
-// reader asks for it. The site gets no cookies, credentials or Referer, and
-// nothing is kept on disk.
+// ChatWebImage fetches a picture an agent's reply shows from the web. The site
+// gets no cookies, credentials or Referer, and nothing is kept on disk.
 func (d *Desk) ChatWebImage(ctx context.Context, address string) (ChatReplyImage, error) {
 	return fetchWebImage(ctx, webImageClient, address)
 }

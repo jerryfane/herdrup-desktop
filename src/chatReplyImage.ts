@@ -571,7 +571,7 @@ function showPicture(figure: HTMLElement, cached: CachedImage, { alt, name, load
  *  could not be loaded says why, links to it and offers another try. */
 function webImageFigure(url: string, alt: string, web: NonNullable<ReplyImageLoader["web"]>): HTMLElement {
  const figure = document.createElement("figure");
- figure.className = "chat-reply-image";
+ figure.className = "chat-reply-image chat-reply-image-web";
  const from = `Image from ${new URL(url).hostname}`;
  renderFallback(figure, alt, from);
  const status = document.createElement("span");
