@@ -6722,6 +6722,8 @@ class Detail {
     : this.transcriptWebImages ? {
      load: (_url, written) => webImageFromHost(Desk.chatReplyImageThumbnail(token, written, topic, subagent, review, THUMBNAIL_MAX_PX)),
      loadFull: written => webImageFromHost(Desk.chatReplyImageFull(token, written, topic, subagent, review)),
+     // Another chat asks its own host, and may get another answer.
+     key: written => `${cacheScope}\0${written}`,
     } : { open: openLink },
    loadThumbnail: async (path, maxPx) => {
     const img = await Desk.chatReplyImageThumbnail(token, path, topic, subagent, review, maxPx);
