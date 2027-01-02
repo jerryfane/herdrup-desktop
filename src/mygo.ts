@@ -1237,6 +1237,12 @@ export interface GuestChat {
    */
   transcriptOwnerOrigin?: boolean;
   transcriptImages?: boolean;
+  /**
+   * TranscriptWebImages: the host fetches a reply's pictures from the web
+   * (capabilities.transcript_web_images). Only browsers ask it to: this app
+   * fetches them itself (Desk.ChatWebImage).
+   */
+  transcriptWebImages?: boolean;
   gitmootMessageShow?: boolean;
   agentCommands?: boolean;
   agentSignin?: boolean;

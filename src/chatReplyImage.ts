@@ -1,7 +1,7 @@
-import type { MarkedExtension, Tokens } from "marked";
+import type { MarkedExtension, Token, Tokens } from "marked";
 import type { ChatReplyImage } from "./mygo";
 import { base64ToBlob } from "./base64";
-import { errorText } from "./errors";
+import { errorText, herdrErrorCode } from "./errors";
 import { exportFile } from "./fileExport";
 import { attachImageZoom } from "./imageZoom";
 import { isAndroidApp } from "./platform";
@@ -17,11 +17,7 @@ const MAX_HTML_TAG_BYTES = 8192;
 const MAX_CACHE_ENTRIES = 64;
 
 /** Longest side, in pixels, of the inline thumbnail a reply shows. */
-const THUMBNAIL_MAX_PX = 640;
-
-/** Whether a picture from the web waits for the reader's tap; false loads it once it is near the
- *  view (the owner's choice). Loading shows the reader's IP address to the site. */
-const WEB_IMAGES_WAIT_FOR_TAP: boolean = false;
+export const THUMBNAIL_MAX_PX = 640;
 
 /** How many web pictures load at a time. */
 const MAX_WEB_IMAGE_LOADS = 3;
@@ -34,8 +30,16 @@ export interface ReplyImageLoader {
  /** False when the connected server does not advertise `transcript_images`. */
  supported: boolean;
  /** How a picture from the web is shown: loaded into the chat, or (a browser page, which cannot read
-  *  another site's bytes) opened on its own. Without it, it stays the text it was. */
- web?: { load(url: string): Promise<ChatReplyImage> } | { open(url: string): void };
+  *  another site's bytes, and whose host does not fetch it) opened on its own. Without it, it stays
+  *  the text it was. */
+ web?: WebImageLoader | { open(url: string): void };
+}
+
+export interface WebImageLoader {
+ /** `url` is the address as a URL parser reads it, `written` as it stands in the reply. */
+ load(url: string, written: string): Promise<ChatReplyImage>;
+ /** Set when the agent's host fetches the picture and load may answer only a thumbnail of it. */
+ loadFull?(written: string): Promise<ChatReplyImage>;
 }
 
 /** Normalize a raw Markdown/HTML image destination into a canonical local
@@ -103,8 +107,10 @@ export function normalizeWebImageURL(raw: string): string | null {
  if (trimmed.length > MAX_PATH_LEN || !/^https:\/\//i.test(trimmed) || /[\x00-\x1f\x7f-\x9f]/.test(trimmed)) return null;
  let url: URL;
  try { url = new URL(trimmed); } catch { return null; }
- if (!url.hostname || url.username || url.password || url.href.length > MAX_PATH_LEN) return null;
- return url.href;
+ // A URL parser keeps a stray % in a path, which Go's refuses.
+ const href = url.href.replace(/%(?![0-9a-f]{2})/gi, "%25");
+ if (!url.hostname || url.username || url.password || href.length > MAX_PATH_LEN) return null;
+ return href;
 }
 
 function normalizeWindowsPath(input: string): string | null {
@@ -192,16 +198,31 @@ function slotHtml(path: string, alt: string): string {
  return `<span class="chat-reply-image-slot" data-reply-image-path="${escapeAttr(path)}" data-reply-image-alt="${escapeAttr(alt)}"></span>`;
 }
 
-/** A web picture's slot. `text` is what shows wherever web pictures do not: the slot's own text
- *  stays when a sanitizer drops the span. */
-function webSlotHtml(url: string, alt: string, text: string): string {
- return `<span class="chat-reply-image-slot" data-reply-image-url="${escapeAttr(url)}" data-reply-image-alt="${escapeAttr(alt)}">${escapeAttr(text)}</span>`;
+/** A web picture's slot. `url` is the address as it stands in the reply: herdr serves no other
+ *  spelling. `text` is what shows wherever web pictures do not: the slot's own text stays when a
+ *  sanitizer drops the span. */
+function webSlotHtml(url: string, alt: string, text: string, mayBeCode: boolean): string {
+ return `<span class="chat-reply-image-slot"${mayBeCode ? ` data-reply-image-waits="1"` : ""} data-reply-image-url="${escapeAttr(url)}" data-reply-image-alt="${escapeAttr(alt)}">${escapeAttr(text)}</span>`;
 }
+
+/** Marks the images behind a backtick or <!-- that nothing closes yet: once the reply's next words
+ *  are in, they can turn out to be code or a comment. Returns whether such a mark is open. */
+function markMaybeCode(tokens: Token[], open = false): boolean {
+ for (const token of tokens) {
+  if (open && (token.type === "image" || token.type === "html")) (token as MaybeCode).mayBeCode = true;
+  // The alt text of an image can hold either without hiding what follows.
+  else if (token.type === "text") open ||= /`|<!--/.test(token.raw);
+  else if (token.type !== "image" && "tokens" in token && token.tokens) open = markMaybeCode(token.tokens, open);
+ }
+ return open;
+}
+
+type MaybeCode = { mayBeCode?: boolean };
 
 /** Replace valid local `<img src="/path">` and web `<img src="https://…">` tags
  *  inside raw HTML tokens with safe `.chat-reply-image-slot` spans, skipping HTML
  *  comments and leaving other tags untouched for DOMPurify to strip. Linear-time single pass. */
-export function rewriteHtmlImgTags(html: string): string {
+export function rewriteHtmlImgTags(html: string, mayBeCode = false): string {
  if (!/<img(?=[\s/>])/i.test(html)) return html;
  const lastGt = html.lastIndexOf(">");
  if (lastGt < 0) return html;
@@ -235,11 +256,10 @@ export function rewriteHtmlImgTags(html: string): string {
    const parsed = parseHtmlImgAt(html, i);
    if (parsed.kind === "found") {
     const normalized = parsed.src !== null ? normalizeLocalImagePath(parsed.src) : null;
-    const web = parsed.src !== null && normalized === null ? normalizeWebImageURL(parsed.src) : null;
     if (normalized !== null) {
      out += slotHtml(normalized, parsed.alt);
-    } else if (web !== null) {
-     out += webSlotHtml(web, parsed.alt, "");
+    } else if (parsed.src !== null && normalizeWebImageURL(parsed.src) !== null) {
+     out += webSlotHtml(parsed.src.trim(), parsed.alt, "", mayBeCode);
     } else {
      // Preserve original tag so DOMPurify strips any other `<img>`.
      out += html.slice(i, parsed.next);
@@ -323,19 +343,23 @@ function parseHtmlImgAt(html: string, start: number): HtmlImgParse {
  *  Emits inert `.chat-reply-image-slot` spans that pass `MESSAGE_SANITIZE_CONFIG`
  *  while raw `<img>` remains forbidden in DOMPurify. */
 export const chatReplyImageExtension: MarkedExtension = {
+ walkTokens(token) {
+  if (token.type === "paragraph" || token.type === "heading" || token.type === "text") markMaybeCode(token.tokens ?? []);
+  else if (token.type === "table") for (const cell of [...token.header, ...token.rows.flat()]) markMaybeCode(cell.tokens);
+ },
  renderer: {
-  image({ raw, href, title, text }: Tokens.Image): string {
+  image({ raw, href, title, text, mayBeCode }: Tokens.Image & MaybeCode): string {
    const normalized = normalizeLocalImagePath(href ?? "");
    const alt = text || title || "";
    if (!normalized) {
     // A reference (![alt][1]) keeps its text: its address, on a last line still being written, can be cut short.
-    const web = raw.endsWith(")") ? normalizeWebImageURL(decodeHtmlEntities(href ?? "")) : null;
-    return web ? webSlotHtml(web, alt, alt) : escapeAttr(alt);
+    const web = raw.endsWith(")") ? decodeHtmlEntities(href ?? "").trim() : "";
+    return normalizeWebImageURL(web) !== null ? webSlotHtml(web, alt, alt, !!mayBeCode) : escapeAttr(alt);
    }
    return slotHtml(normalized, alt);
   },
-  html({ text }: Tokens.HTML | Tokens.Tag): string {
-   return rewriteHtmlImgTags(text);
+  html({ text, mayBeCode }: (Tokens.HTML | Tokens.Tag) & MaybeCode): string {
+   return rewriteHtmlImgTags(text, mayBeCode);
   },
  },
 };
@@ -435,6 +459,27 @@ function unavailableReason(err: unknown): string {
  return "Image unavailable";
 }
 
+/** A web picture the agent's host fetches, with herdr's refusals in the desktop app's words
+ *  (desk_web_image.go). */
+export async function webImageFromHost(answer: Promise<ChatReplyImage | null>): Promise<ChatReplyImage> {
+ let image: ChatReplyImage | null;
+ try { image = await answer; }
+ catch (error) { throw new Error(hostProblem(herdrErrorCode(error))); }
+ if (!image) throw new Error(hostProblem(null));
+ return image;
+}
+
+function hostProblem(code: string | null): string {
+ switch (code) {
+  case "image_address_not_allowed": return "HerdrUp does not load images from this address.";
+  case "image_too_large": return "The image is too large to show.";
+  case "invalid_image": return "The file is not a PNG, JPEG, GIF or WebP image.";
+  case "image_timeout": return "The site took too long to answer.";
+  case "transcript_web_images_unsupported": return "Update Herdr on this agent's machine to show images from the web.";
+  default: return "The image could not be loaded.";
+ }
+}
+
 /** Hydrate `.chat-reply-image-slot` spans inside a rendered Markdown container.
  *  When `loader` is omitted (thoughts, notes, ask context, relays), slots are
  *  replaced with plain alt/filename text so non-reply surfaces stay quiet. */
@@ -444,10 +489,11 @@ export function hydrateReplyImages(body: HTMLElement, loader?: ReplyImageLoader)
 
  for (const slot of slots) {
   if (slot.dataset.replyImageUrl !== undefined) {
+   const written = slot.dataset.replyImageUrl;
    // Checked again, as for a path below.
-   const url = normalizeWebImageURL(slot.dataset.replyImageUrl);
+   const url = normalizeWebImageURL(written);
    slot.replaceWith(loader?.web && url
-    ? webImageFigure(url, slot.dataset.replyImageAlt ?? "", loader.web)
+    ? webImageFigure(url, written, slot, loader.web, loader.cacheScope)
     : document.createTextNode(slot.textContent ?? ""));
    continue;
   }
@@ -569,7 +615,8 @@ function showPicture(figure: HTMLElement, cached: CachedImage, { alt, name, load
 
 /** A web picture's frame: its alt text and the site it comes from until the picture is in. One that
  *  could not be loaded says why, links to it and offers another try. */
-function webImageFigure(url: string, alt: string, web: NonNullable<ReplyImageLoader["web"]>): HTMLElement {
+function webImageFigure(url: string, written: string, { dataset }: HTMLElement, web: NonNullable<ReplyImageLoader["web"]>, cacheScope: string): HTMLElement {
+ const alt = dataset.replyImageAlt ?? "";
  const figure = document.createElement("figure");
  figure.className = "chat-reply-image chat-reply-image-web";
  const from = `Image from ${new URL(url).hostname}`;
@@ -604,35 +651,38 @@ function webImageFigure(url: string, alt: string, web: NonNullable<ReplyImageLoa
   return figure;
  }
 
- const key = `\0web\0${url}`;
- const load = () => webImageTurn(() => web.load(url)).then(decoded);
+ // A host answers for one chat only: another chat asks its own, and may fail or not on its own.
+ const key = web.loadFull ? `${cacheScope}\0web\0${written}` : `\0web\0${url}`;
+ const load = () => webImageTurn(() => web.load(url, written)).then(decoded);
+ const loadFull = () => web.loadFull ? web.loadFull(written).then(decoded) : load();
  const loadThumbnail = () => loadCached(thumbCache, inFlightThumbs, key, load);
  const show = () => {
   loadThumbnail().then(cached => {
    const focused = document.activeElement === button;
-   const trigger = showPicture(figure, cached, { alt, name: from, loadThumbnail, fullKey: key, loadFull: load });
+   const trigger = showPicture(figure, cached, { alt, name: from, loadThumbnail, fullKey: key, loadFull });
    if (focused) trigger.focus();
   }, err => {
-   webImageProblems.set(url, errorText(err));
+   webImageProblems.set(key, errorText(err));
    showProblem();
   });
  };
  const retry = () => {
-  webImageProblems.delete(url);
+  webImageProblems.delete(key);
   setBusy(button, true);
   status.textContent = "Loading image…";
   show();
  };
  const showProblem = () => {
   setBusy(button, false);
-  status.textContent = webImageProblems.get(url) ?? "";
+  status.textContent = webImageProblems.get(key) ?? "";
   link.hidden = false;
   offer("Try again", retry);
  };
  // An address that failed is asked again only by the reader, also when the reply is drawn again.
- const start = () => { if (webImageProblems.has(url)) showProblem(); else show(); };
- if (thumbCache.has(key) || webImageProblems.has(url)) start();
- else if (WEB_IMAGES_WAIT_FOR_TAP) offer("Show image", retry);
+ const start = () => { if (webImageProblems.has(key)) showProblem(); else show(); };
+ if (thumbCache.has(key) || webImageProblems.has(key)) start();
+ else if (dataset.replyImageWaits !== undefined) offer("Show image", retry);
+ // Without asking (the owner's choice), although it shows the reader's IP address to the site.
  else whenNear(figure, start);
  return figure;
 }

@@ -30,7 +30,7 @@ import { ChatListenPlayer, createListenButton } from "./chatListenPlayer";
 import { initReplyListenerSettings, replyListener } from "./replyListener";
 import { canListenInEnvironment } from "./browserSpeech";
 import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
-import type { ReplyImageLoader } from "./chatReplyImage";
+import { type ReplyImageLoader, THUMBNAIL_MAX_PX, webImageFromHost } from "./chatReplyImage";
 import { openLink } from "./notices";
 import { findPattern, markMatches, openToMatch } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
@@ -622,6 +622,8 @@ class Detail {
  ownerOriginMarked = false;
  /** Host serves `agent.transcript.image` (`capabilities.transcript_images`, herdr#896). */
  transcriptImages = false;
+ /** The host also fetches a reply's pictures from the web (`capabilities.transcript_web_images`). */
+ transcriptWebImages = false;
  /** Host serves `gitmoot.message.show` (`capabilities.gitmoot_message_show`, herdr#943). Never true for guests. */
  gitmootMessageShow = false;
  /** "/" in the chat (slashCommands.ts): only for the owner's omp agent, on a host that serves it. */
@@ -4268,6 +4270,7 @@ class Detail {
   this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
   this.ownerOriginMarked = !!view.transcriptOwnerOrigin || !!chat?.transcriptOwnerOrigin;
   this.transcriptImages = !!view.transcriptImages || !!chat?.transcriptImages;
+  this.transcriptWebImages = !!chat?.transcriptWebImages;
   this.gitmootMessageShow = !!view.gitmootMessageShow || !!chat?.gitmootMessageShow;
   if (!this.slash && chatAvailable && !this.plainTerminal && ompHarness(view.harness) && (!!view.agentCommands || !!chat?.agentCommands)) {
    this.slash = new SlashCommands({
@@ -6715,7 +6718,11 @@ class Detail {
   return {
    cacheScope,
    supported: this.transcriptImages,
-   web: deskOffers("chatWebImage") ? { load: url => Desk.chatWebImage(url) } : { open: openLink },
+   web: deskOffers("chatWebImage") ? { load: url => Desk.chatWebImage(url) }
+    : this.transcriptWebImages ? {
+     load: (_url, written) => webImageFromHost(Desk.chatReplyImageThumbnail(token, written, topic, subagent, review, THUMBNAIL_MAX_PX)),
+     loadFull: written => webImageFromHost(Desk.chatReplyImageFull(token, written, topic, subagent, review)),
+    } : { open: openLink },
    loadThumbnail: async (path, maxPx) => {
     const img = await Desk.chatReplyImageThumbnail(token, path, topic, subagent, review, maxPx);
     if (!img) throw new Error("Image unavailable");

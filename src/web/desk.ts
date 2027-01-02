@@ -1605,6 +1605,7 @@ export function createGuestDesk(env: DeskEnv) {
     ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
     ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
+    ...(caps?.transcript_images === true && caps.transcript_web_images === true ? { transcriptWebImages: true } : {}),
     ...(v.active.owner && caps?.gitmoot_message_show === true ? { gitmootMessageShow: true } : {}),
     // The pong describes the link's own herdr, not a federated peer's (shareDetails null).
     ...(v.active.owner && v.shareDetails && caps?.agent_commands === true ? { agentCommands: true } : {}),
