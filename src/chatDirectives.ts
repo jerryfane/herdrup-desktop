@@ -44,8 +44,9 @@ export type DirectiveToken = {
  closed: boolean;
  titleTokens: Token[];
  tokens: Token[];
- /** Inline tokens for a paragraph prefix directly above a consumed `:::chart` options line. */
- chartPrefixTokens?: Token[];
+ /** Inline tokens for a paragraph prefix directly above a consumed `:::chart` options line, else
+  *  empty: marked's walkTokens reads every list named in childTokens. */
+ chartPrefixTokens: Token[];
 };
 
 let activeChartCollector: { key: string; charts: ChartModel[] } | null = null;
@@ -131,14 +132,13 @@ export const chatDirectiveExtension: MarkedExtension = {
    const found = directiveAt(src);
    if (!found) return undefined;
    const title = found.title || (isCallout(found.name) ? found.name[0]!.toUpperCase() + found.name.slice(1) : found.name === "details" ? "Details" : "");
-   const token: DirectiveToken = { type: "chatDirective", raw: found.raw, name: found.name, title, closed: found.closed, titleTokens: [], tokens: [] };
+   const token: DirectiveToken = { type: "chatDirective", raw: found.raw, name: found.name, title, closed: found.closed, titleTokens: [], tokens: [], chartPrefixTokens: [] };
    if (!found.name) return token;
    this.lexer.inline(title, token.titleTokens);
    this.lexer.blockTokens(found.body, token.tokens);
    if (found.name === "chart" && found.closed) {
     const parsed = parseChartDirective(token);
     if (parsed.kind === "chart" && parsed.optionsParagraphPrefix) {
-     token.chartPrefixTokens = [];
      this.lexer.inline(parsed.optionsParagraphPrefix, token.chartPrefixTokens);
     }
    }
@@ -157,7 +157,7 @@ export const chatDirectiveExtension: MarkedExtension = {
       if (i === parsed.optionsTokenIndex) {
        if (parsed.optionsParagraphPrefix) {
         const prefix = parsed.optionsParagraphPrefix;
-        const inlineTokens = token.chartPrefixTokens ?? [{ type: "text", raw: prefix, text: prefix }];
+        const inlineTokens = token.chartPrefixTokens.length ? token.chartPrefixTokens : [{ type: "text", raw: prefix, text: prefix }];
         beforeTokens.push({
          type: "paragraph",
          raw: prefix,
