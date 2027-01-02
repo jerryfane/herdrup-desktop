@@ -31,6 +31,7 @@ import { initReplyListenerSettings, replyListener } from "./replyListener";
 import { canListenInEnvironment } from "./browserSpeech";
 import { inlineMarkdown, markdown, readableMarkdown } from "./chatMarkdown";
 import type { ReplyImageLoader } from "./chatReplyImage";
+import { openLink } from "./notices";
 import { findPattern, markMatches, openToMatch } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence } from "./interactionModel";
 import { arrivalGlide, arrivedRows, chatMoves, enterAddedText, enterRows, glideToEnd, movedByReader } from "./chatMotion";
@@ -6714,6 +6715,7 @@ class Detail {
   return {
    cacheScope,
    supported: this.transcriptImages,
+   web: deskOffers("chatWebImage") ? { load: url => Desk.chatWebImage(url) } : { open: openLink },
    loadThumbnail: async (path, maxPx) => {
     const img = await Desk.chatReplyImageThumbnail(token, path, topic, subagent, review, maxPx);
     if (!img) throw new Error("Image unavailable");
